@@ -9,15 +9,20 @@ use std::thread;
 use std::time::Instant;
 
 use eframe::egui::{self, Align, Align2, Color32, FontId, Layout, Pos2, Rect, Sense, Stroke, Vec2};
+use egui_phosphor::regular as icons;
 use media::{Clip, Frame, FrameRequest, Media, PreviewTarget, FRAME_HEIGHT, FRAME_WIDTH};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Workspace { Media, Cut, Edit, Color, Audio, Deliver }
 
 impl Workspace {
-    const ALL: [(Self, &'static str); 6] = [
-        (Self::Media, "MEDIA"), (Self::Cut, "CUT"), (Self::Edit, "EDIT"),
-        (Self::Color, "COLOR"), (Self::Audio, "AUDIO"), (Self::Deliver, "DELIVER"),
+    const ALL: [(Self, &'static str, &'static str); 6] = [
+        (Self::Media, icons::FOLDER_NOTCH_OPEN, "MEDIA"),
+        (Self::Cut, icons::SCISSORS, "CUT"),
+        (Self::Edit, icons::FILM_STRIP, "EDIT"),
+        (Self::Color, icons::PALETTE, "COLOR"),
+        (Self::Audio, icons::WAVEFORM, "AUDIO"),
+        (Self::Deliver, icons::EXPORT, "DELIVER"),
     ];
 }
 
@@ -26,7 +31,8 @@ enum AppEvent {
     Probed(Result<Media, String>),
     ExportStarted,
     ExportFinished(Result<String, String>),
-    UpdateFinished(Result<String, String>),
+    PollResult(Result<bool, String>),
+    UpdateFinished(Result<bool, String>),
 }
 
 #[derive(Clone, Copy)]
@@ -63,6 +69,11 @@ struct KadrixApp {
     audio_player: Option<Child>,
     exporting: bool,
     updating: bool,
+    update_available: bool,
+    polling_started: bool,
+    poll_stop: Arc<AtomicBool>,
+    restart_requested: bool,
+    snapping: bool,
     zoom: f32,
     timeline_offset: f64,
     drag: Option<DragState>,
@@ -86,7 +97,8 @@ impl Default for KadrixApp {
             next_id: 1, status: "Импортируйте медиафайлы или перетащите их в окно.".into(),
             workspace: Workspace::Edit, playing: false, last_tick: Instant::now(), playhead: 0.0,
             playback_clip: None, playback_stop: None, audio_player: None, exporting: false,
-            updating: false, zoom: 1.0, timeline_offset: 0.0, drag: None, undo_stack: Vec::new(), redo_stack: Vec::new(),
+            updating: false, update_available: false, polling_started: false, poll_stop: Arc::new(AtomicBool::new(false)),
+            restart_requested: false, snapping: true, zoom: 1.0, timeline_offset: 0.0, drag: None, undo_stack: Vec::new(), redo_stack: Vec::new(),
             project_name: "Новый проект".into(),
         }
     }
@@ -95,6 +107,7 @@ impl Default for KadrixApp {
 impl eframe::App for KadrixApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.repaint_context = Some(ctx.clone());
+        if !self.polling_started { self.start_update_poll(ctx); }
         if !self.frame_worker_started {
             if let Some(requests) = self.frame_request_rx.take() {
                 let repaint = ctx.clone();
@@ -104,6 +117,10 @@ impl eframe::App for KadrixApp {
             }
         }
         self.receive_events(ctx);
+        if self.restart_requested {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
         let dropped = ctx.input(|input| input.raw.dropped_files.iter().filter_map(|file| file.path.clone()).collect::<Vec<_>>());
         if !dropped.is_empty() { self.probe_paths(dropped); }
         self.handle_shortcuts(ctx);
@@ -120,7 +137,10 @@ impl eframe::App for KadrixApp {
 }
 
 impl Drop for KadrixApp {
-    fn drop(&mut self) { self.stop_playback(); }
+    fn drop(&mut self) {
+        self.stop_playback();
+        self.poll_stop.store(true, Ordering::Release);
+    }
 }
 
 impl KadrixApp {
@@ -156,9 +176,20 @@ impl KadrixApp {
                     self.exporting = false;
                     self.status = result.unwrap_or_else(|error| format!("Ошибка экспорта: {error}"));
                 }
+                AppEvent::PollResult(result) => match result {
+                    Ok(available) => {
+                        self.update_available = available;
+                        if available { self.status = "На GitHub доступно обновление.".into(); }
+                    }
+                    Err(error) => self.status = format!("Проверка обновлений: {error}"),
+                },
                 AppEvent::UpdateFinished(result) => {
                     self.updating = false;
-                    self.status = result.unwrap_or_else(|error| format!("Ошибка обновления: {error}"));
+                    match result {
+                        Ok(true) => { self.status = "Сборка готова. Перезапускаемся…".into(); self.restart_requested = true; }
+                        Ok(false) => { self.update_available = false; self.status = "Обновлений нет.".into(); }
+                        Err(error) => self.status = format!("Ошибка обновления: {error}"),
+                    }
                 }
             }
         }
@@ -184,11 +215,22 @@ impl KadrixApp {
                 ui.separator();
                 ui.label(&self.project_name);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let refresh = ui.add_enabled(!self.updating, egui::Button::new("Обновить"));
-                    if refresh.clicked() { self.start_update(); }
-                    let export = ui.add_enabled(!self.exporting && !self.clips.is_empty(), egui::Button::new(if self.exporting { "Рендер…" } else { "Экспорт MP4" }));
+                    let refresh_label = if self.update_available {
+                        format!("{} Доступно обновление! Обновить сейчас", icons::ARROWS_CLOCKWISE)
+                    } else if self.updating {
+                        format!("{} Скачивание и сборка…", icons::ARROWS_CLOCKWISE)
+                    } else {
+                        format!("{} Проверить обновления", icons::ARROWS_CLOCKWISE)
+                    };
+                    let mut refresh_button = egui::Button::new(refresh_label);
+                    if self.update_available { refresh_button = refresh_button.fill(Color32::from_rgb(38, 126, 93)); }
+                    let refresh = ui.add_enabled(!self.updating, refresh_button);
+                    if refresh.clicked() {
+                        if self.update_available { self.start_update(); } else { self.check_updates_now(); }
+                    }
+                    let export = ui.add_enabled(!self.exporting && !self.clips.is_empty(), egui::Button::new(format!("{} Экспорт MP4", icons::EXPORT)));
                     if export.clicked() { self.choose_export(); }
-                    let import = ui.button("Импорт файлов");
+                    let import = ui.button(format!("{} Импорт файлов", icons::FOLDER_OPEN));
                     if import.clicked() { self.choose_media(); }
                     if self.updating { ui.spinner(); }
                     if self.exporting { ui.spinner(); }
@@ -202,9 +244,9 @@ impl KadrixApp {
         egui::TopBottomPanel::bottom("workspace_tabs").show(ctx, |ui| {
             ui.add_space(4.0);
             ui.horizontal_centered(|ui| {
-                for (workspace, label) in Workspace::ALL {
+                for (workspace, glyph, label) in Workspace::ALL {
                     let selected = self.workspace == workspace;
-                    let button = egui::Button::new(egui::RichText::new(label).strong().size(12.0));
+                    let button = egui::Button::new(egui::RichText::new(format!("{glyph}  {label}")).strong().size(12.0));
                     let button = if selected { button.fill(Color32::from_rgb(37, 73, 67)).stroke(Stroke::new(1.0, Color32::from_rgb(80, 171, 150))) } else { button };
                     if ui.add_sized([92.0, 32.0], button).clicked() { self.workspace = workspace; }
                 }
@@ -218,7 +260,7 @@ impl KadrixApp {
             ui.horizontal(|ui| {
                 ui.heading("Медиа");
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.small_button("Добавить").clicked() { self.choose_media(); }
+                    if ui.small_button(format!("{} Папка", icons::FOLDER_OPEN)).clicked() { self.choose_media(); }
                 });
             });
             ui.label(egui::RichText::new(format!("{} ФАЙЛОВ", self.media.len())).size(10.0).color(Color32::from_gray(145)));
@@ -230,7 +272,8 @@ impl KadrixApp {
             }
             let assets: Vec<(u64, String, String)> = self.media.iter().map(|asset| {
                 let kind = if asset.has_video { format!("Видео · {}×{}", asset.width, asset.height) } else { "Аудио".into() };
-                (asset.id, asset.name(), kind)
+                let glyph = if asset.has_video { icons::FILM_SLATE } else { icons::MUSIC_NOTES };
+                (asset.id, format!("{glyph}  {}", asset.name()), kind)
             }).collect();
             for (id, name, detail) in assets {
                 let selected = self.selected_media == Some(id);
@@ -324,10 +367,11 @@ impl KadrixApp {
             ui.horizontal(|ui| {
                 ui.label(format!("{}  ·  {} клипов", self.project_name, self.clips.len()));
                 ui.separator();
-                if ui.button("Начало").clicked() { self.playhead = 0.0; self.timeline_offset = 0.0; self.seek_timeline(); }
-                if ui.button(if self.playing { "Пауза" } else { "Воспроизвести" }).clicked() { self.toggle_playback(); }
-                if ui.button("Кадр назад").clicked() { self.playhead = (self.playhead - 1.0 / 24.0).max(0.0); self.seek_timeline(); }
-                if ui.button("Кадр вперёд").clicked() { self.playhead += 1.0 / 24.0; self.seek_timeline(); }
+                if ui.button(format!("{}", icons::STOP)).on_hover_text("В начало").clicked() { self.stop_playback(); self.playhead = 0.0; self.timeline_offset = 0.0; self.seek_timeline(); }
+                let play_icon = if self.playing { icons::PAUSE } else { icons::PLAY };
+                if ui.button(play_icon).on_hover_text(if self.playing { "Пауза" } else { "Воспроизвести" }).clicked() { self.toggle_playback(); }
+                if ui.button(icons::SKIP_BACK).on_hover_text("Кадр назад").clicked() { self.playhead = (self.playhead - 1.0 / 24.0).max(0.0); self.seek_timeline(); }
+                if ui.button(icons::SKIP_FORWARD).on_hover_text("Кадр вперёд").clicked() { self.playhead += 1.0 / 24.0; self.seek_timeline(); }
                 ui.label(format_timecode(self.playhead));
                 ui.separator();
                 ui.label(egui::RichText::new(&self.status).size(10.0).color(Color32::from_gray(150)));
@@ -379,6 +423,11 @@ impl KadrixApp {
             ui.separator();
             ui.label("V1 видео");
             ui.label("A1 аудио");
+            if ui.small_button(format!("{} Разрезать", icons::SCISSORS)).clicked() { self.split_selected(); }
+            if ui.small_button(format!("{} Удалить", icons::TRASH)).clicked() { self.delete_selected(); }
+            let snap = ui.selectable_label(self.snapping, icons::MAGNET).on_hover_text("Привязка к сетке");
+            if snap.clicked() { self.snapping = !self.snapping; }
+            if ui.small_button(icons::MAGNIFYING_GLASS_PLUS).on_hover_text("Увеличить таймлайн").clicked() { self.zoom = (self.zoom * 1.2).min(4.0); }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label("S / B — разрезать · Delete — удалить"));
         });
         let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), (height - 25.0).max(130.0)), Sense::click_and_drag());
@@ -438,9 +487,17 @@ impl KadrixApp {
                 let source_duration = self.clips.iter().find(|clip| clip.id == drag.clip_id)
                     .and_then(|clip| self.media.iter().find(|asset| asset.id == clip.media_id))
                     .map(|asset| asset.duration).unwrap_or(f64::MAX);
+                let mut moved_start = (drag.start + delta).max(0.0);
+                if self.snapping && matches!(drag.mode, DragMode::Move) {
+                    let mut targets = vec![0.0, self.playhead];
+                    for other in self.clips.iter().filter(|clip| clip.id != drag.clip_id) { targets.extend([other.start, other.end()]); }
+                    if let Some(target) = targets.into_iter().min_by(|a, b| (a - moved_start).abs().total_cmp(&(b - moved_start).abs())) {
+                        if (target - moved_start).abs() < 0.12 { moved_start = target; }
+                    }
+                }
                 if let Some(clip) = self.clips.iter_mut().find(|clip| clip.id == drag.clip_id) {
                     match drag.mode {
-                        DragMode::Move => clip.start = (drag.start + delta).max(0.0),
+                        DragMode::Move => clip.start = moved_start,
                         DragMode::TrimStart => {
                             let shift = delta.clamp((-drag.start).max(-drag.source_in), drag.duration - 0.05);
                             clip.start = drag.start + shift;
@@ -527,13 +584,41 @@ impl KadrixApp {
         });
     }
 
-    fn start_update(&mut self) {
-        self.updating = true;
+    fn start_update_poll(&mut self, ctx: &egui::Context) {
+        self.polling_started = true;
+        let tx = self.events_tx.clone();
+        let repaint = ctx.clone();
+        let stop = self.poll_stop.clone();
+        thread::spawn(move || {
+            while !stop.load(Ordering::Acquire) {
+                let _ = tx.send(AppEvent::PollResult(check_for_updates()));
+                repaint.request_repaint();
+                for _ in 0..60 {
+                    if stop.load(Ordering::Acquire) { return; }
+                    thread::sleep(std::time::Duration::from_millis(250));
+                }
+            }
+        });
+    }
+
+    fn check_updates_now(&mut self) {
         self.status = "Проверяем обновления…".into();
         let tx = self.events_tx.clone();
         let repaint = self.repaint_context.clone();
         thread::spawn(move || {
-            let _ = tx.send(AppEvent::UpdateFinished(check_update_and_build()));
+            let _ = tx.send(AppEvent::PollResult(check_for_updates()));
+            wake_gui(&repaint);
+        });
+    }
+
+    fn start_update(&mut self) {
+        if self.updating { return; }
+        self.updating = true;
+        self.status = "Скачивание и сборка обновления…".into();
+        let tx = self.events_tx.clone();
+        let repaint = self.repaint_context.clone();
+        thread::spawn(move || {
+            let _ = tx.send(AppEvent::UpdateFinished(pull_build_and_restart()));
             wake_gui(&repaint);
         });
     }
@@ -709,8 +794,17 @@ fn format_timecode(seconds: f64) -> String {
 
 fn main() -> eframe::Result<()> {
     let mut options = eframe::NativeOptions::default();
-    options.viewport = options.viewport.with_inner_size([1440.0, 900.0]).with_min_inner_size([960.0, 640.0]);
+    let mut viewport = options.viewport.clone().with_inner_size([1440.0, 900.0]).with_min_inner_size([960.0, 640.0]);
+    if let Ok(icon_image) = image::load_from_memory(include_bytes!("../assets/kadrix-studio.png")) {
+        let rgba = icon_image.into_rgba8();
+        viewport = viewport.with_icon(egui::IconData { width: rgba.width(), height: rgba.height(), rgba: rgba.into_raw() });
+    }
+    options.viewport = viewport;
     eframe::run_native("KadrixStudio", options, Box::new(|cc| {
+        let mut fonts = egui::FontDefinitions::default();
+        egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
+        cc.egui_ctx.set_fonts(fonts);
+        egui_extras::install_image_loaders(&cc.egui_ctx);
         let mut visuals = egui::Visuals::dark();
         visuals.panel_fill = Color32::from_rgb(29, 32, 37);
         visuals.window_fill = Color32::from_rgb(29, 32, 37);
@@ -723,7 +817,7 @@ fn main() -> eframe::Result<()> {
     }))
 }
 
-fn check_update_and_build() -> Result<String, String> {
+fn remote_update_state() -> Result<(u64, String, String, bool), String> {
     let root = env!("CARGO_MANIFEST_DIR");
     let fetch = run(root, "git", &["fetch", "origin"])?;
     ensure_success("git fetch origin", &fetch)?;
@@ -733,16 +827,34 @@ fn check_update_and_build() -> Result<String, String> {
     let has_upstream = upstream_result.status.success();
     let upstream = if has_upstream { output_text(upstream_result)? } else { format!("origin/{branch}") };
     let remote = run(root, "git", &["rev-parse", "--verify", &upstream])?;
-    if !remote.status.success() { return Err(format!("ветка {upstream} не найдена")); }
-    let ahead = output_text(run(root, "git", &["rev-list", "--count", &format!("HEAD..{upstream}")])?)?.parse::<u64>().map_err(|e| e.to_string())?;
-    if ahead == 0 { return Ok("Обновлений нет.".into()); }
-    let ancestry = run(root, "git", &["merge-base", "--is-ancestor", "HEAD", &upstream])?;
-    if !ancestry.status.success() { return Err("Ветки разошлись; pull остановлен во избежание потери изменений.".into()); }
-    let pull = if has_upstream { run(root, "git", &["pull", "--ff-only"])? } else { run(root, "git", &["pull", "--ff-only", "origin", &branch])? };
-    ensure_success("git pull", &pull)?;
+    if !remote.status.success() { return Err(format!("удалённая ветка {upstream} не найдена")); }
+    let ahead = output_text(run(root, "git", &["rev-list", "--count", &format!("HEAD..{upstream}")])?)?
+        .parse::<u64>().map_err(|error| format!("не удалось сравнить коммиты: {error}"))?;
+    if ahead > 0 {
+        let ancestry = run(root, "git", &["merge-base", "--is-ancestor", "HEAD", &upstream])?;
+        if !ancestry.status.success() { return Err("Локальная ветка разошлась с GitHub; безопасное обновление невозможно.".into()); }
+    }
+    Ok((ahead, upstream, branch, has_upstream))
+}
+
+fn check_for_updates() -> Result<bool, String> {
+    Ok(remote_update_state()?.0 > 0)
+}
+
+fn pull_build_and_restart() -> Result<bool, String> {
+    let root = env!("CARGO_MANIFEST_DIR");
+    let (ahead, _upstream, branch, has_upstream) = remote_update_state()?;
+    if ahead == 0 { return Ok(false); }
+    let pull = if has_upstream { run(root, "git", &["pull", "--ff-only"])? }
+        else { run(root, "git", &["pull", "--ff-only", "origin", &branch])? };
+    ensure_success("git pull --ff-only", &pull)?;
     let build = run(root, "cargo", &["build", "--release"])?;
     ensure_success("cargo build --release", &build)?;
-    Ok(format!("Получено обновлений: {ahead}. Сборка готова; перезапустите программу."))
+    let executable = std::env::current_exe().map_err(|error| format!("не удалось найти программу для перезапуска: {error}"))?;
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    Command::new(executable).args(args).current_dir(root).spawn()
+        .map_err(|error| format!("сборка прошла, но перезапуск не удался: {error}"))?;
+    Ok(true)
 }
 
 fn run(directory: &str, program: &str, args: &[&str]) -> Result<Output, String> {

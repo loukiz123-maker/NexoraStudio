@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="a" x1="108" y1="90" x2="408" y2="422" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#52F2CF"/>
+      <stop offset=".52" stop-color="#30C8D8"/>
+      <stop offset="1" stop-color="#6595FF"/>
+    </linearGradient>
+    <linearGradient id="b" x1="90" y1="70" x2="420" y2="440" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#233440"/>
+      <stop offset="1" stop-color="#111923"/>
+    </linearGradient>
+    <filter id="glow" x="70" y="58" width="372" height="396" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse">
+      <feGaussianBlur stdDeviation="12"/>
+    </filter>
+  </defs>
+  <rect x="12" y="12" width="488" height="488" rx="126" fill="#0B1017"/>
+  <rect x="13" y="13" width="486" height="486" rx="125" stroke="url(#b)" stroke-width="2"/>
+  <path d="M160 110V402M160 256L356 108M160 256L356 404" stroke="url(#a)" stroke-width="48" stroke-linecap="round" stroke-linejoin="round" opacity=".34" filter="url(#glow)"/>
+  <path d="M160 110V402M160 256L356 108M160 256L356 404" stroke="url(#a)" stroke-width="38" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M356 108V168M356 344V404" stroke="#E9FFF9" stroke-opacity=".78" stroke-width="9" stroke-linecap="round"/>
+  <circle cx="160" cy="256" r="13" fill="#E9FFF9"/>
+</svg>
