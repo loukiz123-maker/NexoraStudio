@@ -32,9 +32,9 @@ cat > "$APP_DIR/kadrix-studio.desktop" <<EOF
 [Desktop Entry]
 Version=1.0
 Type=Application
-Name=Kadrix Hub
-GenericName=Creative Suite and Video Editor
-Comment=Творческая среда Kadrix для Linux
+Name=KadrixStudio
+GenericName=Видеоредактор
+Comment=Нативный видеоредактор для Linux
 Exec="$BIN_DIR/kadrix-studio"
 TryExec=$BIN_DIR/kadrix-studio
 Icon=$ICON_FILE
