@@ -22,6 +22,22 @@ jobs:
             libwayland-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev \
             libxcb-xfixes0-dev libgl1-mesa-dev libegl1-mesa-dev
       - name: Run unit tests
-        run: cargo test
+        run: |
+          set +e
+          cargo test > /tmp/kadrix-cargo-test.log 2>&1
+          result=$?
+          cat /tmp/kadrix-cargo-test.log
+          if [ "$result" -ne 0 ]; then
+            tail -n 40 /tmp/kadrix-cargo-test.log | while IFS= read -r line; do echo "::error::$line"; done
+          fi
+          exit "$result"
       - name: Build release application
-        run: cargo build --release
+        run: |
+          set +e
+          cargo build --release > /tmp/kadrix-cargo-build.log 2>&1
+          result=$?
+          cat /tmp/kadrix-cargo-build.log
+          if [ "$result" -ne 0 ]; then
+            tail -n 40 /tmp/kadrix-cargo-build.log | while IFS= read -r line; do echo "::error::$line"; done
+          fi
+          exit "$result"
