@@ -290,7 +290,10 @@ mod tests {
     }
 }
 
-pub fn render_mp4(clips: &[Clip], media: &[Media], destination: &Path) -> Result<String, String> {
+pub fn render_mp4(clips: &[Clip], media: &[Media], width: u32, height: u32, fps: u32, destination: &Path) -> Result<String, String> {
+    let width = width.clamp(320, 7680);
+    let height = height.clamp(320, 4320);
+    let fps = fps.clamp(1, 120);
     let mut video_clips: Vec<&Clip> = clips.iter()
         .filter(|clip| clip.track == 0 && media.iter().any(|asset| asset.id == clip.media_id && asset.has_video))
         .collect();
@@ -313,7 +316,7 @@ pub fn render_mp4(clips: &[Clip], media: &[Media], destination: &Path) -> Result
         if gap > 0.01 {
             let v = format!("gapv{segment_id}");
             let a = format!("gapa{segment_id}");
-            graph.push_str(&format!("color=c=black:s=1920x1080:r=24:d={gap:.4},format=yuv420p[{v}];anullsrc=r=48000:cl=stereo,atrim=duration={gap:.4}[{a}];"));
+            graph.push_str(&format!("color=c=black:s={width}x{height}:r={fps}:d={gap:.4},format=yuv420p[{v}];anullsrc=r=48000:cl=stereo,atrim=duration={gap:.4}[{a}];"));
             concat_pairs.push(format!("[{v}][{a}]"));
             timeline_end += gap;
             segment_id += 1;
@@ -328,9 +331,9 @@ pub fn render_mp4(clips: &[Clip], media: &[Media], destination: &Path) -> Result
         let video_label = format!("v{segment_id}");
         let audio_label = format!("a{segment_id}");
         let framing = if clip.scale > 1.0 {
-            format!("scale=trunc(iw*{:.4}/2)*2:trunc(ih*{:.4}/2)*2,crop=1920:1080:(iw-ow)/2:(ih-oh)/2", clip.scale, clip.scale)
+            format!("scale=trunc(iw*{:.4}/2)*2:trunc(ih*{:.4}/2)*2,crop={width}:{height}:(iw-ow)/2:(ih-oh)/2", clip.scale, clip.scale)
         } else {
-            format!("scale=trunc(iw*{:.4}/2)*2:trunc(ih*{:.4}/2)*2,pad=1920:1080:(ow-iw)/2:(oh-ih)/2", clip.scale, clip.scale)
+            format!("scale=trunc(iw*{:.4}/2)*2:trunc(ih*{:.4}/2)*2,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2", clip.scale, clip.scale)
         };
         let balance = format!(
             "colorbalance=rs={:.4}:gs={:.4}:bs={:.4}:rm={:.4}:gm={:.4}:bm={:.4}:rh={:.4}:gh={:.4}:bh={:.4}",
@@ -351,7 +354,7 @@ pub fn render_mp4(clips: &[Clip], media: &[Media], destination: &Path) -> Result
             format!(",drawtext={font}textfile='{path}':fontcolor=white:fontsize={}:x=(w-text_w)/2:y=h*0.78:box=1:boxcolor=black@0.45:boxborderw=12:expansion=none", clip.title_size.clamp(12, 180))
         };
         graph.push_str(&format!(
-            "[{input_id}:v:0]trim=start={:.4}:duration={:.4},setpts=PTS-STARTPTS,scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,{framing},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{title_filter},fps=24,format=yuv420p[{video_label}];",
+            "[{input_id}:v:0]trim=start={:.4}:duration={:.4},setpts=PTS-STARTPTS,scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,{framing},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{title_filter},fps={fps},format=yuv420p[{video_label}];",
             clip.source_in, clip.duration, clip.brightness, clip.contrast, clip.saturation
         ));
         if asset.has_audio {
@@ -392,5 +395,5 @@ pub fn render_mp4(clips: &[Clip], media: &[Media], destination: &Path) -> Result
     if !output.status.success() {
         return Err(format!("экспорт ffmpeg завершился с ошибкой: {}", String::from_utf8_lossy(&output.stderr).trim()));
     }
-    Ok(format!("Экспорт завершён: {}", destination.display()))
+    Ok(format!("Экспорт завершён: {} · {}×{} · {} FPS", destination.display(), width, height, fps))
 }
