@@ -16,6 +16,39 @@ use media::{Clip, ColorGrade, Frame, FrameRequest, Media, PreviewTarget, FRAME_H
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Workspace { Media, Cut, Edit, Color, Audio, Deliver }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AppScreen { Hub, Studio }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HubPage { All, Installed, Updates, Store, Settings }
+
+impl HubPage {
+    const ALL: [(Self, &'static str, &'static str); 5] = [
+        (Self::All, icons::SQUARES_FOUR, "Все программы"),
+        (Self::Installed, icons::CHECK_CIRCLE, "Установленные"),
+        (Self::Updates, icons::ARROW_CIRCLE_UP, "Обновления"),
+        (Self::Store, icons::STOREFRONT, "Магазин / плагины"),
+        (Self::Settings, icons::GEAR, "Настройки"),
+    ];
+}
+
+#[derive(Clone, Copy)]
+struct HubModule {
+    title: &'static str,
+    subtitle: &'static str,
+    description: &'static str,
+    icon: &'static str,
+    workspace: Workspace,
+}
+
+const HUB_MODULES: [HubModule; 5] = [
+    HubModule { title: "KadrixStudio Pro", subtitle: "ВИДЕОМОНТАЖ · ВСТРОЕН", description: "Таймлайн, монтаж клипов, титры и экспорт через FFmpeg.", icon: icons::FILM_STRIP, workspace: Workspace::Edit },
+    HubModule { title: "Media Library", subtitle: "МЕДИА · ВСТРОЕН", description: "Импорт и организация видео и аудио из файлов на диске.", icon: icons::FOLDER_NOTCH_OPEN, workspace: Workspace::Media },
+    HubModule { title: "Color Studio", subtitle: "ЦВЕТОКОРРЕКЦИЯ · ВСТРОЕН", description: "Lift / Gamma / Gain, яркость, контраст и насыщенность.", icon: icons::PALETTE, workspace: Workspace::Color },
+    HubModule { title: "Audio Studio", subtitle: "ЗВУК · ВСТРОЕН", description: "Настройка уровня звука клипов и прослушивание монтажа.", icon: icons::WAVEFORM, workspace: Workspace::Audio },
+    HubModule { title: "Deliver", subtitle: "ЭКСПОРТ · ВСТРОЕН", description: "Сборка MP4 через системный FFmpeg, H.264 и AAC.", icon: icons::EXPORT, workspace: Workspace::Deliver },
+];
+
 impl Workspace {
     const ALL: [(Self, &'static str, &'static str); 6] = [
         (Self::Media, icons::FOLDER_NOTCH_OPEN, "MEDIA"),
@@ -83,6 +116,8 @@ struct KadrixApp {
     brand_icon: Option<egui::TextureHandle>,
     next_id: u64,
     status: String,
+    screen: AppScreen,
+    hub_page: HubPage,
     workspace: Workspace,
     playing: bool,
     last_tick: Instant,
@@ -118,7 +153,7 @@ impl Default for KadrixApp {
             source_generation, timeline_generation, media: Vec::new(), clips: Vec::new(), markers: Vec::new(),
             selected_media: None, selected_clip: None, source_texture: None, timeline_texture: None, brand_icon: None,
             next_id: 1, status: "Импортируйте медиафайлы или перетащите их в окно.".into(),
-            workspace: Workspace::Edit, playing: false, last_tick: Instant::now(), playhead: 0.0,
+            screen: AppScreen::Hub, hub_page: HubPage::All, workspace: Workspace::Edit, playing: false, last_tick: Instant::now(), playhead: 0.0,
             playback_clip: None, playback_stop: None, audio_player: None, exporting: false,
             updating: false, update_available: false, polling_started: false, poll_stop: Arc::new(AtomicBool::new(false)),
             restart_requested: false, snapping: true, zoom: 1.0, timeline_offset: 0.0, drag: None, undo_stack: Vec::new(), redo_stack: Vec::new(),
@@ -142,6 +177,11 @@ impl eframe::App for KadrixApp {
         self.receive_events(ctx);
         if self.restart_requested {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        if self.screen == AppScreen::Hub {
+            self.draw_hub(ctx);
+            if self.updating { ctx.request_repaint_after(std::time::Duration::from_millis(100)); }
             return;
         }
         let dropped = ctx.input(|input| input.raw.dropped_files.iter().filter_map(|file| file.path.clone()).collect::<Vec<_>>());
@@ -252,6 +292,156 @@ impl KadrixApp {
         }
     }
 
+    fn draw_hub(&mut self, ctx: &egui::Context) {
+        egui::TopBottomPanel::top("hub_header").show(ctx, |ui| {
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if let Some(icon) = &self.brand_icon {
+                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::hover());
+                    ui.painter().image(icon.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                }
+                ui.vertical(|ui| {
+                    ui.label(egui::RichText::new("KADRIX HUB").size(21.0).strong().color(Color32::from_rgb(106, 211, 235)));
+                    ui.label(egui::RichText::new("CREATIVE DESKTOP · Arch Linux").size(10.0).color(Color32::from_gray(145)));
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if self.updating { ui.spinner(); }
+                    let update_text = if self.update_available { format!("{} Обновить KadrixStudio", icons::ARROW_CIRCLE_UP) }
+                        else if self.updating { "Скачивание и установка…".into() }
+                        else { format!("{} Проверить обновления", icons::ARROWS_CLOCKWISE) };
+                    let mut update_button = egui::Button::new(update_text);
+                    if self.update_available { update_button = update_button.fill(Color32::from_rgb(130, 57, 43)); }
+                    if ui.add_enabled(!self.updating, update_button).clicked() {
+                        if self.update_available { self.start_update(); } else { self.check_updates_now(); }
+                    }
+                    ui.separator();
+                    ui.label(egui::RichText::new("Версия 0.1.0").size(11.0).color(Color32::from_gray(155)));
+                });
+            });
+            ui.add_space(10.0);
+        });
+
+        egui::SidePanel::left("hub_navigation").resizable(false).exact_width(226.0).show(ctx, |ui| {
+            ui.add_space(18.0);
+            ui.label(egui::RichText::new("БИБЛИОТЕКА").size(10.0).strong().color(Color32::from_gray(125)));
+            ui.add_space(8.0);
+            for (page, icon, label) in HubPage::ALL {
+                let selected = self.hub_page == page;
+                let text = egui::RichText::new(format!("{icon}   {label}")).size(13.0).color(if selected { Color32::WHITE } else { Color32::from_gray(180) });
+                let button = egui::Button::new(text).fill(if selected { Color32::from_rgb(37, 66, 78) } else { Color32::TRANSPARENT })
+                    .stroke(if selected { Stroke::new(1.0, Color32::from_rgb(69, 156, 177)) } else { Stroke::NONE });
+                if ui.add_sized([ui.available_width(), 40.0], button).clicked() { self.hub_page = page; }
+                ui.add_space(3.0);
+            }
+            ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+                ui.separator();
+                ui.label(egui::RichText::new("KadrixStudio · native edition").size(10.0).color(Color32::from_gray(125)));
+                ui.label(egui::RichText::new("FFmpeg engine detected at runtime").size(9.0).color(Color32::from_gray(105)));
+            });
+        });
+
+        egui::CentralPanel::default().show(ctx, |ui| {
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                ui.add_space(14.0);
+                match self.hub_page {
+                    HubPage::All | HubPage::Installed => {
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.label(egui::RichText::new(if self.hub_page == HubPage::All { "Творческая среда Kadrix" } else { "Установленные модули" }).size(24.0).strong());
+                                ui.label(egui::RichText::new("Ваши инструменты для монтажа — в одном рабочем пространстве.").color(Color32::from_gray(155)));
+                            });
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ui.button(format!("{} Запустить Studio", icons::PLAY)).clicked() { self.open_studio(Workspace::Edit); }
+                            });
+                        });
+                        ui.add_space(16.0);
+                        egui::Frame::new().fill(Color32::from_rgb(28, 53, 69)).stroke(Stroke::new(1.0, Color32::from_rgb(55, 111, 139)))
+                            .corner_radius(egui::CornerRadius::same(16)).inner_margin(20.0).show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.vertical(|ui| {
+                                        ui.label(egui::RichText::new("KADRIXSTUDIO PRO").size(11.0).strong().color(Color32::from_rgb(100, 218, 238)));
+                                        ui.add_space(4.0);
+                                        ui.label(egui::RichText::new("Создавайте. Собирайте. Выпускайте.").size(24.0).strong());
+                                        ui.label("Нативный монтаж, цвет и экспорт через системный FFmpeg.");
+                                    });
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if ui.add_sized([164.0, 42.0], egui::Button::new(format!("{} Открыть проект", icons::ARROW_RIGHT))).clicked() { self.open_studio(Workspace::Edit); }
+                                    });
+                                });
+                            });
+                        ui.add_space(18.0);
+                        ui.label(egui::RichText::new("ВСТРОЕННЫЕ ИНСТРУМЕНТЫ").size(11.0).strong().color(Color32::from_gray(145)));
+                        ui.add_space(8.0);
+                        let mut launch = None;
+                        ui.columns(2, |columns| {
+                            for (index, module) in HUB_MODULES.iter().copied().enumerate() {
+                                if draw_hub_module_card(&mut columns[index % 2], module) { launch = Some(module.workspace); }
+                            }
+                        });
+                        if let Some(workspace) = launch { self.open_studio(workspace); }
+                    }
+                    HubPage::Updates => {
+                        ui.label(egui::RichText::new("Обновления").size(25.0).strong());
+                        ui.label("Kadrix Hub проверяет доступную Git-ветку проекта в фоне.");
+                        ui.add_space(16.0);
+                        egui::Frame::new().fill(Color32::from_rgb(33, 38, 45)).corner_radius(egui::CornerRadius::same(12)).inner_margin(18.0).show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new(icons::ARROW_CIRCLE_UP).size(28.0).color(Color32::from_rgb(99, 205, 225)));
+                                ui.vertical(|ui| {
+                                    ui.label(egui::RichText::new("KadrixStudio · 0.1.0").strong());
+                                    if self.updating { ui.label("Получение изменений и сборка релиза в фоне…"); }
+                                    else if self.update_available { ui.label(egui::RichText::new("Доступна новая версия из upstream Git.").color(Color32::from_rgb(250, 178, 99))); }
+                                    else { ui.label("Обновления не обнаружены при последней проверке."); }
+                                });
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    let label = if self.update_available { "Обновить сейчас" } else { "Проверить сейчас" };
+                                    if ui.add_enabled(!self.updating, egui::Button::new(label)).clicked() {
+                                        if self.update_available { self.start_update(); } else { self.check_updates_now(); }
+                                    }
+                                });
+                            });
+                            if self.updating { ui.add_space(10.0); ui.add(egui::ProgressBar::new(0.0).animate(true).text("Git fetch / cargo build")); }
+                        });
+                        ui.add_space(10.0);
+                        ui.label(egui::RichText::new(&self.status).color(Color32::from_gray(150)));
+                    }
+                    HubPage::Store => {
+                        ui.label(egui::RichText::new("Магазин и плагины").size(25.0).strong());
+                        ui.label("Каталог доступных компонентов для Kadrix.");
+                        ui.add_space(16.0);
+                        egui::Frame::new().fill(Color32::from_rgb(32, 37, 44)).corner_radius(egui::CornerRadius::same(14)).inner_margin(22.0).show(ui, |ui| {
+                            ui.label(egui::RichText::new("Пока нет опубликованных отдельных установщиков модулей").size(17.0).strong());
+                            ui.add_space(6.0);
+                            ui.label("Встроенные монтаж, цветокоррекция, аудио-инспектор и экспорт доступны во вкладке «Установленные». Отдельные Photo, Recorder, Converter, LUT/SFX и transition-пакеты не скачиваются, пока для них нет проверяемых релизов и реальных файлов.");
+                            ui.add_space(10.0);
+                            ui.label(egui::RichText::new("Никаких фиктивных загрузок: каталог появится вместе с опубликованными пакетами.").color(Color32::from_rgb(110, 199, 211)));
+                        });
+                    }
+                    HubPage::Settings => {
+                        ui.label(egui::RichText::new("Настройки Kadrix Hub").size(25.0).strong());
+                        ui.add_space(12.0);
+                        egui::Frame::new().fill(Color32::from_rgb(32, 37, 44)).corner_radius(egui::CornerRadius::same(14)).inner_margin(20.0).show(ui, |ui| {
+                            ui.label(egui::RichText::new("Обновления").strong());
+                            ui.label("Проверка Git upstream работает в фоне с интервалом около 15 секунд.");
+                            ui.add_space(10.0);
+                            if ui.button(format!("{} Проверить обновления", icons::ARROWS_CLOCKWISE)).clicked() { self.check_updates_now(); }
+                            ui.separator();
+                            ui.label(egui::RichText::new("Среда").strong());
+                            ui.label(format!("Рабочая копия: {}", env!("CARGO_MANIFEST_DIR")));
+                            ui.label("Видео и аудио функции используют установленные в системе FFmpeg, ffprobe и ffplay.");
+                        });
+                    }
+                }
+                ui.add_space(24.0);
+            });
+        });
+    }
+
+    fn open_studio(&mut self, workspace: Workspace) {
+        self.workspace = workspace;
+        self.screen = AppScreen::Studio;
+    }
+
     fn draw_toolbar(&mut self, ctx: &egui::Context) {
         egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
             ui.add_space(4.0);
@@ -259,6 +449,10 @@ impl KadrixApp {
                 if let Some(icon) = &self.brand_icon {
                     let (rect, _) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::hover());
                     ui.painter().image(icon.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                }
+                if ui.small_button(format!("{} Hub", icons::SQUARES_FOUR)).on_hover_text("Вернуться в Kadrix Hub").clicked() {
+                    self.stop_playback();
+                    self.screen = AppScreen::Hub;
                 }
                 ui.label(egui::RichText::new("KADRIX STUDIO").size(16.0).strong().color(Color32::from_rgb(100, 195, 173)));
                 ui.separator();
@@ -973,6 +1167,38 @@ impl KadrixApp {
     }
 }
 
+fn draw_hub_module_card(ui: &mut egui::Ui, module: HubModule) -> bool {
+    let accent = match module.workspace {
+        Workspace::Media => Color32::from_rgb(90, 187, 214),
+        Workspace::Cut | Workspace::Edit => Color32::from_rgb(119, 170, 242),
+        Workspace::Color => Color32::from_rgb(193, 137, 243),
+        Workspace::Audio => Color32::from_rgb(92, 210, 173),
+        Workspace::Deliver => Color32::from_rgb(246, 175, 91),
+    };
+    let mut open = false;
+    egui::Frame::new().fill(Color32::from_rgb(31, 36, 43)).stroke(Stroke::new(1.0, Color32::from_rgb(53, 61, 72)))
+        .corner_radius(egui::CornerRadius::same(14)).inner_margin(16.0).show(ui, |ui| {
+            ui.set_min_height(164.0);
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(module.icon).size(28.0).color(accent));
+                ui.vertical(|ui| {
+                    ui.label(egui::RichText::new(module.title).strong().size(15.0));
+                    ui.label(egui::RichText::new(module.subtitle).size(9.0).strong().color(accent));
+                });
+            });
+            ui.add_space(10.0);
+            ui.label(egui::RichText::new(module.description).size(12.0).color(Color32::from_gray(168)));
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Встроено · версия 0.1.0").size(10.0).color(Color32::from_gray(135)));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.button(format!("{} Открыть", icons::ARROW_RIGHT)).clicked() { open = true; }
+                });
+            });
+        });
+    open
+}
+
 fn color_wheel_widget(ui: &mut egui::Ui, label: &str, grade: &mut [f64; 3]) -> bool {
     let mut changed = false;
     ui.vertical(|ui| {
@@ -1055,7 +1281,7 @@ fn main() -> eframe::Result<()> {
         viewport = viewport.with_icon(egui::IconData { width: rgba.width(), height: rgba.height(), rgba: rgba.into_raw() });
     }
     options.viewport = viewport;
-    eframe::run_native("KadrixStudio", options, Box::new(|cc| {
+    eframe::run_native("Kadrix Hub · KadrixStudio", options, Box::new(|cc| {
         let mut fonts = egui::FontDefinitions::default();
         egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
         cc.egui_ctx.set_fonts(fonts);

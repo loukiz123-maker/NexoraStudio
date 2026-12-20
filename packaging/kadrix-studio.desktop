@@ -1,9 +1,9 @@
 [Desktop Entry]
 Version=1.0
 Type=Application
-Name=KadrixStudio
-GenericName=Video Editor
-Comment=Нативный видеоредактор для Linux
+Name=Kadrix Hub
+GenericName=Creative Suite and Video Editor
+Comment=Творческая среда Kadrix для Linux
 Exec=kadrix-studio
 TryExec=kadrix-studio
 Icon=kadrix-studio
