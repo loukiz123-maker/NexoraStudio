@@ -103,6 +103,7 @@ enum AppEvent {
     BrowserScanned(PathBuf, Vec<BrowserEntry>),
     ProjectsScanned(Vec<ProjectScanCard>),
     ProjectLoaded(Result<(ProjectDocument, PathBuf), String>),
+    MediaRelinked(u64, Option<Result<Media, String>>),
     ProjectSaved(Result<String, String>),
     ExportStarted,
     ExportFinished(Result<String, String>),
@@ -126,12 +127,13 @@ enum DragMode { Move, TrimStart, TrimEnd }
 #[derive(Clone, Copy)]
 struct DragState { clip_id: u64, mode: DragMode, pointer_x: f32, start: f64, source_in: f64, duration: f64 }
 
-fn draw_external_drop_overlay(ctx: &egui::Context) {
+fn draw_external_drop_overlay(ctx: &egui::Context, editor: bool) {
     let screen = ctx.input(|input| input.screen_rect());
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("external-drop-overlay")));
     painter.rect_filled(screen, 0.0, Color32::from_black_alpha(185));
     painter.rect_stroke(screen.shrink(20.0), 18.0, Stroke::new(4.0, Color32::from_rgb(64, 230, 172)), egui::StrokeKind::Inside);
-    painter.text(screen.center(), Align2::CENTER_CENTER, "📥 Отпустите файлы сюда для импорта в медиатеку", FontId::proportional(28.0), Color32::from_rgb(148, 255, 219));
+    let hint = if editor { "📥 Отпустите файлы для импорта; над таймлайном — чтобы вставить клип" } else { "📥 Перетащите проект, видео или аудио сюда" };
+    painter.text(screen.center(), Align2::CENTER_CENTER, hint, FontId::proportional(24.0), Color32::from_rgb(148, 255, 219));
 }
 
 fn default_video_tracks() -> usize { 1 }
@@ -175,6 +177,10 @@ struct KadrixApp {
     pending_browser_insert: HashMap<PathBuf, f64>,
     pending_drag_path: Option<PathBuf>,
     pending_drop_positions: HashMap<PathBuf, (usize, f64)>,
+    timeline_rect: Option<Rect>,
+    pending_import_after_open: Vec<PathBuf>,
+    missing_media: Vec<(u64, PathBuf)>,
+    relinking_media: Option<u64>,
     source_playhead: f64,
     source_in: f64,
     source_out: f64,
@@ -272,7 +278,7 @@ impl Default for KadrixApp {
             repaint_context: None, frame_tx, frame_rx,
             source_generation, timeline_generation, media: Vec::new(), clips: Vec::new(), markers: Vec::new(),
             selected_media: None, selected_clip: None, source_texture: None, timeline_texture: None, timeline_rgba: None, media_thumbnails: HashMap::new(), brand_icon: None,
-            browser_path, browser_entries, browser_tab: false, pending_browser_insert: HashMap::new(), pending_drag_path: None, pending_drop_positions: HashMap::new(), source_playhead: 0.0, source_in: 0.0, source_out: 0.0, source_playing: false, source_stop: None, source_tick: Instant::now(), source_decode_elapsed: 0.0,
+            browser_path, browser_entries, browser_tab: false, pending_browser_insert: HashMap::new(), pending_drag_path: None, pending_drop_positions: HashMap::new(), timeline_rect: None, pending_import_after_open: Vec::new(), missing_media: Vec::new(), relinking_media: None, source_playhead: 0.0, source_in: 0.0, source_out: 0.0, source_playing: false, source_stop: None, source_tick: Instant::now(), source_decode_elapsed: 0.0,
             next_id: 1, status: "Импортируйте видео или аудио из папки либо перетащите файл в окно.".into(),
             workspace: Workspace::Edit, playing: false, last_tick: Instant::now(), playhead: 0.0,
             playback_clip: None, playback_stop: None, playback_decoder: Arc::new(Mutex::new(None)), audio_player: None, export_process: Arc::new(Mutex::new(None)), export_cancel: Arc::new(AtomicBool::new(false)), exporting: false,
@@ -302,8 +308,23 @@ impl eframe::App for KadrixApp {
             file.bytes.map(|bytes| save_dropped_bytes(file.name, &bytes))
         }).collect();
         if !dropped.is_empty() {
-            if self.screen == AppScreen::Projects { self.begin_quick_project(); }
-            self.probe_paths(dropped);
+            if self.screen == AppScreen::Projects {
+                let projects: Vec<PathBuf> = dropped.iter().filter(|path| looks_like_project_file(path)).cloned().collect();
+                let media_files: Vec<PathBuf> = dropped.iter().filter(|path| !looks_like_project_file(path)).cloned().collect();
+                if projects.len() == 1 {
+                    self.pending_import_after_open = media_files;
+                    self.open_project_path(projects[0].clone());
+                } else if projects.is_empty() {
+                    if !media_files.is_empty() { self.begin_quick_project(); self.probe_paths(media_files); }
+                } else {
+                    self.status = "Перетащите один файл проекта за раз.".into();
+                }
+            } else {
+                if let Some(target) = ctx.input(|input| input.pointer.hover_pos().or_else(|| input.pointer.interact_pos())).and_then(|point| self.timeline_drop_target(point)) {
+                    for path in dropped.iter().filter(|path| is_media_path(path)) { self.pending_drop_positions.insert(path.clone(), target); }
+                }
+                self.probe_paths(dropped);
+            }
         }
         let paste = ctx.input(|input| input.key_pressed(egui::Key::V) && (input.modifiers.ctrl || input.modifiers.command) && !ctx.wants_keyboard_input());
         if paste && self.screen == AppScreen::Editor { let paths = clipboard_media_paths(); if !paths.is_empty() { self.probe_paths(paths); } }
@@ -312,7 +333,7 @@ impl eframe::App for KadrixApp {
         }
         if self.screen == AppScreen::Projects {
             self.draw_project_home(ctx);
-            if ctx.input(|input| !input.raw.hovered_files.is_empty()) { draw_external_drop_overlay(ctx); }
+            if ctx.input(|input| !input.raw.hovered_files.is_empty()) { draw_external_drop_overlay(ctx, false); }
             if self.create_project_open || self.rename_project.is_some() || self.delete_project.is_some() { ctx.request_repaint_after(std::time::Duration::from_millis(100)); }
             return;
         }
@@ -324,7 +345,8 @@ impl eframe::App for KadrixApp {
         self.draw_media_panel(ctx);
         self.draw_inspector(ctx);
         self.draw_editor(ctx);
-        if ctx.input(|input| !input.raw.hovered_files.is_empty()) { draw_external_drop_overlay(ctx); }
+        self.draw_missing_media_dialog(ctx);
+        if ctx.input(|input| !input.raw.hovered_files.is_empty()) { draw_external_drop_overlay(ctx, true); }
         if self.playing || self.source_playing || self.exporting {
             ctx.request_repaint_after(std::time::Duration::from_millis(33));
         } else if self.screen == AppScreen::Editor && self.active_project_path.is_some() && self.project_dirty && !self.saving_project {
@@ -439,8 +461,10 @@ impl KadrixApp {
                 AppEvent::ProjectLoaded(result) => match result {
                     Ok((project, path)) => {
                         if !(1..=4).contains(&project.version) { self.project_load_error = Some("Версия файла проекта не поддерживается. Выберите другой файл проекта.".into()); }
-                        else if let Some(missing) = project.media.iter().find(|asset| !asset.path.exists()) { self.project_load_error = Some(format!("Не найден исходный медиафайл: {}. Верно ли указан путь? Выберите файл проекта заново или восстановите исходный файл.", missing.path.display())); }
                         else {
+                            let missing_media: Vec<(u64, PathBuf)> = project.media.iter().filter(|asset| !asset.path.exists()).map(|asset| (asset.id, asset.path.clone())).collect();
+                            self.missing_media = missing_media;
+                            self.project_load_error = None;
                             self.stop_playback();
                             self.stop_source_playback();
                             self.project_name = project.name;
@@ -466,23 +490,47 @@ impl KadrixApp {
                             self.thumbnail_order.clear();
                             self.pending_thumbnail_ids.clear();
                             self.thumbnail_waiting.clear();
-                            let thumbnails: Vec<(u64, PathBuf, f64)> = self.media.iter().filter(|asset| asset.has_video).map(|asset| (asset.id, asset.path.clone(), asset.duration)).collect();
+                            let thumbnails: Vec<(u64, PathBuf, f64)> = self.media.iter().filter(|asset| asset.has_video && asset.path.exists()).map(|asset| (asset.id, asset.path.clone(), asset.duration)).collect();
                             for (id, path, duration) in thumbnails.into_iter().take(MAX_THUMBNAILS) { self.request_thumbnail(id, path, duration); }
                             self.next_id = self.media.iter().map(|asset| asset.id).chain(self.clips.iter().map(|clip| clip.id)).max().unwrap_or(0).saturating_add(1);
                             self.playhead = project.playhead.max(0.0);
-                            self.selected_media = self.media.first().map(|asset| asset.id);
+                            self.selected_media = self.media.iter().find(|asset| asset.path.exists()).map(|asset| asset.id);
                             self.selected_clip = self.clips.iter().find(|clip| clip.track == 0).map(|clip| clip.id);
-                            if let Some(asset) = self.media.first() {
+                            if let Some(asset) = self.media.iter().find(|asset| asset.path.exists()) {
                                 self.selected_media = Some(asset.id);
                                 self.source_out = asset.duration;
                                 self.request_frame(PreviewTarget::Source, asset.path.clone(), 0.0, None);
                             }
                             self.seek_timeline();
-                            self.status = "Проект загружен.".into();
+                            self.status = if self.missing_media.is_empty() { "Проект загружен.".into() } else { format!("Проект открыт. Не найдены исходники: {}. Выберите их заново.", self.missing_media.len()) };
+                            if !self.pending_import_after_open.is_empty() {
+                                let imports = std::mem::take(&mut self.pending_import_after_open);
+                                self.probe_paths(imports);
+                            }
                         }
                     }
-                    Err(error) => { self.project_load_error = Some(format!("Не удалось открыть проект: {error}")); self.status = "Проект не открыт. Проверьте файл или выберите его повторно.".into(); },
+                    Err(error) => { self.pending_import_after_open.clear(); self.project_load_error = Some(format!("Не удалось открыть проект: {error}")); self.status = "Проект не открыт. Проверьте файл или выберите его повторно.".into(); },
                 },
+                AppEvent::MediaRelinked(id, result) => {
+                    self.relinking_media = None;
+                    if let Some(result) = result {
+                        match result {
+                            Ok(updated) => {
+                                let new_path = updated.path.clone();
+                                let duration = updated.duration;
+                                let has_video = updated.has_video;
+                                if let Some(asset) = self.media.iter_mut().find(|asset| asset.id == id) { *asset = updated; }
+                                self.missing_media.retain(|(missing_id, _)| *missing_id != id);
+                                self.project_dirty = true;
+                                self.status = format!("Исходник подключён: {}", new_path.display());
+                                if has_video { self.request_thumbnail(id, new_path.clone(), duration); }
+                                if self.selected_media == Some(id) { self.select_source_media(id); }
+                                self.seek_timeline();
+                            }
+                            Err(error) => self.status = format!("Не удалось подключить файл: {error}"),
+                        }
+                    }
+                }
                 AppEvent::ProjectSaved(result) => {
                     if result.is_err() { self.project_dirty = true; }
                     self.status = result.unwrap_or_else(|error| format!("Ошибка сохранения: {error}"));
@@ -531,7 +579,13 @@ impl KadrixApp {
                 }
                 if ui.add_sized([310.0, 58.0], egui::Button::new(egui::RichText::new("📂 Открыть проект с диска…").size(16.0))).clicked() { self.open_project(); }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(egui::RichText::new(projects_directory().display().to_string()).size(11.0).color(Color32::from_gray(140)));
+                    ui.label(egui::RichText::new(projects_directory().display().to_string()).size(11.0).color(Color32::from_gray(140)))
+                        .on_hover_text("По умолчанию проекты хранятся в ~/KadrixProjects");
+                    if ui.small_button("📁 Открыть папку").clicked() {
+                        let folder = projects_directory();
+                        let _ = std::fs::create_dir_all(&folder);
+                        reveal_in_file_manager(&folder);
+                    }
                 });
             });
             ui.add_space(26.0);
@@ -1230,6 +1284,7 @@ impl KadrixApp {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label("S/B — разрез · Q/W — подрезка со сдвигом · N — привязка · M — маркер"));
         });
         let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), (height - 25.0).max(130.0)), Sense::click_and_drag());
+        self.timeline_rect = Some(rect);
         let painter = ui.painter().with_clip_rect(rect);
         painter.rect_filled(rect, 3.0, Color32::from_rgb(22, 25, 29));
         let label_width = 66.0;
@@ -1491,6 +1546,50 @@ impl KadrixApp {
         }
     }
 
+    fn timeline_drop_target(&self, pointer: Pos2) -> Option<(usize, f64)> {
+        let rect = self.timeline_rect?;
+        let label_width = 66.0;
+        let ruler_h = 22.0;
+        let track_count = self.video_tracks + self.audio_tracks;
+        if track_count == 0 || !rect.contains(pointer) || pointer.x < rect.left() + label_width || pointer.y < rect.top() + ruler_h { return None; }
+        let lane_h = ((rect.height() - ruler_h) / track_count as f32).max(24.0);
+        let track = (((pointer.y - rect.top() - ruler_h) / lane_h).floor() as usize).min(track_count - 1);
+        let pps = 9.0 * self.zoom;
+        let start = (self.timeline_offset + ((pointer.x - rect.left() - label_width) / pps).max(0.0) as f64).max(0.0);
+        Some((track, start))
+    }
+
+    fn choose_relink_file(&mut self, id: u64) {
+        if self.relinking_media.is_some() { return; }
+        self.relinking_media = Some(id);
+        let tx = self.events_tx.clone();
+        let repaint = self.repaint_context.clone();
+        thread::spawn(move || {
+            let result = rfd::FileDialog::new().pick_file().map(|path| media::probe(id, path));
+            let _ = tx.send(AppEvent::MediaRelinked(id, result));
+            wake_gui(&repaint);
+        });
+    }
+
+    fn draw_missing_media_dialog(&mut self, ctx: &egui::Context) {
+        let Some((id, path)) = self.missing_media.first().cloned() else { return; };
+        egui::Window::new("Нужно найти исходный файл")
+            .collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.set_min_width(430.0);
+                ui.label("Проект уже открыт, но для этого клипа исходный файл по старому пути не найден:");
+                ui.label(egui::RichText::new(path.file_name().unwrap_or_default().to_string_lossy()).strong());
+                ui.horizontal(|ui| {
+                    let choose = ui.add_enabled(self.relinking_media.is_none(), egui::Button::new(if self.relinking_media == Some(id) { "Поиск файла…" } else { "Выбрать файл…" }));
+                    if choose.clicked() { self.choose_relink_file(id); }
+                    if ui.button("Позже").clicked() {
+                        self.missing_media.remove(0);
+                        self.status = "Проект открыт. Некоторые источники пока не подключены.".into();
+                    }
+                });
+            });
+    }
+
     fn choose_media(&self) {
         let tx = self.events_tx.clone();
         let repaint = self.repaint_context.clone();
@@ -1561,6 +1660,7 @@ impl KadrixApp {
     }
 
     fn begin_quick_project(&mut self) {
+        self.missing_media.clear();
         self.project_name = "Новый проект".into();
         self.active_project_path = Some(unique_project_path(&self.project_name));
         self.media.clear(); self.clips.clear(); self.markers.clear(); self.next_id = 1;
@@ -1574,6 +1674,7 @@ impl KadrixApp {
     }
 
     fn create_configured_project(&mut self) {
+        self.missing_media.clear();
         let presets = [(1920,1080), (3840,2160), (1080,1920), (1080,1080)];
         let (width,height) = presets[self.create_preset.min(presets.len()-1)];
         let name = self.create_project_name.trim();
@@ -1947,6 +2048,15 @@ fn contain_rect(bounds: Rect, aspect: f32) -> Rect {
     Rect::from_center_size(bounds.center(), size)
 }
 
+fn looks_like_project_file(path: &Path) -> bool {
+    let name = path.file_name().and_then(|value| value.to_str()).unwrap_or("").to_ascii_lowercase();
+    if name.ends_with(".kadrix.json") || path.extension().and_then(|value| value.to_str()).is_some_and(|extension| extension.eq_ignore_ascii_case("kadrix")) { return true; }
+    if !path.extension().and_then(|value| value.to_str()).is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
+        || std::fs::metadata(path).map(|metadata| metadata.len() > 16 * 1024 * 1024).unwrap_or(true) { return false; }
+    std::fs::read(path).ok().and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .is_some_and(|value| value.get("version").is_some() && value.get("name").is_some() && value.get("media").is_some() && value.get("clips").is_some())
+}
+
 fn projects_directory() -> PathBuf {
     std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join("KadrixProjects")
 }
@@ -2236,7 +2346,7 @@ fn main() -> eframe::Result<()> {
 
 #[cfg(test)]
 mod project_tests {
-    use super::{format_timecode, read_project_document};
+    use super::{format_timecode, looks_like_project_file, read_project_document};
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -2269,6 +2379,14 @@ mod project_tests {
             Err(error) => assert!(error.contains("неверный файл проекта")),
             Ok(_) => panic!("повреждённый JSON не должен загружаться как проект"),
         }
+    }
+
+    #[test]
+    fn detects_a_dropped_kadrix_project_file() {
+        let path = temp_project_path();
+        std::fs::write(&path, r#"{"version":4,"name":"Dropped","media":[],"clips":[],"playhead":0.0}"#).unwrap();
+        assert!(looks_like_project_file(&path));
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]
