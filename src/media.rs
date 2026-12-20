@@ -38,8 +38,16 @@ pub struct Clip {
     pub start: f64,
     pub source_in: f64,
     pub duration: f64,
+    #[serde(default = "default_speed")]
+    pub speed: f64,
     pub volume: f64,
     pub scale: f64,
+    #[serde(default)]
+    pub transform_x: f64,
+    #[serde(default)]
+    pub transform_y: f64,
+    #[serde(default)]
+    pub rotation: f64,
     pub brightness: f64,
     pub contrast: f64,
     pub saturation: f64,
@@ -49,6 +57,8 @@ pub struct Clip {
     pub title: String,
     pub title_size: u32,
 }
+
+fn default_speed() -> f64 { 1.0 }
 
 impl Clip {
     pub fn end(&self) -> f64 {
@@ -214,13 +224,15 @@ pub fn start_playback_decoder(
     frames: SyncSender<Frame>,
     generation: u64,
     grade: ColorGrade,
+    speed: f64,
     wake: Arc<dyn Fn() + Send + Sync>,
 ) -> Result<(), String> {
     thread::Builder::new().name("kadrix-video-playback".into()).spawn(move || {
         let seek = format!("{:.3}", at.max(0.0));
-        let filter = format!("fps=24,scale={FRAME_WIDTH}:{FRAME_HEIGHT}:force_original_aspect_ratio=decrease,pad={FRAME_WIDTH}:{FRAME_HEIGHT}:(ow-iw)/2:(oh-ih)/2,format=rgba");
+        let filter = format!("setpts=PTS/{:.4},fps=24,scale={FRAME_WIDTH}:{FRAME_HEIGHT}:force_original_aspect_ratio=decrease,pad={FRAME_WIDTH}:{FRAME_HEIGHT}:(ow-iw)/2:(oh-ih)/2,format=rgba", speed.clamp(0.25, 4.0));
+        let read_rate = format!("{:.4}", speed.clamp(0.25, 4.0));
         let mut child = match Command::new("ffmpeg")
-            .args(["-hide_banner", "-loglevel", "error", "-ss", &seek, "-re", "-i"])
+            .args(["-hide_banner", "-loglevel", "error", "-ss", &seek, "-readrate", &read_rate, "-i"])
             .arg(path)
             .args(["-an", "-vf", &filter, "-pix_fmt", "rgba", "-f", "rawvideo", "pipe:1"])
             .stdout(Stdio::piped())
@@ -335,6 +347,11 @@ pub fn render_mp4(clips: &[Clip], media: &[Media], width: u32, height: u32, fps:
         } else {
             format!("scale=trunc(iw*{:.4}/2)*2:trunc(ih*{:.4}/2)*2,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2", clip.scale, clip.scale)
         };
+        let rotation = if clip.rotation.abs() > 0.01 || clip.transform_x.abs() > 0.01 || clip.transform_y.abs() > 0.01 {
+            let offset_x = clip.transform_x * width as f64 / 100.0;
+            let offset_y = clip.transform_y * height as f64 / 100.0;
+            format!(",pad={}:{}:{}:{}:black,rotate={:.5}*PI/180:ow={}:oh={}:c=black@0,crop={}:{}:{:.2}:{:.2}", width * 3, height * 3, width, height, clip.rotation, width * 3, height * 3, width, height, width as f64 - offset_x, height as f64 - offset_y)
+        } else { String::new() };
         let balance = format!(
             "colorbalance=rs={:.4}:gs={:.4}:bs={:.4}:rm={:.4}:gm={:.4}:bm={:.4}:rh={:.4}:gh={:.4}:bh={:.4}",
             clip.lift[0], clip.lift[1], clip.lift[2], clip.gamma[0], clip.gamma[1], clip.gamma[2], clip.gain[0], clip.gain[1], clip.gain[2]
@@ -354,11 +371,11 @@ pub fn render_mp4(clips: &[Clip], media: &[Media], width: u32, height: u32, fps:
             format!(",drawtext={font}textfile='{path}':fontcolor=white:fontsize={}:x=(w-text_w)/2:y=h*0.78:box=1:boxcolor=black@0.45:boxborderw=12:expansion=none", clip.title_size.clamp(12, 180))
         };
         graph.push_str(&format!(
-            "[{input_id}:v:0]trim=start={:.4}:duration={:.4},setpts=PTS-STARTPTS,scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,{framing},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{title_filter},fps={fps},format=yuv420p[{video_label}];",
-            clip.source_in, clip.duration, clip.brightness, clip.contrast, clip.saturation
+            "[{input_id}:v:0]trim=start={:.4}:duration={:.4},setpts=(PTS-STARTPTS)/{:.4},scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,{framing}{rotation},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{title_filter},fps={fps},format=yuv420p[{video_label}];",
+            clip.source_in, clip.duration * clip.speed, clip.speed, clip.brightness, clip.contrast, clip.saturation
         ));
         if asset.has_audio {
-            graph.push_str(&format!("[{input_id}:a:0]atrim=start={:.4}:duration={:.4},asetpts=PTS-STARTPTS,aresample=48000,apad,atrim=duration={:.4},volume={:.4}[{audio_label}];", clip.source_in, clip.duration, clip.duration, clip.volume));
+            graph.push_str(&format!("[{input_id}:a:0]atrim=start={:.4}:duration={:.4},asetpts=PTS-STARTPTS,atempo={:.4},aresample=48000,apad,atrim=duration={:.4},volume={:.4}[{audio_label}];", clip.source_in, clip.duration * clip.speed, clip.speed.clamp(0.5, 2.0), clip.duration, clip.volume));
         } else {
             graph.push_str(&format!("anullsrc=r=48000:cl=stereo,atrim=duration={:.4}[{audio_label}];", clip.duration));
         }

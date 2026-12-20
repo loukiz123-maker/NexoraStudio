@@ -98,6 +98,14 @@ enum DragMode { Move, TrimStart, TrimEnd }
 #[derive(Clone, Copy)]
 struct DragState { clip_id: u64, mode: DragMode, pointer_x: f32, start: f64, source_in: f64, duration: f64 }
 
+fn draw_external_drop_overlay(ctx: &egui::Context) {
+    let screen = ctx.input(|input| input.screen_rect());
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("external-drop-overlay")));
+    painter.rect_filled(screen, 0.0, Color32::from_black_alpha(185));
+    painter.rect_stroke(screen.shrink(20.0), 18.0, Stroke::new(4.0, Color32::from_rgb(64, 230, 172)), egui::StrokeKind::Inside);
+    painter.text(screen.center(), Align2::CENTER_CENTER, "📥 Отпустите файлы сюда для импорта в медиатеку", FontId::proportional(28.0), Color32::from_rgb(148, 255, 219));
+}
+
 fn default_video_tracks() -> usize { 1 }
 fn default_audio_tracks() -> usize { 1 }
 fn default_width() -> u32 { 1920 }
@@ -127,6 +135,10 @@ struct KadrixApp {
     brand_icon: Option<egui::TextureHandle>,
     browser_path: PathBuf,
     browser_entries: Vec<BrowserEntry>,
+    browser_tab: bool,
+    pending_browser_insert: HashMap<PathBuf, f64>,
+    pending_drag_path: Option<PathBuf>,
+    pending_drop_positions: HashMap<PathBuf, (usize, f64)>,
     source_playhead: f64,
     source_in: f64,
     source_out: f64,
@@ -188,7 +200,7 @@ impl Default for KadrixApp {
             repaint_context: None, frame_tx, frame_rx,
             source_generation, timeline_generation, media: Vec::new(), clips: Vec::new(), markers: Vec::new(),
             selected_media: None, selected_clip: None, source_texture: None, timeline_texture: None, timeline_rgba: None, media_thumbnails: HashMap::new(), brand_icon: None,
-            browser_path, browser_entries, source_playhead: 0.0, source_in: 0.0, source_out: 0.0, source_playing: false, source_stop: None, source_tick: Instant::now(), source_decode_elapsed: 0.0,
+            browser_path, browser_entries, browser_tab: false, pending_browser_insert: HashMap::new(), pending_drag_path: None, pending_drop_positions: HashMap::new(), source_playhead: 0.0, source_in: 0.0, source_out: 0.0, source_playing: false, source_stop: None, source_tick: Instant::now(), source_decode_elapsed: 0.0,
             next_id: 1, status: "Импортируйте видео или аудио из папки либо перетащите файл в окно.".into(),
             workspace: Workspace::Edit, playing: false, last_tick: Instant::now(), playhead: 0.0,
             playback_clip: None, playback_stop: None, audio_player: None, exporting: false,
@@ -213,27 +225,35 @@ impl eframe::App for KadrixApp {
             }
         }
         self.receive_events(ctx);
-        let dropped = ctx.input(|input| input.raw.dropped_files.iter().filter_map(|file| file.path.clone()).collect::<Vec<_>>());
+        let dropped_files = ctx.input(|input| input.raw.dropped_files.clone());
+        let dropped: Vec<PathBuf> = dropped_files.into_iter().filter_map(|file| {
+            if let Some(path) = file.path { return Some(path); }
+            file.bytes.map(|bytes| save_dropped_bytes(file.name, &bytes))
+        }).collect();
         if !dropped.is_empty() {
             if self.screen == AppScreen::Projects { self.begin_quick_project(); }
             self.probe_paths(dropped);
         }
+        let paste = ctx.input(|input| input.key_pressed(egui::Key::V) && (input.modifiers.ctrl || input.modifiers.command) && !ctx.wants_keyboard_input());
+        if paste && self.screen == AppScreen::Editor { let paths = clipboard_media_paths(); if !paths.is_empty() { self.probe_paths(paths); } }
         if self.screen == AppScreen::Editor && self.active_project_path.is_some() && !self.saving_project && self.last_autosave.elapsed() >= std::time::Duration::from_secs(60) {
             self.save_project();
         }
         if self.screen == AppScreen::Projects {
             self.draw_project_home(ctx);
+            if ctx.input(|input| !input.raw.hovered_files.is_empty()) { draw_external_drop_overlay(ctx); }
             if self.create_project_open || self.rename_project.is_some() || self.delete_project.is_some() { ctx.request_repaint_after(std::time::Duration::from_millis(100)); }
             return;
         }
         self.handle_shortcuts(ctx);
-        self.advance_playback();
+        self.advance_playback(ctx);
         self.advance_source_playback();
         self.draw_toolbar(ctx);
         self.draw_workspace_tabs(ctx);
         self.draw_media_panel(ctx);
         self.draw_inspector(ctx);
         self.draw_editor(ctx);
+        if ctx.input(|input| !input.raw.hovered_files.is_empty()) { draw_external_drop_overlay(ctx); }
         if self.playing || self.source_playing || self.exporting {
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
         } else if self.screen == AppScreen::Editor && self.active_project_path.is_some() {
@@ -256,32 +276,31 @@ impl KadrixApp {
                 AppEvent::Files(paths) => self.probe_paths(paths),
                 AppEvent::Probed(result) => match result {
                     Ok(asset) => {
-                        let track = if asset.has_video { 0 } else { self.video_tracks };
-                        let start = self.clips.iter().filter(|clip| clip.track == track).map(Clip::end).fold(0.0_f64, f64::max);
-                        let clip = Clip { id: self.next_id, media_id: asset.id, track, start, source_in: 0.0, duration: asset.duration, volume: 1.0, scale: 1.0, brightness: 0.0, contrast: 1.0, saturation: 1.0, lift: [0.0; 3], gamma: [0.0; 3], gain: [0.0; 3], title: String::new(), title_size: 64 };
-                        self.next_id += 1;
-                        self.selected_media = Some(asset.id);
-                        self.selected_clip = Some(clip.id);
-                        self.status = format!("Добавлено: {} · {:.1} сек", asset.name(), asset.duration);
-                        let id = asset.id;
                         let path = asset.path.clone();
                         let duration = asset.duration;
                         let has_video = asset.has_video;
+                        let id = asset.id;
+                        self.selected_media = Some(id);
+                        self.status = format!("Импортировано в медиатеку: {} · {:.1} сек", asset.name(), duration);
                         self.media.push(asset);
-                        self.clips.push(clip.clone());
                         if has_video {
+                            let path = path.clone();
                             self.request_frame(PreviewTarget::Source, path.clone(), 0.0, None);
-                            if track == 0 { self.request_frame(PreviewTarget::Timeline, path.clone(), 0.0, Some(ColorGrade::from_clip(&clip))); }
-                            self.request_thumbnail(id, path.clone(), duration);
-                            self.source_playhead = 0.0;
-                            self.source_in = 0.0;
-                            self.source_out = duration;
+                            self.request_thumbnail(id, path, duration);
                         } else {
                             self.source_texture = None;
                             self.source_generation.fetch_add(1, Ordering::AcqRel);
-                            self.source_playhead = 0.0;
-                            self.source_in = 0.0;
-                            self.source_out = duration;
+                        }
+                        self.source_playhead = 0.0;
+                        self.source_in = 0.0;
+                        self.source_out = duration;
+                        if let Some((track, start)) = self.pending_drop_positions.remove(&path) {
+                            let requested_track = if has_video { track } else { track.saturating_sub(self.video_tracks) };
+                            self.add_media_to_timeline(id, requested_track, start);
+                        } else if self.pending_drag_path.as_ref() == Some(&path) {
+                            self.media_drag = Some(id);
+                        } else if let Some(start) = self.pending_browser_insert.remove(&path) {
+                            self.add_media_to_timeline(id, 0, start);
                         }
                     }
                     Err(error) => self.status = error,
@@ -605,36 +624,61 @@ impl KadrixApp {
                 });
             });
             ui.horizontal(|ui| {
-                for (label, folder) in [
-                    ("Домой", std::env::var_os("HOME").map(PathBuf::from)),
-                    ("Видео", dirs_video()),
-                    ("Загрузки", dirs_downloads()),
-                ] {
-                    if let Some(folder) = folder {
-                        if ui.small_button(label).clicked() { self.open_browser_folder(folder); }
-                    }
-                }
+                if ui.selectable_label(!self.browser_tab, "Медиа").clicked() { self.browser_tab = false; }
+                if ui.selectable_label(self.browser_tab, "📁 Проводник").clicked() { self.browser_tab = true; }
             });
-            ui.label(egui::RichText::new(self.browser_path.display().to_string()).size(9.0).color(Color32::from_gray(135)));
-            egui::ScrollArea::vertical().id_salt("folder_browser").max_height(150.0).show(ui, |ui| {
-                let entries = self.browser_entries.clone();
-                for entry in entries {
-                    let label = if entry.is_dir { format!("{}  {}", icons::FOLDER, entry.name) } else { format!("{}  {}", icons::FILE, entry.name) };
-                    let response = ui.selectable_label(false, label);
-                    if response.clicked() {
-                        if entry.is_dir { self.open_browser_folder(entry.path.clone()); }
-                        else if is_media_path(&entry.path) { self.probe_paths(vec![entry.path.clone()]); }
+            if self.browser_tab {
+                ui.horizontal_wrapped(|ui| {
+                    for (label, folder) in [
+                        ("🏠 Домой", std::env::var_os("HOME").map(PathBuf::from)),
+                        ("🎬 Видео", dirs_video()), ("📥 Загрузки", dirs_downloads()),
+                        ("🎵 Музыка", dirs_music()), ("🖼 Изображения", dirs_pictures()),
+                        ("🚀 Nexora Media", Some(projects_root())),
+                    ] {
+                        if let Some(folder) = folder { if ui.small_button(label).clicked() { self.open_browser_folder(folder); } }
                     }
-                    response.context_menu(|ui| {
-                        if entry.is_dir {
-                            if ui.button("Открыть папку").clicked() { self.open_browser_folder(entry.path.clone()); ui.close_menu(); }
-                        } else if is_media_path(&entry.path) {
-                            if ui.button("Импортировать в проект").clicked() { self.probe_paths(vec![entry.path.clone()]); ui.close_menu(); }
-                            if ui.button("Показать в папке").clicked() { reveal_in_file_manager(&entry.path); ui.close_menu(); }
+                });
+                ui.horizontal(|ui| {
+                    if ui.small_button("← Назад").clicked() { if let Some(parent) = self.browser_path.parent() { self.open_browser_folder(parent.to_path_buf()); } }
+                    if ui.small_button("Обновить").clicked() { self.browser_entries = scan_folder(&self.browser_path); }
+                });
+                ui.label(egui::RichText::new(self.browser_path.display().to_string()).size(9.0).color(Color32::from_gray(135)));
+                egui::ScrollArea::vertical().id_salt("folder_browser").max_height(280.0).show(ui, |ui| {
+                    let entries = self.browser_entries.clone();
+                    for entry in entries {
+                        let label = if entry.is_dir { format!("{}  {}", icons::FOLDER, entry.name) } else { format!("{}  {}", icons::FILE, entry.name) };
+                        let response = ui.allocate_response(Vec2::new(ui.available_width(), 24.0), Sense::click_and_drag());
+                        ui.painter().text(response.rect.left_center() + Vec2::new(6.0, 0.0), Align2::LEFT_CENTER, label, FontId::proportional(11.0), Color32::from_gray(220));
+                        if response.clicked() && entry.is_dir { self.open_browser_folder(entry.path.clone()); }
+                        if response.double_clicked() && is_media_path(&entry.path) {
+                            let existing = self.media.iter().find(|media| media.path == entry.path).map(|media| media.id);
+                            if let Some(id) = existing { self.select_source_media(id); self.add_media_to_timeline(id, 0, self.playhead); }
+                            else { self.pending_browser_insert.insert(entry.path.clone(), self.playhead); self.probe_paths(vec![entry.path.clone()]); }
+                        } else if response.clicked() && is_media_path(&entry.path) {
+                            if let Some(id) = self.media.iter().find(|media| media.path == entry.path).map(|media| media.id) { self.select_source_media(id); }
+                            else { self.probe_paths(vec![entry.path.clone()]); }
                         }
-                    });
-                }
-            });
+                        if response.drag_started() && is_media_path(&entry.path) {
+                            if let Some(id) = self.media.iter().find(|media| media.path == entry.path).map(|media| media.id) { self.media_drag = Some(id); }
+                            else { self.pending_drag_path = Some(entry.path.clone()); self.probe_paths(vec![entry.path.clone()]); }
+                        }
+                        response.context_menu(|ui| {
+                            if entry.is_dir && ui.button("Открыть папку").clicked() { self.open_browser_folder(entry.path.clone()); ui.close_menu(); }
+                            if is_media_path(&entry.path) && ui.button("Импортировать в проект").clicked() { self.probe_paths(vec![entry.path.clone()]); ui.close_menu(); }
+                        });
+                    }
+                });
+            } else {
+                ui.label(egui::RichText::new(self.browser_path.display().to_string()).size(9.0).color(Color32::from_gray(135)));
+                egui::ScrollArea::vertical().id_salt("folder_browser").max_height(150.0).show(ui, |ui| {
+                    let entries = self.browser_entries.clone();
+                    for entry in entries {
+                        let label = if entry.is_dir { format!("{}  {}", icons::FOLDER, entry.name) } else { format!("{}  {}", icons::FILE, entry.name) };
+                        let response = ui.selectable_label(false, label);
+                        if response.clicked() { if entry.is_dir { self.open_browser_folder(entry.path.clone()); } else if is_media_path(&entry.path) { self.probe_paths(vec![entry.path.clone()]); } }
+                    }
+                });
+            }
             ui.separator();
             ui.label(egui::RichText::new(format!("ПРОЕКТ · {} ФАЙЛОВ", self.media.len())).size(10.0).color(Color32::from_gray(145)));
             if ui.ctx().input(|input| !input.raw.hovered_files.is_empty()) {
@@ -668,6 +712,7 @@ impl KadrixApp {
                     ui.painter().text(add_rect.center(), Align2::CENTER_CENTER, "+", FontId::proportional(17.0), Color32::WHITE);
                     if add.clicked() { self.add_media_to_timeline(id, 0, self.playhead); }
                     if response.clicked() { self.select_source_media(id); }
+                    if response.double_clicked() { self.select_source_media(id); self.add_media_to_timeline(id, 0, self.playhead); }
                     if response.drag_started() { self.media_drag = Some(id); }
                     response.context_menu(|ui| {
                         if ui.button("Открыть в мониторе источника").clicked() { self.select_source_media(id); ui.close_menu(); }
@@ -713,7 +758,7 @@ impl KadrixApp {
             let source_in = if self.selected_media == Some(id) { self.source_in.min(asset.duration) } else { 0.0 };
             let source_out = if self.selected_media == Some(id) { self.source_out.clamp(source_in, asset.duration) } else { asset.duration };
             let duration = (source_out - source_in).max(0.05);
-            let clip = Clip { id: self.next_id, media_id: id, track, start: start.max(0.0), source_in, duration, volume: 1.0, scale: 1.0, brightness: 0.0, contrast: 1.0, saturation: 1.0, lift: [0.0; 3], gamma: [0.0; 3], gain: [0.0; 3], title: String::new(), title_size: 64 };
+            let clip = Clip { id: self.next_id, media_id: id, track, start: start.max(0.0), source_in, duration, speed: 1.0, volume: 1.0, scale: 1.0, transform_x: 0.0, transform_y: 0.0, rotation: 0.0, brightness: 0.0, contrast: 1.0, saturation: 1.0, lift: [0.0; 3], gamma: [0.0; 3], gain: [0.0; 3], title: String::new(), title_size: 64 };
             self.next_id = self.next_id.saturating_add(1);
             self.selected_clip = Some(clip.id);
             self.clips.push(clip);
@@ -747,6 +792,7 @@ impl KadrixApp {
     }
 
     fn open_browser_folder(&mut self, path: PathBuf) {
+        if path == projects_root() { let _ = std::fs::create_dir_all(&path); }
         self.browser_path = path;
         self.browser_entries = scan_folder(&self.browser_path);
     }
@@ -833,7 +879,14 @@ impl KadrixApp {
             if ui.add(egui::Slider::new(&mut scale, 0.5..=2.0).text("Масштаб")).changed() {
                 self.remember_edit();
                 self.clips[index].scale = scale as f64;
+                self.seek_timeline();
             }
+            let mut transform_x = self.clips[index].transform_x as f32;
+            if ui.add(egui::Slider::new(&mut transform_x, -100.0..=100.0).text("Смещение X")).changed() { self.remember_edit(); self.clips[index].transform_x = transform_x as f64; self.seek_timeline(); }
+            let mut transform_y = self.clips[index].transform_y as f32;
+            if ui.add(egui::Slider::new(&mut transform_y, -100.0..=100.0).text("Смещение Y")).changed() { self.remember_edit(); self.clips[index].transform_y = transform_y as f64; self.seek_timeline(); }
+            let mut rotation = self.clips[index].rotation as f32;
+            if ui.add(egui::Slider::new(&mut rotation, -180.0..=180.0).text("Поворот")).changed() { self.remember_edit(); self.clips[index].rotation = rotation as f64; self.seek_timeline(); }
             if self.workspace == Workspace::Color {
                 ui.separator();
                 ui.label("Lift / Gamma / Gain");
@@ -943,14 +996,16 @@ impl KadrixApp {
             });
             let timeline_title = self.clips.iter().filter(|clip| clip.track < self.video_tracks && self.playhead >= clip.start && self.playhead < clip.end()).max_by_key(|clip| clip.track)
                 .filter(|clip| !clip.title.trim().is_empty()).map(|clip| (clip.title.clone(), clip.title_size));
+            let timeline_transform = self.clips.iter().filter(|clip| clip.track < self.video_tracks && self.playhead >= clip.start && self.playhead < clip.end()).max_by_key(|clip| clip.track)
+                .map(|clip| (clip.scale as f32, clip.transform_x as f32, clip.transform_y as f32, clip.rotation as f32));
             ui.horizontal(|ui| {
                 let viewer_width = (ui.available_width() - 8.0) / 2.0;
                 ui.allocate_ui_with_layout(Vec2::new(viewer_width, viewer_height), Layout::top_down(Align::Min), |ui| {
-                    self.preview_panel(ui, "ИСТОЧНИК", self.source_texture.as_ref(), "Выберите медиафайл для просмотра", None);
+                    self.preview_panel(ui, "ИСТОЧНИК", self.source_texture.as_ref(), "Выберите медиафайл для просмотра", None, None);
                 });
                 ui.allocate_ui_with_layout(Vec2::new(viewer_width, viewer_height), Layout::top_down(Align::Min), |ui| {
                     let title = timeline_title.as_ref().map(|(text, size)| (text.as_str(), *size));
-                    self.preview_panel(ui, "МОНТАЖ", self.timeline_texture.as_ref(), "Добавьте видеоклип на таймлайн", title);
+                    self.preview_panel(ui, "МОНТАЖ", self.timeline_texture.as_ref(), "Добавьте видеоклип на таймлайн", title, timeline_transform);
                 });
             });
             ui.separator();
@@ -958,7 +1013,7 @@ impl KadrixApp {
         });
     }
 
-    fn preview_panel(&self, ui: &mut egui::Ui, title: &str, texture: Option<&egui::TextureHandle>, hint: &str, overlay: Option<(&str, u32)>) {
+    fn preview_panel(&self, ui: &mut egui::Ui, title: &str, texture: Option<&egui::TextureHandle>, hint: &str, overlay: Option<(&str, u32)>, transform: Option<(f32, f32, f32, f32)>) {
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new(title).size(10.0).strong().color(Color32::from_gray(165)));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| { ui.label("Просмотр FFmpeg"); });
@@ -969,7 +1024,16 @@ impl KadrixApp {
         if let Some(texture) = texture {
             let image_rect = contain_rect(rect, FRAME_WIDTH as f32 / FRAME_HEIGHT as f32);
             let painter = ui.painter();
-            painter.image(texture.id(), image_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+            let (scale, offset_x, offset_y, rotation) = transform.unwrap_or((1.0, 0.0, 0.0, 0.0));
+            let center = image_rect.center() + Vec2::new(offset_x * image_rect.width() / 100.0, offset_y * image_rect.height() / 100.0);
+            let half = image_rect.size() * (scale.clamp(0.1, 3.0) * 0.5);
+            let angle = rotation.to_radians(); let (sin, cos) = angle.sin_cos();
+            let rotate = |point: Vec2| center + Vec2::new(point.x * cos - point.y * sin, point.x * sin + point.y * cos);
+            let corners = [rotate(Vec2::new(-half.x, -half.y)), rotate(Vec2::new(half.x, -half.y)), rotate(Vec2::new(half.x, half.y)), rotate(Vec2::new(-half.x, half.y))];
+            let mut mesh = egui::Mesh::with_texture(texture.id());
+            for (pos, uv) in corners.into_iter().zip([Pos2::new(0.0,0.0), Pos2::new(1.0,0.0), Pos2::new(1.0,1.0), Pos2::new(0.0,1.0)]) { mesh.vertices.push(egui::epaint::Vertex { pos, uv, color: Color32::WHITE }); }
+            mesh.indices.extend_from_slice(&[0,1,2,0,2,3]);
+            painter.add(egui::Shape::mesh(mesh));
             if let Some((text, size)) = overlay.filter(|(text, _)| !text.trim().is_empty()) {
                 let font = FontId::proportional(size as f32);
                 let galley = painter.layout_no_wrap(text.to_owned(), font.clone(), Color32::WHITE);
@@ -1030,10 +1094,30 @@ impl KadrixApp {
             painter.text(Pos2::new(rect.left() + 10.0, y + lane_h * 0.5), Align2::LEFT_CENTER, label, FontId::proportional(11.0), Color32::from_gray(170));
         }
         let external_file_hovered = ui.ctx().input(|input| !input.raw.hovered_files.is_empty());
-        if self.media_drag.is_some() || external_file_hovered {
+        let drag_pointer = ui.ctx().input(|input| input.pointer.hover_pos());
+        if self.media_drag.is_some() || self.pending_drag_path.is_some() {
+            if let Some(pointer) = drag_pointer.filter(|point| rect.contains(*point) && point.y >= rect.top() + ruler_h && point.x >= left) {
+                let target_track = (((pointer.y - rect.top() - ruler_h) / lane_h).floor() as usize).min(track_count.saturating_sub(1));
+                let target_lane = Rect::from_min_size(Pos2::new(rect.left(), rect.top() + ruler_h + target_track as f32 * lane_h), Vec2::new(rect.width(), lane_h));
+                painter.rect_filled(target_lane, 0.0, Color32::from_rgba_unmultiplied(50, 190, 130, 35));
+                let x = pointer.x;
+                painter.line_segment([Pos2::new(x, rect.top() + ruler_h), Pos2::new(x, rect.bottom())], Stroke::new(2.0, Color32::from_rgb(74, 240, 153)));
+            }
+        }
+        if self.media_drag.is_some() || self.pending_drag_path.is_some() || external_file_hovered {
             painter.rect_stroke(rect.shrink(1.0), 4.0, Stroke::new(2.0_f32, Color32::from_rgb(76, 198, 226)), egui::StrokeKind::Inside);
-            let hint = if self.media_drag.is_some() { "Отпустите на V1/A1 — клип будет добавлен в этой позиции" } else { "Отпустите файлы для импорта; они появятся в медиатеке и в конце таймлайна" };
+            let hint = if self.media_drag.is_some() || self.pending_drag_path.is_some() { "Отпустите на дорожку — клип появится в этой позиции" } else { "Отпустите файлы для импорта в медиатеку" };
             painter.text(Pos2::new(rect.center().x, rect.top() + ruler_h + 12.0), Align2::CENTER_CENTER, hint, FontId::proportional(11.0), Color32::from_rgb(115, 219, 242));
+        }
+        if self.pending_drag_path.is_some() && self.media_drag.is_none() {
+            let released_at = ui.ctx().input(|input| input.pointer.any_released().then(|| input.pointer.interact_pos()).flatten());
+            if let Some(pointer) = released_at {
+                if rect.contains(pointer) && pointer.x >= left && pointer.y >= rect.top() + ruler_h {
+                    let track = (((pointer.y - rect.top() - ruler_h) / lane_h).floor() as usize).min(track_count.saturating_sub(1));
+                    let start = (self.timeline_offset + ((pointer.x - left) / pps).max(0.0) as f64).max(0.0);
+                    if let Some(path) = self.pending_drag_path.take() { self.pending_drop_positions.insert(path, (track, start)); }
+                } else { self.pending_drag_path = None; }
+            }
         }
         if let Some(media_id) = self.media_drag {
             let released_at = ui.ctx().input(|input| input.pointer.any_released().then(|| input.pointer.interact_pos()).flatten());
@@ -1051,7 +1135,7 @@ impl KadrixApp {
                         self.remember_edit();
                         let clip_id = self.next_id;
                         self.next_id = self.next_id.saturating_add(1);
-                        let clip = Clip { id: clip_id, media_id: asset.id, track, start, source_in: 0.0, duration: asset.duration, volume: 1.0, scale: 1.0, brightness: 0.0, contrast: 1.0, saturation: 1.0, lift: [0.0; 3], gamma: [0.0; 3], gain: [0.0; 3], title: String::new(), title_size: 64 };
+                        let clip = Clip { id: clip_id, media_id: asset.id, track, start, source_in: 0.0, duration: asset.duration, speed: 1.0, volume: 1.0, scale: 1.0, transform_x: 0.0, transform_y: 0.0, rotation: 0.0, brightness: 0.0, contrast: 1.0, saturation: 1.0, lift: [0.0; 3], gamma: [0.0; 3], gain: [0.0; 3], title: String::new(), title_size: 64 };
                         self.clips.push(clip);
                         self.selected_media = Some(asset.id);
                         self.selected_clip = Some(clip_id);
@@ -1060,6 +1144,7 @@ impl KadrixApp {
                     }
                 }
                 self.media_drag = None;
+                self.pending_drag_path = None;
             }
         }
         let mut hit_rects: Vec<(u64, Rect, egui::Response)> = Vec::new();
@@ -1080,14 +1165,16 @@ impl KadrixApp {
             painter.text(clip_rect.left_center() + Vec2::new(6.0, 0.0), Align2::LEFT_CENTER, asset_name, FontId::proportional(10.0), Color32::WHITE);
             let clip_response = ui.interact(clip_rect, ui.id().with(("clip-menu", clip.id)), Sense::click_and_drag());
             hit_rects.push((clip.id, clip_rect, clip_response.clone()));
+            if let Some(pointer) = ui.ctx().input(|input| input.pointer.hover_pos()).filter(|pointer| clip_rect.contains(*pointer)) {
+                if pointer.x <= clip_rect.left() + 8.0 || pointer.x >= clip_rect.right() - 8.0 { ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal); }
+            }
             clip_response.context_menu(|ui| {
-                if ui.button("Открыть в мониторе источника").clicked() { clip_action = Some((clip.id, 1)); ui.close_menu(); }
-                if ui.button("Добавить аудиокопию на A1").clicked() { clip_action = Some((clip.id, 2)); ui.close_menu(); }
-                if ui.button("Дублировать клип").clicked() { clip_action = Some((clip.id, 3)); ui.close_menu(); }
-                if ui.button("Разрезать в позиции курсора").clicked() { clip_action = Some((clip.id, 4)); ui.close_menu(); }
-                if ui.button("Удалить и сдвинуть остальные").clicked() { clip_action = Some((clip.id, 5)); ui.close_menu(); }
-                if ui.button("Удалить клип").clicked() { clip_action = Some((clip.id, 6)); ui.close_menu(); }
-                if ui.button("Показать исходник в папке").clicked() { clip_action = Some((clip.id, 7)); ui.close_menu(); }
+                if ui.button("✂ Разрезать здесь").clicked() { clip_action = Some((clip.id, 4)); ui.close_menu(); }
+                if ui.button("⬅ Удалить со сдвигом (Ripple)").clicked() { clip_action = Some((clip.id, 5)); ui.close_menu(); }
+                if ui.button("📋 Дублировать").clicked() { clip_action = Some((clip.id, 3)); ui.close_menu(); }
+                if ui.button("🔇 Отключить/Включить звук").clicked() { clip_action = Some((clip.id, 8)); ui.close_menu(); }
+                if ui.button("⚡ Изменить скорость").clicked() { clip_action = Some((clip.id, 9)); ui.close_menu(); }
+                if ui.button("🗑 Удалить").clicked() { clip_action = Some((clip.id, 6)); ui.close_menu(); }
             });
         }
         if let Some((id, action)) = clip_action {
@@ -1100,6 +1187,8 @@ impl KadrixApp {
                 5 => self.ripple_delete_selected(),
                 6 => self.delete_selected(),
                 7 => if let Some(path) = self.clips.iter().find(|clip| clip.id == id).and_then(|clip| self.media.iter().find(|asset| asset.id == clip.media_id)).map(|asset| asset.path.clone()) { reveal_in_file_manager(&path); },
+                8 => { self.remember_edit(); if let Some(clip) = self.clips.iter_mut().find(|clip| clip.id == id) { clip.volume = if clip.volume > 0.0 { 0.0 } else { 1.0 }; } self.seek_timeline(); },
+                9 => { self.remember_edit(); if let Some(clip) = self.clips.iter_mut().find(|clip| clip.id == id) { clip.speed = match (clip.speed * 100.0).round() as i32 { 100 => 125, 125 => 150, 150 => 50, _ => 100 } as f64 / 100.0; self.status = format!("Скорость клипа: {:.2}×", clip.speed); } self.seek_timeline(); },
                 _ => {}
             }
         }
@@ -1137,7 +1226,9 @@ impl KadrixApp {
                     match drag.mode {
                         DragMode::Move => {
                             clip.start = moved_start;
-                            clip.track = (((pointer.y - rect.top() - ruler_h) / lane_h).floor() as isize).clamp(0, track_count as isize - 1) as usize;
+                            let requested = (((pointer.y - rect.top() - ruler_h) / lane_h).floor() as isize).clamp(0, track_count as isize - 1) as usize;
+                            let is_video = self.media.iter().find(|asset| asset.id == clip.media_id).map(|asset| asset.has_video).unwrap_or(true);
+                            clip.track = if is_video { requested.min(self.video_tracks.saturating_sub(1)) } else { self.video_tracks + requested.saturating_sub(self.video_tracks).min(self.audio_tracks.saturating_sub(1)) };
                         },
                         DragMode::TrimStart => {
                             let shift = delta.clamp((-drag.start).max(-drag.source_in), drag.duration - 0.05);
@@ -1151,6 +1242,26 @@ impl KadrixApp {
             }
         }
         if response.drag_stopped() || hit_rects.iter().any(|(_, _, clip_response)| clip_response.drag_stopped()) { self.drag = None; self.seek_timeline(); }
+        if let (Some(id), Some(pointer)) = (self.media_drag, ui.ctx().input(|input| input.pointer.hover_pos())) {
+            if let Some(asset) = self.media.iter().find(|asset| asset.id == id) {
+                let layer = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("media-drag-ghost")));
+                let ghost = Rect::from_min_size(pointer + Vec2::new(16.0, 16.0), Vec2::new(210.0, 44.0));
+                layer.rect_filled(ghost, 6.0, Color32::from_rgba_unmultiplied(28, 58, 52, 235));
+                layer.rect_stroke(ghost, 6.0, Stroke::new(1.5, Color32::from_rgb(81, 228, 157)), egui::StrokeKind::Inside);
+                layer.text(ghost.left_center() + Vec2::new(10.0, -5.0), Align2::LEFT_CENTER, asset.name(), FontId::proportional(11.0), Color32::WHITE);
+                layer.text(ghost.left_center() + Vec2::new(10.0, 12.0), Align2::LEFT_CENTER, format!("{} сек", format_duration(asset.duration)), FontId::proportional(9.0), Color32::from_gray(190));
+            }
+        }
+        if self.media_drag.is_none() {
+            if let (Some(path), Some(pointer)) = (self.pending_drag_path.as_ref(), ui.ctx().input(|input| input.pointer.hover_pos())) {
+                let layer = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("browser-drag-ghost")));
+                let ghost = Rect::from_min_size(pointer + Vec2::new(16.0, 16.0), Vec2::new(210.0, 44.0));
+                layer.rect_filled(ghost, 6.0, Color32::from_rgba_unmultiplied(28, 58, 52, 235));
+                layer.rect_stroke(ghost, 6.0, Stroke::new(1.5, Color32::from_rgb(81, 228, 157)), egui::StrokeKind::Inside);
+                layer.text(ghost.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER, path.file_name().unwrap_or_default().to_string_lossy(), FontId::proportional(11.0), Color32::WHITE);
+                layer.text(ghost.left_center() + Vec2::new(10.0, 15.0), Align2::LEFT_CENTER, "Подготовка медиа…", FontId::proportional(9.0), Color32::from_gray(190));
+            }
+        }
         if response.clicked() || hit_rects.iter().any(|(_, _, clip_response)| clip_response.clicked()) {
             if let Some(pointer) = ui.ctx().input(|input| input.pointer.interact_pos()) {
                 self.playhead = (self.timeline_offset + ((pointer.x - left) / pps).max(0.0) as f64).max(0.0);
@@ -1173,7 +1284,7 @@ impl KadrixApp {
         let clip = self.clips.iter().filter(|clip| clip.track < self.video_tracks && self.playhead >= clip.start && self.playhead <= clip.end()).max_by_key(|clip| clip.track).cloned();
         if let Some(clip) = clip {
             if let Some(asset) = self.media.iter().find(|asset| asset.id == clip.media_id) {
-                self.request_frame(PreviewTarget::Timeline, asset.path.clone(), clip.source_in + self.playhead - clip.start, Some(ColorGrade::from_clip(&clip)));
+                self.request_frame(PreviewTarget::Timeline, asset.path.clone(), clip.source_in + (self.playhead - clip.start) * clip.speed, Some(ColorGrade::from_clip(&clip)));
             }
         } else {
             self.timeline_texture = None;
@@ -1470,10 +1581,11 @@ impl KadrixApp {
         }
     }
 
-    fn advance_playback(&mut self) {
+    fn advance_playback(&mut self, ctx: &egui::Context) {
         let now = Instant::now();
         if self.playing {
-            self.playhead += now.duration_since(self.last_tick).as_secs_f64();
+            self.playhead += ctx.input(|input| input.stable_dt).clamp(0.0, 0.1) as f64;
+            ctx.request_repaint();
             if self.playhead > self.timeline_offset + 35.0 { self.timeline_offset = self.playhead - 30.0; }
             let clip_id = self.clips.iter()
                 .filter(|clip| clip.track < self.video_tracks && self.playhead >= clip.start && self.playhead < clip.end())
@@ -1498,20 +1610,21 @@ impl KadrixApp {
         if self.playback_clip == Some(clip.id) { return; }
         self.stop_playback_streams();
         let Some(asset) = self.media.iter().find(|asset| asset.id == clip.media_id).cloned() else { return; };
-        let source_at = clip.source_in + (self.playhead - clip.start);
+        let source_at = clip.source_in + (self.playhead - clip.start) * clip.speed;
         let generation = self.timeline_generation.fetch_add(1, Ordering::AcqRel) + 1;
         let stopped = Arc::new(AtomicBool::new(false));
         self.playback_stop = Some(stopped.clone());
         if asset.has_video {
             let grade = ColorGrade::from_clip(&clip);
-            let _ = media::start_playback_decoder(asset.path.clone(), source_at, stopped, self.frame_tx.clone(), generation, grade, self.repaint_waker());
+            let _ = media::start_playback_decoder(asset.path.clone(), source_at, stopped, self.frame_tx.clone(), generation, grade, clip.speed, self.repaint_waker());
         } else {
             self.timeline_generation.fetch_add(1, Ordering::AcqRel);
             self.timeline_texture = None;
         }
         if asset.has_audio {
             let seek = format!("{source_at:.3}");
-            match Command::new("ffplay").args(["-nodisp", "-autoexit", "-loglevel", "error", "-ss", &seek, "-af", &format!("volume={:.3}", clip.volume)])
+            let duration = format!("{:.3}", clip.duration * clip.speed);
+            match Command::new("ffplay").args(["-nodisp", "-autoexit", "-loglevel", "error", "-ss", &seek, "-t", &duration, "-af", &format!("atempo={:.3},volume={:.3}", clip.speed.clamp(0.5, 2.0), clip.volume)])
                 .arg(&asset.path).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
                 Ok(child) => self.audio_player = Some(child),
                 Err(error) => self.status = format!("Видео запущено; аудио недоступно (ffplay): {error}"),
@@ -1709,8 +1822,47 @@ fn project_preset_label(index: usize) -> &'static str {
     ["16:9 YouTube · 1920×1080", "16:9 4K UHD · 3840×2160", "9:16 Shorts / Reels / TikTok · 1080×1920", "1:1 Квадрат · 1080×1080"].get(index).copied().unwrap_or("16:9 YouTube · 1920×1080")
 }
 
-fn dirs_video() -> Option<PathBuf> { std::env::var_os("HOME").map(PathBuf::from).map(|home| home.join("Videos")).filter(|path| path.is_dir()) }
-fn dirs_downloads() -> Option<PathBuf> { std::env::var_os("HOME").map(PathBuf::from).map(|home| home.join("Downloads")).filter(|path| path.is_dir()) }
+fn dirs_music() -> Option<PathBuf> { std::env::var_os("HOME").map(PathBuf::from).map(|home| home.join("Music")) }
+fn dirs_pictures() -> Option<PathBuf> { std::env::var_os("HOME").map(PathBuf::from).map(|home| home.join("Pictures")) }
+fn projects_root() -> PathBuf { std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join("KadrixProjects") }
+
+fn dirs_video() -> Option<PathBuf> { std::env::var_os("HOME").map(PathBuf::from).map(|home| home.join("Videos")) }
+fn dirs_downloads() -> Option<PathBuf> { std::env::var_os("HOME").map(PathBuf::from).map(|home| home.join("Downloads")) }
+
+fn save_dropped_bytes(name: String, bytes: &[u8]) -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let safe_name = Path::new(&name).file_name().unwrap_or_default().to_string_lossy();
+    let path = std::env::temp_dir().join(format!("nexora-drop-{}-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed), safe_name));
+    if let Err(error) = std::fs::write(&path, bytes) { eprintln!("Не удалось сохранить перетаскиваемый файл: {error}"); }
+    path
+}
+
+fn clipboard_media_paths() -> Vec<PathBuf> {
+    let output = Command::new("wl-paste").args(["--no-newline", "--type", "text/uri-list"]).output()
+        .ok().filter(|output| output.status.success() && !output.stdout.is_empty())
+        .or_else(|| Command::new("xclip").args(["-selection", "clipboard", "-o", "-t", "text/uri-list"]).output().ok().filter(|o| o.status.success() && !o.stdout.is_empty()))
+        .or_else(|| Command::new("xclip").args(["-selection", "clipboard", "-o"]).output().ok().filter(|o| o.status.success()))
+        .or_else(|| Command::new("wl-paste").args(["--no-newline"]).output().ok().filter(|o| o.status.success()));
+    let Some(output) = output else { return Vec::new(); };
+    String::from_utf8_lossy(&output.stdout).lines().filter_map(|line| {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') || line == "copy" || line == "cut" { return None; }
+        let decoded = if let Some(uri) = line.strip_prefix("file://") { percent_decode(uri) } else { percent_decode(line) };
+        let path = PathBuf::from(decoded);
+        (path.is_file() && is_media_path(&path)).then_some(path)
+    }).collect()
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes(); let mut out = Vec::with_capacity(bytes.len()); let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(a), Some(b)) = ((bytes[i+1] as char).to_digit(16), (bytes[i+2] as char).to_digit(16)) { out.push((a * 16 + b) as u8); i += 3; continue; }
+        }
+        out.push(bytes[i]); i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
 
 fn scan_folder(path: &Path) -> Vec<BrowserEntry> {
     let Ok(entries) = std::fs::read_dir(path) else { return Vec::new(); };
