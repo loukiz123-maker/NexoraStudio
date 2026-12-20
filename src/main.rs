@@ -73,6 +73,11 @@ fn shift_audio_tracks_for_video_insertion(clips: &mut [Clip], video_tracks: usiz
     }
 }
 
+fn timeline_thumbnail_index(source_at: f64, duration: f64, frame_count: usize) -> usize {
+    if frame_count <= 1 || duration <= 0.0 { return 0; }
+    ((source_at.max(0.0) / duration * frame_count as f64).floor() as usize).min(frame_count - 1)
+}
+
 #[derive(Serialize, Deserialize)]
 struct ProjectDocument {
     version: u32,
@@ -110,7 +115,7 @@ struct ProjectScanCard {
 enum AppEvent {
     Files(Vec<PathBuf>),
     Probed(PathBuf, Result<Media, String>),
-    ThumbnailReady(u64, PathBuf, Result<Vec<u8>, String>),
+    ThumbnailReady(u64, PathBuf, Result<Vec<Vec<u8>>, String>),
     WaveformReady(u64, PathBuf, Result<Vec<u8>, String>),
     BrowserScanned(PathBuf, Vec<BrowserEntry>),
     ProjectsScanned(Vec<ProjectScanCard>),
@@ -131,8 +136,9 @@ enum BackgroundTask {
     Shutdown,
 }
 
-const THUMBNAIL_WIDTH: usize = 240;
-const THUMBNAIL_HEIGHT: usize = 135;
+const THUMBNAIL_WIDTH: usize = 160;
+const THUMBNAIL_HEIGHT: usize = 90;
+const TIMELINE_THUMBNAIL_COUNT: usize = 6;
 const MAX_THUMBNAILS: usize = 180;
 
 #[derive(Clone, Copy)]
@@ -186,7 +192,7 @@ struct KadrixApp {
     source_texture: Option<egui::TextureHandle>,
     timeline_texture: Option<egui::TextureHandle>,
     timeline_rgba: Option<Vec<u8>>,
-    media_thumbnails: HashMap<u64, egui::TextureHandle>,
+    media_thumbnails: HashMap<u64, Vec<egui::TextureHandle>>,
     media_waveforms: HashMap<u64, egui::TextureHandle>,
     brand_icon: Option<egui::TextureHandle>,
     browser_path: PathBuf,
@@ -275,11 +281,15 @@ impl Default for KadrixApp {
                 let event = match task {
                     BackgroundTask::Probe(id, path) => AppEvent::Probed(path.clone(), media::probe(id, path)),
                     BackgroundTask::Thumbnail(id, path, duration) => {
-                        let at = (duration * 0.08).clamp(0.0, (duration - 0.01).max(0.0));
-                        let result = media::decode_frame(&path, at).and_then(|rgba| {
-                            let image = image::RgbaImage::from_raw(FRAME_WIDTH as u32, FRAME_HEIGHT as u32, rgba).ok_or_else(|| "неверный размер кадра обложки".to_owned())?;
-                            Ok(image::imageops::thumbnail(&image, THUMBNAIL_WIDTH as u32, THUMBNAIL_HEIGHT as u32).into_raw())
-                        });
+                        let result = (0..TIMELINE_THUMBNAIL_COUNT).map(|index| {
+                            let at = if duration > 0.01 {
+                                (duration * (index as f64 + 0.5) / TIMELINE_THUMBNAIL_COUNT as f64).min(duration - 0.01)
+                            } else { 0.0 };
+                            media::decode_frame(&path, at).and_then(|rgba| {
+                                let image = image::RgbaImage::from_raw(FRAME_WIDTH as u32, FRAME_HEIGHT as u32, rgba).ok_or_else(|| "неверный размер кадра миниатюры".to_owned())?;
+                                Ok(image::imageops::thumbnail(&image, THUMBNAIL_WIDTH as u32, THUMBNAIL_HEIGHT as u32).into_raw())
+                            })
+                        }).collect();
                         AppEvent::ThumbnailReady(id, path, result)
                     }
                     BackgroundTask::Waveform(id, path) => AppEvent::WaveformReady(id, path.clone(), media::decode_waveform(&path)),
@@ -480,10 +490,12 @@ impl KadrixApp {
                     if !self.media.iter().any(|asset| asset.id == id && asset.path == path) { continue; }
                     self.pending_thumbnail_ids.remove(&id);
                     match result {
-                    Ok(rgba) if rgba.len() == THUMBNAIL_WIDTH * THUMBNAIL_HEIGHT * 4 => {
-                        let image = egui::ColorImage::from_rgba_unmultiplied([THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT], &rgba);
-                        let texture = ctx.load_texture(format!("media-thumb-{id}"), image, egui::TextureOptions::LINEAR);
-                        if self.media_thumbnails.insert(id, texture).is_none() { self.thumbnail_order.push_back(id); }
+                    Ok(frames) if frames.len() == TIMELINE_THUMBNAIL_COUNT && frames.iter().all(|rgba| rgba.len() == THUMBNAIL_WIDTH * THUMBNAIL_HEIGHT * 4) => {
+                        let textures = frames.into_iter().enumerate().map(|(index, rgba)| {
+                            let image = egui::ColorImage::from_rgba_unmultiplied([THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT], &rgba);
+                            ctx.load_texture(format!("media-thumb-{id}-{index}"), image, egui::TextureOptions::LINEAR)
+                        }).collect();
+                        if self.media_thumbnails.insert(id, textures).is_none() { self.thumbnail_order.push_back(id); }
                         while self.thumbnail_order.len() > MAX_THUMBNAILS {
                             if let Some(oldest) = self.thumbnail_order.pop_front() { self.media_thumbnails.remove(&oldest); }
                         }
@@ -982,7 +994,7 @@ impl KadrixApp {
                     ui.painter().rect_filled(card, 4.0, fill);
                     let thumb = Rect::from_min_size(card.min + Vec2::new(6.0, 6.0), Vec2::new(100.0, 56.0));
                     ui.painter().rect_filled(thumb, 2.0, Color32::from_rgb(14, 16, 18));
-                    if let Some(texture) = self.media_thumbnails.get(&id) {
+                    if let Some(texture) = self.media_thumbnails.get(&id).and_then(|frames| frames.first()) {
                         ui.painter().image(texture.id(), thumb, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
                     } else {
                         ui.painter().text(thumb.center(), Align2::CENTER_CENTER, if asset.has_video { icons::FILM_STRIP } else { icons::WAVEFORM }, FontId::proportional(22.0), Color32::from_gray(125));
@@ -1593,17 +1605,25 @@ impl KadrixApp {
             let tint = if track < self.video_tracks { Color32::from_rgb(48, 111, 132) } else { Color32::from_rgb(102, 82, 52) };
             painter.rect_filled(clip_rect, 3.0, tint);
             if track < self.video_tracks {
-                if let Some(texture) = self.media.iter().find(|asset| asset.id == clip.media_id).and_then(|asset| self.media_thumbnails.get(&asset.id)) {
-                    let visible_clip = clip_rect.intersect(rect);
-                    let image_painter = painter.with_clip_rect(visible_clip);
-                    let tile_width = (clip_rect.height() * 16.0 / 9.0).max(28.0);
-                    let mut tile_x = visible_clip.left();
-                    while tile_x < visible_clip.right() {
-                        let tile = Rect::from_min_size(Pos2::new(tile_x, clip_rect.top()), Vec2::new(tile_width, clip_rect.height()));
-                        image_painter.image(texture.id(), tile, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::from_white_alpha(190));
-                        tile_x += tile_width;
+                if let Some(asset) = self.media.iter().find(|asset| asset.id == clip.media_id) {
+                    if let Some(frames) = self.media_thumbnails.get(&asset.id) {
+                        let visible_clip = clip_rect.intersect(rect);
+                        let image_painter = painter.with_clip_rect(visible_clip);
+                        let tile_width = (clip_rect.height() * 16.0 / 9.0).max(28.0);
+                        let first_tile_x = clip_rect.left() + ((visible_clip.left() - clip_rect.left()) / tile_width).floor() * tile_width;
+                        let mut tile_x = first_tile_x;
+                        while tile_x < visible_clip.right() {
+                            let tile = Rect::from_min_size(Pos2::new(tile_x, clip_rect.top()), Vec2::new(tile_width, clip_rect.height()));
+                            let clip_offset = ((tile.center().x - clip_rect.left()) / pps).max(0.0) as f64;
+                            let source_at = clip.source_in + clip_offset * clip.speed;
+                            let frame_index = timeline_thumbnail_index(source_at, asset.duration, frames.len());
+                            if let Some(texture) = frames.get(frame_index) {
+                                image_painter.image(texture.id(), tile, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::from_white_alpha(190));
+                            }
+                            tile_x += tile_width;
+                        }
+                        painter.rect_filled(clip_rect, 3.0, Color32::from_black_alpha(75));
                     }
-                    painter.rect_filled(clip_rect, 3.0, Color32::from_black_alpha(75));
                 }
             } else if let Some(texture) = self.media.iter().find(|asset| asset.id == clip.media_id).and_then(|asset| self.media_waveforms.get(&asset.id)) {
                 painter.with_clip_rect(clip_rect).image(texture.id(), clip_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
@@ -2752,7 +2772,7 @@ fn main() -> eframe::Result<()> {
 
 #[cfg(test)]
 mod project_tests {
-    use super::{format_timecode, looks_like_project_file, next_marker_number, read_project_document, shift_audio_tracks_for_video_insertion, Clip, TimelineMarker};
+    use super::{format_timecode, looks_like_project_file, next_marker_number, read_project_document, shift_audio_tracks_for_video_insertion, timeline_thumbnail_index, Clip, TimelineMarker};
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -2799,6 +2819,14 @@ mod project_tests {
     fn timecode_uses_the_project_frame_rate() {
         assert_eq!(format_timecode(61.5, 30), "00:01:01:15");
         assert_eq!(format_timecode(1.0, 24), "00:00:01:00");
+    }
+
+    #[test]
+    fn timeline_thumbnail_selection_advances_with_source_time_and_clamps_edges() {
+        assert_eq!(timeline_thumbnail_index(0.0, 10.0, 6), 0);
+        assert_eq!(timeline_thumbnail_index(4.0, 10.0, 6), 2);
+        assert_eq!(timeline_thumbnail_index(10.0, 10.0, 6), 5);
+        assert_eq!(timeline_thumbnail_index(0.0, 0.0, 6), 0);
     }
 
     #[test]
