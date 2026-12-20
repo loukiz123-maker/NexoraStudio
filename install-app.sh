@@ -16,7 +16,8 @@ cargo build --release
 
 BIN_DIR="$HOME/.local/bin"
 APP_DIR="$HOME/.local/share/applications"
-ICON_DIR="$HOME/.local/share/icons/hicolor/scalable/apps"
+ICON_DIR="$HOME/.local/share/icons"
+ICON_FILE="$ICON_DIR/kadrix-studio.png"
 mkdir -p "$BIN_DIR" "$APP_DIR" "$ICON_DIR"
 
 cat > "$BIN_DIR/kadrix-studio" <<EOF
@@ -24,7 +25,8 @@ cat > "$BIN_DIR/kadrix-studio" <<EOF
 exec "$ROOT/start.sh" "\$@"
 EOF
 chmod 755 "$BIN_DIR/kadrix-studio"
-install -m 644 "$ROOT/assets/kadrix-studio.svg" "$ICON_DIR/kadrix-studio.svg"
+install -m 644 "$ROOT/assets/icon.png" "$ICON_FILE"
+install -Dm644 "$ROOT/assets/kadrix-studio.svg" "$HOME/.local/share/icons/hicolor/scalable/apps/kadrix-studio.svg"
 
 cat > "$APP_DIR/kadrix-studio.desktop" <<EOF
 [Desktop Entry]
@@ -35,7 +37,7 @@ GenericName=Video Editor
 Comment=Нативный видеоредактор для Linux
 Exec="$BIN_DIR/kadrix-studio"
 TryExec=$BIN_DIR/kadrix-studio
-Icon=$ICON_DIR/kadrix-studio.svg
+Icon=$ICON_FILE
 Terminal=false
 Categories=AudioVideo;Video;AudioVideoEditing;
 StartupNotify=true

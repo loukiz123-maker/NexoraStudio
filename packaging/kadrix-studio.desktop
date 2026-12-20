@@ -10,3 +10,4 @@ Icon=kadrix-studio
 Terminal=false
 Categories=AudioVideo;Video;AudioVideoEditing;
 StartupNotify=true
+StartupWMClass=kadrix-studio

@@ -41,4 +41,13 @@ if [[ "$updated" -eq 1 || ! -x "$binary" ]]; then
     cargo build --release
 fi
 
+ICON_FILE="$HOME/.local/share/icons/kadrix-studio.png"
+DESKTOP_FILE="$HOME/.local/share/applications/kadrix-studio.desktop"
+mkdir -p "$(dirname -- "$ICON_FILE")"
+install -m 644 "$ROOT/assets/icon.png" "$ICON_FILE"
+install -Dm644 "$ROOT/assets/kadrix-studio.svg" "$HOME/.local/share/icons/hicolor/scalable/apps/kadrix-studio.svg"
+if [[ -f "$DESKTOP_FILE" ]]; then
+    sed -i "s|^Icon=.*|Icon=$ICON_FILE|" "$DESKTOP_FILE"
+fi
+
 exec "$binary" "$@"

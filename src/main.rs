@@ -27,12 +27,21 @@ impl Workspace {
     ];
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+struct TimelineMarker {
+    at: f64,
+    label: String,
+    color: [u8; 3],
+}
+
 #[derive(Serialize, Deserialize)]
 struct ProjectDocument {
     version: u32,
     name: String,
     media: Vec<Media>,
     clips: Vec<Clip>,
+    #[serde(default)]
+    markers: Vec<TimelineMarker>,
     playhead: f64,
 }
 
@@ -66,10 +75,12 @@ struct KadrixApp {
     timeline_generation: Arc<AtomicU64>,
     media: Vec<Media>,
     clips: Vec<Clip>,
+    markers: Vec<TimelineMarker>,
     selected_media: Option<u64>,
     selected_clip: Option<u64>,
     source_texture: Option<egui::TextureHandle>,
     timeline_texture: Option<egui::TextureHandle>,
+    brand_icon: Option<egui::TextureHandle>,
     next_id: u64,
     status: String,
     workspace: Workspace,
@@ -104,8 +115,8 @@ impl Default for KadrixApp {
         Self {
             events_tx, events_rx, frame_requests: request_tx, frame_request_rx: Some(request_rx), frame_worker_started: false,
             repaint_context: None, frame_tx, frame_rx,
-            source_generation, timeline_generation, media: Vec::new(), clips: Vec::new(),
-            selected_media: None, selected_clip: None, source_texture: None, timeline_texture: None,
+            source_generation, timeline_generation, media: Vec::new(), clips: Vec::new(), markers: Vec::new(),
+            selected_media: None, selected_clip: None, source_texture: None, timeline_texture: None, brand_icon: None,
             next_id: 1, status: "Импортируйте медиафайлы или перетащите их в окно.".into(),
             workspace: Workspace::Edit, playing: false, last_tick: Instant::now(), playhead: 0.0,
             playback_clip: None, playback_stop: None, audio_player: None, exporting: false,
@@ -185,13 +196,14 @@ impl KadrixApp {
                 },
                 AppEvent::ProjectLoaded(result) => match result {
                     Ok(project) => {
-                        if project.version != 1 { self.status = "Версия файла проекта не поддерживается.".into(); }
+                        if !(1..=2).contains(&project.version) { self.status = "Версия файла проекта не поддерживается.".into(); }
                         else if project.media.iter().any(|asset| !asset.path.exists()) { self.status = "Некоторые исходные файлы проекта не найдены. Переместите медиа на прежние пути.".into(); }
                         else {
                             self.stop_playback();
                             self.project_name = project.name;
                             self.media = project.media;
                             self.clips = project.clips;
+                            self.markers = project.markers;
                             self.next_id = self.media.iter().map(|asset| asset.id).chain(self.clips.iter().map(|clip| clip.id)).max().unwrap_or(0).saturating_add(1);
                             self.playhead = project.playhead.max(0.0);
                             self.selected_media = self.media.first().map(|asset| asset.id);
@@ -244,6 +256,10 @@ impl KadrixApp {
         egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
+                if let Some(icon) = &self.brand_icon {
+                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::hover());
+                    ui.painter().image(icon.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                }
                 ui.label(egui::RichText::new("KADRIX STUDIO").size(16.0).strong().color(Color32::from_rgb(100, 195, 173)));
                 ui.separator();
                 ui.label(&self.project_name);
@@ -496,11 +512,13 @@ impl KadrixApp {
             ui.label("V1 видео");
             ui.label("A1 аудио");
             if ui.small_button(format!("{} Разрезать", icons::SCISSORS)).clicked() { self.split_selected(); }
+            if ui.small_button(format!("{} Ripple", icons::ARROW_FAT_DOWN)).on_hover_text("Удалить клип и схлопнуть зазор").clicked() { self.ripple_delete_selected(); }
             if ui.small_button(format!("{} Удалить", icons::TRASH)).clicked() { self.delete_selected(); }
-            let snap = ui.selectable_label(self.snapping, icons::MAGNET).on_hover_text("Привязка к сетке");
+            if ui.small_button("M Маркер").on_hover_text("Добавить маркер в позиции курсора").clicked() { self.add_marker(); }
+            let snap = ui.selectable_label(self.snapping, icons::MAGNET).on_hover_text("Привязка к сетке · N");
             if snap.clicked() { self.snapping = !self.snapping; }
             if ui.small_button(icons::MAGNIFYING_GLASS_PLUS).on_hover_text("Увеличить таймлайн").clicked() { self.zoom = (self.zoom * 1.2).min(4.0); }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label("S / B — разрезать · Delete — удалить"));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label("S/B разрез · Q/W ripple trim · N привязка · M маркер"));
         });
         let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), (height - 25.0).max(130.0)), Sense::click_and_drag());
         let painter = ui.painter().with_clip_rect(rect);
@@ -515,6 +533,14 @@ impl KadrixApp {
             let x = left + second as f32 * pps;
             painter.line_segment([Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())], Stroke::new(0.5, Color32::from_gray(48)));
             painter.text(Pos2::new(x + 3.0, rect.top() + 10.0), Align2::LEFT_CENTER, format!("{:.0}s", self.timeline_offset + second as f64), FontId::proportional(9.0), Color32::from_gray(145));
+        }
+        for marker in &self.markers {
+            let x = left + (marker.at - self.timeline_offset) as f32 * pps;
+            if x < left || x > rect.right() { continue; }
+            let color = Color32::from_rgb(marker.color[0], marker.color[1], marker.color[2]);
+            painter.line_segment([Pos2::new(x, rect.top() + 2.0), Pos2::new(x, rect.bottom())], Stroke::new(1.4, color));
+            painter.circle_filled(Pos2::new(x, rect.top() + 3.0), 4.0, color);
+            painter.text(Pos2::new(x + 5.0, rect.top() + 16.0), Align2::LEFT_CENTER, &marker.label, FontId::proportional(9.0), color);
         }
         for track in 0..2 {
             let y = rect.top() + ruler_h + track as f32 * lane_h;
@@ -640,7 +666,7 @@ impl KadrixApp {
     }
 
     fn save_project(&self) {
-        let document = ProjectDocument { version: 1, name: self.project_name.clone(), media: self.media.clone(), clips: self.clips.clone(), playhead: self.playhead };
+        let document = ProjectDocument { version: 2, name: self.project_name.clone(), media: self.media.clone(), clips: self.clips.clone(), markers: self.markers.clone(), playhead: self.playhead };
         let tx = self.events_tx.clone();
         let repaint = self.repaint_context.clone();
         thread::spawn(move || {
@@ -725,17 +751,24 @@ impl KadrixApp {
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         if ctx.wants_keyboard_input() { return; }
-        let (space, split_s, split_b, delete, undo, redo, zoom_in, zoom_out) = ctx.input(|input| {
+        let (space, split_s, split_b, delete, ripple_delete, undo, redo, zoom_in, zoom_out, trim_in, trim_out, toggle_snap, add_marker) = ctx.input(|input| {
             let command = input.modifiers.ctrl || input.modifiers.command;
+            let delete_key = input.key_pressed(egui::Key::Delete) || input.key_pressed(egui::Key::Backspace);
             (input.key_pressed(egui::Key::Space), input.key_pressed(egui::Key::S) && !command,
-             input.key_pressed(egui::Key::B) && !command, input.key_pressed(egui::Key::Delete) || input.key_pressed(egui::Key::Backspace),
+             input.key_pressed(egui::Key::B) && !command, delete_key && !input.modifiers.shift, delete_key && input.modifiers.shift,
              input.key_pressed(egui::Key::Z) && command && !input.modifiers.shift,
              input.key_pressed(egui::Key::Z) && command && input.modifiers.shift,
-             input.key_pressed(egui::Key::Plus) || input.key_pressed(egui::Key::Equals), input.key_pressed(egui::Key::Minus))
+             input.key_pressed(egui::Key::Plus) || input.key_pressed(egui::Key::Equals), input.key_pressed(egui::Key::Minus),
+             input.key_pressed(egui::Key::Q) && !command, input.key_pressed(egui::Key::W) && !command,
+             input.key_pressed(egui::Key::N) && !command, input.key_pressed(egui::Key::M) && !command)
         });
         if space { self.toggle_playback(); }
         if split_s || split_b { self.split_selected(); }
-        if delete { self.delete_selected(); }
+        if ripple_delete { self.ripple_delete_selected(); } else if delete { self.delete_selected(); }
+        if trim_in { self.ripple_trim_start(); }
+        if trim_out { self.ripple_trim_end(); }
+        if toggle_snap { self.snapping = !self.snapping; }
+        if add_marker { self.add_marker(); }
         if undo { self.undo(); }
         if redo { self.redo(); }
         if zoom_in { self.zoom = (self.zoom * 1.15).min(4.0); }
@@ -777,6 +810,77 @@ impl KadrixApp {
             self.status = "Клип удалён.".into();
             self.seek_timeline();
         }
+    }
+
+    fn ripple_delete_selected(&mut self) {
+        let Some(id) = self.selected_clip else { return; };
+        let Some(index) = self.clips.iter().position(|clip| clip.id == id) else { return; };
+        let removed = self.clips[index].clone();
+        self.remember_edit();
+        self.clips.remove(index);
+        for clip in self.clips.iter_mut().filter(|clip| clip.start >= removed.end() - 0.001) {
+            clip.start = (clip.start - removed.duration).max(0.0);
+        }
+        self.markers.retain(|marker| marker.at < removed.start || marker.at >= removed.end());
+        for marker in self.markers.iter_mut().filter(|marker| marker.at >= removed.end()) { marker.at -= removed.duration; }
+        if self.playhead >= removed.end() { self.playhead -= removed.duration; }
+        else if self.playhead >= removed.start { self.playhead = removed.start; }
+        self.selected_clip = None;
+        self.status = "Клип удалён, дорожка схлопнута.".into();
+        self.seek_timeline();
+    }
+
+    fn ripple_trim_start(&mut self) {
+        let Some(id) = self.selected_clip else { return; };
+        let Some(index) = self.clips.iter().position(|clip| clip.id == id) else { return; };
+        let clip = self.clips[index].clone();
+        let cut = self.playhead - clip.start;
+        if cut < 0.05 || cut >= clip.duration - 0.05 {
+            self.status = "Курсор должен находиться внутри клипа для Q.".into();
+            return;
+        }
+        self.remember_edit();
+        self.clips[index].source_in += cut;
+        self.clips[index].duration -= cut;
+        for later in self.clips.iter_mut().filter(|other| other.id != id && other.start >= clip.end() - 0.001) {
+            later.start = (later.start - cut).max(0.0);
+        }
+        let trim_at = clip.start + cut;
+        self.markers.retain(|marker| marker.at < clip.start || marker.at >= trim_at);
+        for marker in self.markers.iter_mut().filter(|marker| marker.at >= trim_at) { marker.at -= cut; }
+        self.playhead = (self.playhead - cut).max(clip.start);
+        self.status = "Начало обрезано в позиции курсора с ripple-сдвигом.".into();
+        self.seek_timeline();
+    }
+
+    fn ripple_trim_end(&mut self) {
+        let Some(id) = self.selected_clip else { return; };
+        let Some(index) = self.clips.iter().position(|clip| clip.id == id) else { return; };
+        let clip = self.clips[index].clone();
+        let keep = self.playhead - clip.start;
+        if keep < 0.05 || keep >= clip.duration - 0.05 {
+            self.status = "Курсор должен находиться внутри клипа для W.".into();
+            return;
+        }
+        let removed_tail = clip.duration - keep;
+        self.remember_edit();
+        self.clips[index].duration = keep;
+        for later in self.clips.iter_mut().filter(|other| other.id != id && other.start >= clip.end() - 0.001) {
+            later.start = (later.start - removed_tail).max(0.0);
+        }
+        let trim_at = self.playhead;
+        let old_end = clip.end();
+        self.markers.retain(|marker| marker.at < trim_at || marker.at >= old_end);
+        for marker in self.markers.iter_mut().filter(|marker| marker.at >= old_end) { marker.at -= removed_tail; }
+        self.status = "Конец обрезан в позиции курсора с ripple-сдвигом.".into();
+        self.seek_timeline();
+    }
+
+    fn add_marker(&mut self) {
+        let colors = [[56, 189, 248], [250, 204, 21], [248, 113, 113], [192, 132, 252], [74, 222, 128]];
+        let index = self.markers.len();
+        self.markers.push(TimelineMarker { at: self.playhead.max(0.0), label: format!("M{}", index + 1), color: colors[index % colors.len()] });
+        self.status = format!("Маркер M{} добавлен на {:.2} сек.", index + 1, self.playhead.max(0.0));
     }
 
     fn undo(&mut self) {
@@ -946,7 +1050,7 @@ fn format_timecode(seconds: f64) -> String {
 fn main() -> eframe::Result<()> {
     let mut options = eframe::NativeOptions::default();
     let mut viewport = options.viewport.clone().with_inner_size([1440.0, 900.0]).with_min_inner_size([960.0, 640.0]);
-    if let Ok(icon_image) = image::load_from_memory(include_bytes!("../assets/kadrix-studio.png")) {
+    if let Ok(icon_image) = image::load_from_memory(include_bytes!("../assets/icon.png")) {
         let rgba = icon_image.into_rgba8();
         viewport = viewport.with_icon(egui::IconData { width: rgba.width(), height: rgba.height(), rgba: rgba.into_raw() });
     }
@@ -964,7 +1068,13 @@ fn main() -> eframe::Result<()> {
         visuals.widgets.hovered.bg_fill = Color32::from_rgb(56, 65, 71);
         visuals.widgets.active.bg_fill = Color32::from_rgb(46, 112, 101);
         cc.egui_ctx.set_visuals(visuals);
-        Ok(Box::new(KadrixApp::default()))
+        let mut app = KadrixApp::default();
+        if let Ok(icon_image) = image::load_from_memory(include_bytes!("../assets/icon.png")) {
+            let rgba = icon_image.into_rgba8();
+            let color_image = egui::ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw());
+            app.brand_icon = Some(cc.egui_ctx.load_texture("kadrix-brand-icon", color_image, egui::TextureOptions::LINEAR));
+        }
+        Ok(Box::new(app))
     }))
 }
 
