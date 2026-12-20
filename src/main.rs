@@ -135,6 +135,7 @@ struct KadrixApp {
     zoom: f32,
     timeline_offset: f64,
     drag: Option<DragState>,
+    media_drag: Option<u64>,
     undo_stack: Vec<(Vec<Clip>, Option<u64>)>,
     redo_stack: Vec<(Vec<Clip>, Option<u64>)>,
     project_name: String,
@@ -156,7 +157,7 @@ impl Default for KadrixApp {
             screen: AppScreen::Hub, hub_page: HubPage::All, workspace: Workspace::Edit, playing: false, last_tick: Instant::now(), playhead: 0.0,
             playback_clip: None, playback_stop: None, audio_player: None, exporting: false,
             updating: false, update_available: false, polling_started: false, poll_stop: Arc::new(AtomicBool::new(false)),
-            restart_requested: false, snapping: true, zoom: 1.0, timeline_offset: 0.0, drag: None, undo_stack: Vec::new(), redo_stack: Vec::new(),
+            restart_requested: false, snapping: true, zoom: 1.0, timeline_offset: 0.0, drag: None, media_drag: None, undo_stack: Vec::new(), redo_stack: Vec::new(),
             project_name: "Новый проект".into(),
         }
     }
@@ -179,13 +180,16 @@ impl eframe::App for KadrixApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
+        let dropped = ctx.input(|input| input.raw.dropped_files.iter().filter_map(|file| file.path.clone()).collect::<Vec<_>>());
+        if !dropped.is_empty() {
+            if self.screen == AppScreen::Hub { self.open_studio(Workspace::Media); }
+            self.probe_paths(dropped);
+        }
         if self.screen == AppScreen::Hub {
             self.draw_hub(ctx);
             if self.updating { ctx.request_repaint_after(std::time::Duration::from_millis(100)); }
             return;
         }
-        let dropped = ctx.input(|input| input.raw.dropped_files.iter().filter_map(|file| file.path.clone()).collect::<Vec<_>>());
-        if !dropped.is_empty() { self.probe_paths(dropped); }
         self.handle_shortcuts(ctx);
         self.advance_playback();
         self.draw_toolbar(ctx);
@@ -509,6 +513,9 @@ impl KadrixApp {
                 });
             });
             ui.label(egui::RichText::new(format!("{} ФАЙЛОВ", self.media.len())).size(10.0).color(Color32::from_gray(145)));
+            if ui.ctx().input(|input| !input.raw.hovered_files.is_empty()) {
+                ui.colored_label(Color32::from_rgb(97, 209, 231), "Отпустите, чтобы импортировать файлы");
+            }
             ui.separator();
             if self.media.is_empty() {
                 ui.label("Здесь появятся импортированные видео и аудио.");
@@ -522,7 +529,12 @@ impl KadrixApp {
             }).collect();
             for (id, name, detail) in assets {
                 let selected = self.selected_media == Some(id);
-                if ui.selectable_label(selected, name.clone()).clicked() {
+                let (row, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.0), Sense::click_and_drag());
+                if selected || response.hovered() {
+                    ui.painter().rect_filled(row, 3.0, if selected { Color32::from_rgb(42, 69, 79) } else { Color32::from_gray(42) });
+                }
+                ui.painter().text(row.left_center() + Vec2::new(7.0, 0.0), Align2::LEFT_CENTER, &name, FontId::proportional(12.0), Color32::from_gray(225));
+                if response.clicked() {
                     self.selected_media = Some(id);
                     if let Some(asset) = self.media.iter().find(|asset| asset.id == id) {
                         let path = asset.path.clone();
@@ -530,6 +542,10 @@ impl KadrixApp {
                         if has_video { self.request_frame(PreviewTarget::Source, path, 0.0, None); }
                         else { self.source_texture = None; self.source_generation.fetch_add(1, Ordering::AcqRel); }
                     }
+                }
+                if response.drag_started() {
+                    self.media_drag = Some(id);
+                    self.status = format!("Перетащите {} на нужную дорожку таймлайна.", name);
                 }
                 ui.label(egui::RichText::new(detail).size(10.0).color(Color32::from_gray(135)));
             }
@@ -741,6 +757,39 @@ impl KadrixApp {
             let lane = Rect::from_min_size(Pos2::new(rect.left(), y), Vec2::new(rect.width(), lane_h));
             painter.rect_filled(lane, 0.0, if track == 0 { Color32::from_rgb(29, 33, 38) } else { Color32::from_rgb(26, 30, 34) });
             painter.text(Pos2::new(rect.left() + 10.0, y + lane_h * 0.5), Align2::LEFT_CENTER, if track == 0 { "V1" } else { "A1" }, FontId::proportional(11.0), Color32::from_gray(170));
+        }
+        let external_file_hovered = ui.ctx().input(|input| !input.raw.hovered_files.is_empty());
+        if self.media_drag.is_some() || external_file_hovered {
+            painter.rect_stroke(rect.shrink(1.0), 4.0, Stroke::new(2.0, Color32::from_rgb(76, 198, 226)), egui::StrokeKind::Inside);
+            let hint = if self.media_drag.is_some() { "Отпустите на V1/A1 — клип будет добавлен в этой позиции" } else { "Отпустите файлы для импорта; они появятся в медиатеке и в конце таймлайна" };
+            painter.text(Pos2::new(rect.center().x, rect.top() + ruler_h + 12.0), Align2::CENTER_CENTER, hint, FontId::proportional(11.0), Color32::from_rgb(115, 219, 242));
+        }
+        if let Some(media_id) = self.media_drag {
+            let released_at = ui.ctx().input(|input| input.pointer.any_released().then(|| input.pointer.interact_pos()).flatten());
+            if let Some(pointer) = released_at {
+                if rect.contains(pointer) && pointer.x >= left && pointer.y >= rect.top() + ruler_h {
+                    if let Some(asset) = self.media.iter().find(|asset| asset.id == media_id).cloned() {
+                        let requested_track = if pointer.y >= rect.top() + ruler_h + lane_h { 1 } else { 0 };
+                        let track = if asset.has_video { requested_track } else { 1 };
+                        let mut start = (self.timeline_offset + ((pointer.x - left) / pps).max(0.0) as f64).max(0.0);
+                        if self.snapping {
+                            let target = self.clips.iter().flat_map(|clip| [clip.start, clip.end()])
+                                .min_by(|a, b| (a - start).abs().total_cmp(&(b - start).abs()));
+                            if let Some(target) = target { if (target - start).abs() < 0.12 { start = target; } }
+                        }
+                        self.remember_edit();
+                        let clip_id = self.next_id;
+                        self.next_id = self.next_id.saturating_add(1);
+                        let clip = Clip { id: clip_id, media_id: asset.id, track, start, source_in: 0.0, duration: asset.duration, volume: 1.0, scale: 1.0, brightness: 0.0, contrast: 1.0, saturation: 1.0, lift: [0.0; 3], gamma: [0.0; 3], gain: [0.0; 3], title: String::new(), title_size: 64 };
+                        self.clips.push(clip);
+                        self.selected_media = Some(asset.id);
+                        self.selected_clip = Some(clip_id);
+                        self.status = format!("{} добавлен на дорожку {} в {:.2} сек.", asset.name(), if track == 0 { "V1" } else { "A1" }, start);
+                        self.seek_timeline();
+                    }
+                }
+                self.media_drag = None;
+            }
         }
         let mut hit_rects = Vec::new();
         for clip in &self.clips {
