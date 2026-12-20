@@ -225,8 +225,8 @@ struct KadrixApp {
     source_out: f64,
     source_playing: bool,
     source_stop: Option<Arc<AtomicBool>>,
+    source_decoder: Arc<Mutex<Option<Child>>>,
     source_tick: Instant,
-    source_decode_elapsed: f64,
     next_id: u64,
     status: String,
     workspace: Workspace,
@@ -235,9 +235,10 @@ struct KadrixApp {
     last_tick: Instant,
     playhead: f64,
     playback_clip_ids: Vec<u64>,
+    playback_audio_clip_ids: Vec<u64>,
     playback_stop: Option<Arc<AtomicBool>>,
     playback_decoder: Arc<Mutex<Option<Child>>>,
-    audio_players: Vec<Child>,
+    audio_players: HashMap<u64, Child>,
     export_process: Arc<Mutex<Option<Child>>>,
     export_cancel: Arc<AtomicBool>,
     exporting: bool,
@@ -333,10 +334,10 @@ impl Default for KadrixApp {
             repaint_context: None, frame_tx, frame_rx,
             source_generation, timeline_generation, media: Vec::new(), clips: Vec::new(), markers: Vec::new(),
             selected_media: None, selected_clip: None, transition_target: None, source_texture: None, timeline_texture: None, timeline_rgba: None, media_thumbnails: HashMap::new(), timeline_thumbnails: HashMap::new(), media_waveforms: HashMap::new(), brand_icon: None,
-            browser_path, browser_entries, browser_tab: false, pending_browser_insert: HashMap::new(), pending_drag_path: None, pending_drop_positions: HashMap::new(), timeline_rect: None, pending_import_after_open: Vec::new(), missing_media: Vec::new(), relinking_media: None, source_playhead: 0.0, source_in: 0.0, source_out: 0.0, source_playing: false, source_stop: None, source_tick: Instant::now(), source_decode_elapsed: 0.0,
+            browser_path, browser_entries, browser_tab: false, pending_browser_insert: HashMap::new(), pending_drag_path: None, pending_drop_positions: HashMap::new(), timeline_rect: None, pending_import_after_open: Vec::new(), missing_media: Vec::new(), relinking_media: None, source_playhead: 0.0, source_in: 0.0, source_out: 0.0, source_playing: false, source_stop: None, source_decoder: Arc::new(Mutex::new(None)), source_tick: Instant::now(),
             next_id: 1, status: "Импортируйте видео или аудио из папки либо перетащите файл в окно.".into(),
             workspace: Workspace::Edit, active_preview: PreviewTarget::Timeline, playing: false, last_tick: Instant::now(), playhead: 0.0,
-            playback_clip_ids: Vec::new(), playback_stop: None, playback_decoder: Arc::new(Mutex::new(None)), audio_players: Vec::new(), export_process: Arc::new(Mutex::new(None)), export_cancel: Arc::new(AtomicBool::new(false)), exporting: false,
+            playback_clip_ids: Vec::new(), playback_audio_clip_ids: Vec::new(), playback_stop: None, playback_decoder: Arc::new(Mutex::new(None)), audio_players: HashMap::new(), export_process: Arc::new(Mutex::new(None)), export_cancel: Arc::new(AtomicBool::new(false)), exporting: false,
             snapping: true, zoom: 1.0, timeline_offset: 0.0, video_tracks: 1, audio_tracks: 1, drag: None, timeline_scrubbing: false, media_drag: None, undo_stack: Vec::new(), redo_stack: Vec::new(), last_coalesced_edit: None,
             project_name: "Новый проект".into(), screen: AppScreen::Projects, active_project_path: None, last_autosave: Instant::now(), saving_project: false, project_save_worker: None, project_save_queued: false, next_project_save_id: 0, completed_project_save_id: 0, project_dirty: false,
             width: 1920, height: 1080, fps: 24, render_profile: media::RenderProfile::Fast, project_cards: Vec::new(), projects_loaded: false, project_search: String::new(), project_sort: ProjectSort::Date,
@@ -1252,36 +1253,58 @@ impl KadrixApp {
         let delta = self.source_tick.elapsed().as_secs_f64();
         self.source_tick = Instant::now();
         self.source_playhead += delta;
-        self.source_decode_elapsed += delta;
         if self.source_playhead >= self.source_out || self.source_playhead < self.source_in {
-            self.source_playhead = self.source_in;
-            self.source_decode_elapsed = 1.0;
-        }
-        if self.source_decode_elapsed >= 0.16 {
-            self.source_decode_elapsed = 0.0;
-            if let Some(asset) = self.selected_media.and_then(|id| self.media.iter().find(|asset| asset.id == id)) {
-                if asset.has_video { self.request_frame(PreviewTarget::Source, asset.path.clone(), self.source_playhead, None); }
-            }
+            self.source_playhead = self.source_out.max(self.source_in);
+            self.stop_source_playback();
         }
     }
 
-    fn play_source_audio(&mut self, path: PathBuf, at: f64, duration: f64) {
+    fn play_source_media(&mut self, asset: Media, at: f64, duration: f64) {
         self.stop_source_playback();
         self.source_playing = true;
-        self.source_tick = Instant::now();
         let stop = Arc::new(AtomicBool::new(false));
         self.source_stop = Some(stop.clone());
-        thread::spawn(move || {
-            let Some(mut player) = start_audio_player(path, at, duration) else { return; };
-            while !stop.load(Ordering::Acquire) && player.try_wait().ok().flatten().is_none() { thread::sleep(std::time::Duration::from_millis(40)); }
-            let _ = player.kill();
-            let _ = player.wait();
-        });
+        if asset.has_audio {
+            let audio_path = asset.path.clone();
+            let audio_stop = stop.clone();
+            let seek = at.max(0.0);
+            let length = duration.max(0.05);
+            thread::spawn(move || {
+                let Some(mut player) = start_audio_player(audio_path, seek, length) else { return; };
+                while !audio_stop.load(Ordering::Acquire) && player.try_wait().ok().flatten().is_none() { thread::sleep(std::time::Duration::from_millis(40)); }
+                let _ = player.kill();
+                let _ = player.wait();
+            });
+        }
+        if asset.has_video {
+            let clip_duration = duration.max(0.05);
+            let clip = Clip {
+                id: 0, media_id: asset.id, track: 0, start: 0.0, source_in: 0.0, duration: clip_duration,
+                speed: 1.0, volume: 1.0, scale: 1.0, transform_x: 0.0, transform_y: 0.0, rotation: 0.0,
+                brightness: 0.0, contrast: 1.0, saturation: 1.0, effect: media::EffectPreset::None,
+                lift: [0.0; 3], gamma: [0.0; 3], gain: [0.0; 3], title: String::new(), title_size: 64,
+                transition_in: false, transition_duration: 0.5,
+            };
+            let fps = if asset.fps.is_finite() && asset.fps >= 1.0 { asset.fps.round().min(60.0) as u32 } else { 24 };
+            let generation = self.source_generation.fetch_add(1, Ordering::AcqRel) + 1;
+            if let Err(error) = media::start_playback_decoder(
+                vec![PreviewLayer { path: asset.path, source_at: at.max(0.0), clip, transition_gain: 1.0, fade_in: 0.0, fade_out: 0.0, elapsed: 0.0 }],
+                duration, PreviewTarget::Source, fps, stop, self.frame_tx.clone(), generation,
+                self.source_decoder.clone(), self.repaint_waker(),
+            ) {
+                self.status = format!("Не удалось запустить предпросмотр источника: {error}");
+                self.stop_source_playback();
+            }
+        }
+        self.source_tick = Instant::now();
     }
 
     fn stop_source_playback(&mut self) {
         self.source_playing = false;
         if let Some(stop) = self.source_stop.take() { stop.store(true, Ordering::Release); }
+        if let Ok(mut decoder) = self.source_decoder.lock() {
+            if let Some(mut child) = decoder.take() { let _ = child.kill(); let _ = child.wait(); }
+        }
         self.source_tick = Instant::now();
     }
 
@@ -1487,12 +1510,12 @@ impl KadrixApp {
                         let play_button = if self.source_playing { "⏸" } else { "▶" };
                         if ui.add_sized([34.0, 28.0], egui::Button::new(play_button)).on_hover_text(if self.source_playing { "Остановить предпросмотр источника" } else { "Воспроизвести источник" }).clicked() {
                             if self.source_playing { self.stop_source_playback(); }
-                            else if asset.has_video { self.source_playing = true; self.source_tick = Instant::now(); }
-                            else { self.play_source_audio(asset.path.clone(), self.source_playhead, (self.source_out - self.source_playhead).max(0.1)); }
+                            else if asset.has_audio || asset.has_video { self.play_source_media(asset.clone(), self.source_playhead, (self.source_out - self.source_playhead).max(0.1)); }
                         }
                         let mut at = self.source_playhead.clamp(0.0, asset.duration);
                         let slider_width = (ui.available_width() - 310.0).max(80.0);
                         if ui.add_sized([slider_width, 24.0], egui::Slider::new(&mut at, 0.0..=asset.duration).show_value(false)).changed() {
+                            self.stop_source_playback();
                             self.source_playhead = at;
                             if asset.has_video { self.request_frame(PreviewTarget::Source, asset.path.clone(), at, None); }
                         }
@@ -1646,7 +1669,10 @@ impl KadrixApp {
                 self.timeline_offset = (self.timeline_offset - scroll_x as f64 / pps as f64).max(0.0);
             }
         }
-        if ruler_response.drag_started() { self.timeline_scrubbing = true; }
+        if ruler_response.drag_started() {
+            self.stop_playback();
+            self.timeline_scrubbing = true;
+        }
         let ruler_seek_pointer = ui.ctx().input(|input| input.pointer.interact_pos());
         if ruler_response.clicked() || ruler_response.dragged() || (self.timeline_scrubbing && ruler_response.hovered() && ui.ctx().input(|input| input.pointer.primary_down())) {
             if let Some(pointer) = ruler_seek_pointer {
@@ -1894,6 +1920,7 @@ impl KadrixApp {
                 if clip_rect.contains(pointer) {
                     let clip_data = self.clips.iter().find(|clip| clip.id == *clip_id).map(|clip| (clip.start, clip.source_in, clip.duration));
                     if let Some((start, source_in, duration)) = clip_data {
+                        self.stop_playback();
                         self.remember_edit();
                         self.selected_clip = Some(*clip_id);
                         let edge = 8.0;
@@ -2509,7 +2536,9 @@ impl KadrixApp {
             self.playing = true;
             self.last_tick = Instant::now();
             self.playback_clip_ids.clear();
+            self.playback_audio_clip_ids.clear();
             self.start_playback_for_cursor();
+            self.last_tick = Instant::now();
         }
     }
 
@@ -2519,9 +2548,9 @@ impl KadrixApp {
             self.playhead += now.duration_since(self.last_tick).as_secs_f64().clamp(0.0, 1.0);
             self.project_dirty = true;
             if self.playhead > self.timeline_offset + 35.0 { self.timeline_offset = self.playhead - 30.0; }
-            let active_ids: Vec<u64> = self.active_playback_clips(self.playhead).iter().map(|clip| clip.id).collect();
-            if active_ids != self.playback_clip_ids { self.start_playback_for_cursor(); }
-            if self.playback_clip_ids.is_empty() && self.playhead > self.timeline_duration() { self.stop_playback(); }
+            let (video_ids, audio_ids) = self.playback_clip_signatures(self.playhead);
+            if video_ids != self.playback_clip_ids || audio_ids != self.playback_audio_clip_ids { self.start_playback_for_cursor(); }
+            if self.playback_clip_ids.is_empty() && self.playback_audio_clip_ids.is_empty() && self.playhead > self.timeline_duration() { self.stop_playback(); }
         }
         self.last_tick = now;
     }
@@ -2539,6 +2568,17 @@ impl KadrixApp {
         }).cloned().collect();
         active.sort_by(|left, right| left.track.cmp(&right.track).then_with(|| left.start.total_cmp(&right.start)));
         active
+    }
+
+    fn playback_clip_signatures(&self, at: f64) -> (Vec<u64>, Vec<u64>) {
+        let active = self.active_playback_clips(at);
+        let video_ids = active.iter()
+            .filter(|clip| clip.track < self.video_tracks && self.media.iter().any(|asset| asset.id == clip.media_id && asset.has_video))
+            .map(|clip| clip.id).collect();
+        let audio_ids = active.iter()
+            .filter(|clip| clip.volume > 0.0001 && self.media.iter().any(|asset| asset.id == clip.media_id && asset.has_audio))
+            .map(|clip| clip.id).collect();
+        (video_ids, audio_ids)
     }
 
     fn active_video_layers(&self, at: f64) -> Vec<PreviewLayer> {
@@ -2560,37 +2600,52 @@ impl KadrixApp {
 
     fn start_playback_for_cursor(&mut self) {
         let active_clips = self.active_playback_clips(self.playhead);
-        let active_ids: Vec<u64> = active_clips.iter().map(|clip| clip.id).collect();
-        if active_ids == self.playback_clip_ids { return; }
-        self.stop_playback_streams();
-        self.playback_clip_ids = active_ids;
-        let boundary = self.clips.iter()
-            .flat_map(|clip| [clip.start, clip.end()])
-            .filter(|time| *time > self.playhead + 0.0001)
-            .min_by(f64::total_cmp)
-            .unwrap_or_else(|| self.timeline_duration());
-        let segment_duration = (boundary - self.playhead).max(0.05);
-        let video_layers = self.active_video_layers(self.playhead);
-        let generation = self.timeline_generation.fetch_add(1, Ordering::AcqRel) + 1;
-        let stopped = Arc::new(AtomicBool::new(false));
-        self.playback_stop = Some(stopped.clone());
-        if let Err(error) = media::start_playback_decoder(
-            video_layers, segment_duration, stopped, self.frame_tx.clone(), generation,
-            self.playback_decoder.clone(), self.repaint_waker(),
-        ) {
-            self.status = format!("Не удалось запустить предпросмотр: {error}");
+        let (video_ids, audio_ids) = self.playback_clip_signatures(self.playhead);
+        let video_changed = video_ids != self.playback_clip_ids;
+        let audio_changed = audio_ids != self.playback_audio_clip_ids;
+        if !video_changed && !audio_changed { return; }
+        self.playback_clip_ids = video_ids;
+        self.playback_audio_clip_ids = audio_ids;
+
+        if video_changed {
+            self.stop_video_playback_stream();
+            let boundary = self.clips.iter()
+                .filter(|clip| clip.track < self.video_tracks)
+                .flat_map(|clip| [clip.start, clip.end()])
+                .filter(|time| *time > self.playhead + 0.0001)
+                .min_by(f64::total_cmp)
+                .unwrap_or_else(|| self.timeline_duration());
+            let segment_duration = (boundary - self.playhead).max(0.05);
+            let generation = self.timeline_generation.fetch_add(1, Ordering::AcqRel) + 1;
+            let stopped = Arc::new(AtomicBool::new(false));
+            self.playback_stop = Some(stopped.clone());
+            if let Err(error) = media::start_playback_decoder(
+                self.active_video_layers(self.playhead), segment_duration, PreviewTarget::Timeline, self.fps,
+                stopped, self.frame_tx.clone(), generation, self.playback_decoder.clone(), self.repaint_waker(),
+            ) {
+                self.status = format!("Не удалось запустить предпросмотр: {error}");
+            }
         }
-        for clip in active_clips {
-            let Some(asset) = self.media.iter().find(|asset| asset.id == clip.media_id && asset.has_audio) else { continue; };
-            let source_at = clip.source_in + (self.playhead - clip.start).max(0.0) * clip.speed;
-            let remaining = (clip.end() - self.playhead).max(0.05) * clip.speed;
-            let seek = format!("{source_at:.3}");
-            let duration = format!("{remaining:.3}");
-            let audio_filter = format!("atempo={:.3},volume={:.3}", clip.speed.clamp(0.5, 2.0), clip.volume.clamp(0.0, 2.0));
-            match Command::new("ffplay").args(["-nodisp", "-autoexit", "-loglevel", "error", "-ss", &seek, "-t", &duration, "-af", &audio_filter])
-                .arg(&asset.path).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
-                Ok(child) => self.audio_players.push(child),
-                Err(error) => self.status = format!("Видео запущено; аудио одного из клипов недоступно (ffplay): {error}"),
+
+        if audio_changed {
+            let active_audio: HashSet<u64> = self.playback_audio_clip_ids.iter().copied().collect();
+            let stale_audio: Vec<u64> = self.audio_players.keys().filter(|id| !active_audio.contains(id)).copied().collect();
+            for id in stale_audio {
+                if let Some(mut player) = self.audio_players.remove(&id) { let _ = player.kill(); let _ = player.wait(); }
+            }
+            for clip in active_clips.into_iter().filter(|clip| clip.volume > 0.0001) {
+                if self.audio_players.contains_key(&clip.id) { continue; }
+                let Some(asset) = self.media.iter().find(|asset| asset.id == clip.media_id && asset.has_audio) else { continue; };
+                let source_at = clip.source_in + (self.playhead - clip.start).max(0.0) * clip.speed;
+                let remaining = (clip.end() - self.playhead).max(0.05) * clip.speed;
+                let seek = format!("{source_at:.3}");
+                let duration = format!("{remaining:.3}");
+                let audio_filter = format!("atempo={:.3},volume={:.3}", clip.speed.clamp(0.5, 2.0), clip.volume.clamp(0.0, 2.0));
+                match Command::new("ffplay").args(["-nodisp", "-autoexit", "-loglevel", "error", "-ss", &seek, "-t", &duration, "-af", &audio_filter])
+                    .arg(&asset.path).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+                    Ok(child) => { self.audio_players.insert(clip.id, child); },
+                    Err(error) => self.status = format!("Видео запущено; аудио одного из клипов недоступно (ffplay): {error}"),
+                }
             }
         }
     }
@@ -2600,17 +2655,26 @@ impl KadrixApp {
         Arc::new(move || { if let Some(context) = &context { context.request_repaint(); } })
     }
 
-    fn stop_playback_streams(&mut self) {
+    fn stop_video_playback_stream(&mut self) {
         if let Some(stop) = self.playback_stop.take() { stop.store(true, Ordering::Release); }
         if let Ok(mut decoder) = self.playback_decoder.lock() {
             if let Some(mut child) = decoder.take() { let _ = child.kill(); let _ = child.wait(); }
         }
-        for mut child in self.audio_players.drain(..) { let _ = child.kill(); let _ = child.wait(); }
+    }
+
+    fn stop_audio_playback_streams(&mut self) {
+        for (_, mut child) in self.audio_players.drain() { let _ = child.kill(); let _ = child.wait(); }
+    }
+
+    fn stop_playback_streams(&mut self) {
+        self.stop_video_playback_stream();
+        self.stop_audio_playback_streams();
     }
 
     fn stop_playback(&mut self) {
         self.playing = false;
         self.playback_clip_ids.clear();
+        self.playback_audio_clip_ids.clear();
         self.stop_playback_streams();
     }
 }

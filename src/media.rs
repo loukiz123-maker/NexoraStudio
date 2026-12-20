@@ -451,6 +451,8 @@ pub fn compose_preview_frame(layers: &[PreviewLayer]) -> Result<Vec<u8>, String>
 pub fn start_playback_decoder(
     layers: Vec<PreviewLayer>,
     duration: f64,
+    target: PreviewTarget,
+    fps: u32,
     stopped: Arc<AtomicBool>,
     frames: SyncSender<Frame>,
     generation: u64,
@@ -459,8 +461,9 @@ pub fn start_playback_decoder(
 ) -> Result<(), String> {
     thread::Builder::new().name("kadrix-video-playback".into()).spawn(move || {
         let duration = duration.max(0.05);
+        let fps = fps.clamp(1, 60);
         let mut args = vec!["-hide_banner".to_owned(), "-loglevel".into(), "error".into()];
-        let mut graph = format!("color=c=black:s={FRAME_WIDTH}x{FRAME_HEIGHT}:r=24:d={duration:.4},format=rgba[playback_base0];");
+        let mut graph = format!("color=c=black:s={FRAME_WIDTH}x{FRAME_HEIGHT}:r={fps}:d={duration:.4},format=rgba[playback_base0];");
         let mut output_label = "playback_base0".to_owned();
         let mut temp_files = TempFileCleanup(Vec::new());
         for (index, layer) in layers.iter().enumerate() {
@@ -510,7 +513,7 @@ pub fn start_playback_decoder(
             let layer_label = format!("playback_layer{index}");
             let composite_label = format!("playback_composite{index}");
             graph.push_str(&format!(
-                "[{}:v:0]setpts=(PTS-STARTPTS)/{speed:.4},fps=24,scale={FRAME_WIDTH}:{FRAME_HEIGHT}:force_original_aspect_ratio=decrease,pad={FRAME_WIDTH}:{FRAME_HEIGHT}:(ow-iw)/2:(oh-ih)/2,{framing}{rotation},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{effect_filter}{title_filter},format=rgba{transition_filter},format=rgba[{layer_label}];[{}][{layer_label}]overlay=x=0:y=0:eof_action=pass:shortest=0:repeatlast=0,format=rgba[{composite_label}];",
+                "[{}:v:0]setpts=(PTS-STARTPTS)/{speed:.4},fps={fps},scale={FRAME_WIDTH}:{FRAME_HEIGHT}:force_original_aspect_ratio=decrease,pad={FRAME_WIDTH}:{FRAME_HEIGHT}:(ow-iw)/2:(oh-ih)/2,{framing}{rotation},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{effect_filter}{title_filter},format=rgba{transition_filter},format=rgba[{layer_label}];[{}][{layer_label}]overlay=x=0:y=0:eof_action=pass:shortest=0:repeatlast=0,format=rgba[{composite_label}];",
                 index, layer.clip.brightness, layer.clip.contrast, layer.clip.saturation, output_label
             ));
             output_label = composite_label;
@@ -540,7 +543,7 @@ pub fn start_playback_decoder(
         while !stopped.load(Ordering::Acquire) {
             match stdout.read_exact(&mut rgba) {
                 Ok(()) => {
-                    let _ = frames.try_send(Frame { target: PreviewTarget::Timeline, generation, rgba: rgba.clone(), error: None });
+                    let _ = frames.try_send(Frame { target, generation, rgba: rgba.clone(), error: None });
                     wake();
                 }
                 Err(_) => break,
