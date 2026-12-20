@@ -12,6 +12,40 @@ use serde::{Deserialize, Serialize};
 pub const FRAME_WIDTH: usize = 640;
 pub const FRAME_HEIGHT: usize = 360;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RenderProfile {
+    #[default]
+    Fast,
+    Balanced,
+    Quality,
+}
+
+impl RenderProfile {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Fast => "Быстрый · 1080p без лишней нагрузки",
+            Self::Balanced => "Сбалансированный · компактнее файл",
+            Self::Quality => "Высокое качество · медленнее",
+        }
+    }
+
+    fn encoder_preset(self) -> &'static str {
+        match self {
+            Self::Fast => "veryfast",
+            Self::Balanced => "medium",
+            Self::Quality => "slow",
+        }
+    }
+
+    fn crf(self) -> u8 {
+        match self {
+            Self::Fast => 22,
+            Self::Balanced => 20,
+            Self::Quality => 18,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Media {
     pub id: u64,
@@ -565,7 +599,7 @@ fn select_overlay_video_clips<'a>(clips: &'a [Clip], media: &[Media], video_trac
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
-    use super::{apply_grade, escape_filter_path, select_overlay_video_clips, timeline_content_duration, Clip, ColorGrade, EffectPreset, FrameRequest, FrameRequestQueue, Media, PreviewTarget, FRAME_HEIGHT, FRAME_WIDTH};
+    use super::{apply_grade, escape_filter_path, select_overlay_video_clips, timeline_content_duration, Clip, ColorGrade, EffectPreset, FrameRequest, FrameRequestQueue, Media, PreviewTarget, RenderProfile, FRAME_HEIGHT, FRAME_WIDTH};
 
     #[test]
     fn neutral_grade_preserves_rgba_pixels() {
@@ -617,6 +651,16 @@ mod tests {
     }
 
     #[test]
+    fn export_profiles_trade_encode_time_for_compression_quality() {
+        assert_eq!(RenderProfile::Fast.encoder_preset(), "veryfast");
+        assert_eq!(RenderProfile::Fast.crf(), 22);
+        assert_eq!(RenderProfile::Balanced.encoder_preset(), "medium");
+        assert_eq!(RenderProfile::Balanced.crf(), 20);
+        assert_eq!(RenderProfile::Quality.encoder_preset(), "slow");
+        assert_eq!(RenderProfile::Quality.crf(), 18);
+    }
+
+    #[test]
     fn effect_presets_serialize_stably_and_have_safe_filters() {
         let effects = [EffectPreset::None, EffectPreset::Monochrome, EffectPreset::WarmFilm, EffectPreset::CoolTone, EffectPreset::Vintage, EffectPreset::Vignette, EffectPreset::Sharpen, EffectPreset::SoftFocus];
         for effect in effects {
@@ -664,7 +708,7 @@ impl Drop for TempFileCleanup {
     fn drop(&mut self) { for path in self.0.drain(..) { let _ = std::fs::remove_file(path); } }
 }
 
-pub fn render_mp4(clips: &[Clip], media: &[Media], width: u32, height: u32, fps: u32, video_tracks: usize, audio_tracks: usize, destination: &Path, process_slot: Arc<Mutex<Option<Child>>>, cancel: Arc<AtomicBool>) -> Result<String, String> {
+pub fn render_mp4(clips: &[Clip], media: &[Media], width: u32, height: u32, fps: u32, video_tracks: usize, audio_tracks: usize, profile: RenderProfile, destination: &Path, process_slot: Arc<Mutex<Option<Child>>>, cancel: Arc<AtomicBool>) -> Result<String, String> {
     let width = width.clamp(320, 7680);
     let height = height.clamp(320, 4320);
     let fps = fps.clamp(1, 120);
@@ -841,7 +885,7 @@ pub fn render_mp4(clips: &[Clip], media: &[Media], width: u32, height: u32, fps:
     } else {
         graph.push_str(&format!("[acat]{}amix=inputs={}:duration=first:dropout_transition=0:normalize=0[aout]", overlay_labels.concat(), overlay_labels.len() + 1));
     }
-    args.extend(["-filter_complex".into(), graph, "-map".into(), format!("[{video_output_label}]"), "-map".into(), "[aout]".into(), "-c:v".into(), "libx264".into(), "-preset".into(), "medium".into(), "-crf".into(), "20".into(), "-c:a".into(), "aac".into(), "-b:a".into(), "192k".into(), "-movflags".into(), "+faststart".into(), destination.to_string_lossy().into_owned()]);
+    args.extend(["-filter_complex".into(), graph, "-map".into(), format!("[{video_output_label}]"), "-map".into(), "[aout]".into(), "-c:v".into(), "libx264".into(), "-preset".into(), profile.encoder_preset().into(), "-crf".into(), profile.crf().to_string(), "-c:a".into(), "aac".into(), "-b:a".into(), "192k".into(), "-movflags".into(), "+faststart".into(), destination.to_string_lossy().into_owned()]);
     if cancel.load(Ordering::Acquire) { return Err("Рендер отменён.".into()); }
     let spawned = Command::new("ffmpeg").args(args).stdout(Stdio::null()).stderr(Stdio::piped()).spawn();
     let mut status = None;

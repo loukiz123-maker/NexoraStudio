@@ -265,6 +265,7 @@ struct KadrixApp {
     width: u32,
     height: u32,
     fps: u32,
+    render_profile: media::RenderProfile,
     project_cards: Vec<ProjectCard>,
     projects_loaded: bool,
     project_search: String,
@@ -338,7 +339,7 @@ impl Default for KadrixApp {
             playback_clip_ids: Vec::new(), playback_stop: None, playback_decoder: Arc::new(Mutex::new(None)), audio_players: Vec::new(), export_process: Arc::new(Mutex::new(None)), export_cancel: Arc::new(AtomicBool::new(false)), exporting: false,
             snapping: true, zoom: 1.0, timeline_offset: 0.0, video_tracks: 1, audio_tracks: 1, drag: None, timeline_scrubbing: false, media_drag: None, undo_stack: Vec::new(), redo_stack: Vec::new(), last_coalesced_edit: None,
             project_name: "Новый проект".into(), screen: AppScreen::Projects, active_project_path: None, last_autosave: Instant::now(), saving_project: false, project_save_worker: None, project_save_queued: false, next_project_save_id: 0, completed_project_save_id: 0, project_dirty: false,
-            width: 1920, height: 1080, fps: 24, project_cards: Vec::new(), projects_loaded: false, project_search: String::new(), project_sort: ProjectSort::Date,
+            width: 1920, height: 1080, fps: 24, render_profile: media::RenderProfile::Fast, project_cards: Vec::new(), projects_loaded: false, project_search: String::new(), project_sort: ProjectSort::Date,
             create_project_open: false, create_project_name: "Новый проект".into(), create_preset: 0, create_fps: 24,
             rename_project: None, rename_value: String::new(), delete_project: None, project_load_error: None, project_open_in_flight: false,
         }
@@ -1305,6 +1306,17 @@ impl KadrixApp {
                 ui.label("Формат вывода: MP4");
                 ui.label(format!("Видео: H.264 · {}×{} · {} FPS", self.width, self.height, self.fps));
                 ui.label("Аудио: AAC · 48 кГц");
+                ui.add_space(6.0);
+                ui.label("Профиль кодирования");
+                egui::ComboBox::from_id_salt("render_profile")
+                    .selected_text(self.render_profile.label())
+                    .width(ui.available_width())
+                    .show_ui(ui, |ui| {
+                        for profile in [media::RenderProfile::Fast, media::RenderProfile::Balanced, media::RenderProfile::Quality] {
+                            ui.selectable_value(&mut self.render_profile, profile, profile.label());
+                        }
+                    });
+                ui.label(egui::RichText::new("Быстрый профиль выбран по умолчанию, чтобы меньше загружать систему при экспорте 1080p.").size(10.0).color(Color32::from_gray(145)));
                 ui.add_space(8.0);
                 if ui.add_enabled(!self.exporting && has_video, egui::Button::new("Выбрать файл и начать рендер")).clicked() { self.choose_export(); }
                 if !has_video { ui.label("Добавьте доступный видеоклип на дорожку V1–V3."); }
@@ -2280,6 +2292,7 @@ impl KadrixApp {
         let clips = self.clips.clone();
         let assets = self.media.clone();
         let (width, height, fps) = (self.width, self.height, self.fps);
+        let render_profile = self.render_profile;
         let video_tracks = self.video_tracks;
         let audio_tracks = self.audio_tracks;
         let tx = self.events_tx.clone();
@@ -2295,7 +2308,7 @@ impl KadrixApp {
             };
             let _ = tx.send(AppEvent::ExportStarted);
             wake_gui(&repaint);
-            let result = media::render_mp4(&clips, &assets, width, height, fps, video_tracks, audio_tracks, &path, process_slot, cancel);
+            let result = media::render_mp4(&clips, &assets, width, height, fps, video_tracks, audio_tracks, render_profile, &path, process_slot, cancel);
             let _ = tx.send(AppEvent::ExportFinished(result));
             wake_gui(&repaint);
         });
