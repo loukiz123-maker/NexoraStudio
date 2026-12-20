@@ -192,6 +192,7 @@ impl KadrixApp {
                             self.project_name = project.name;
                             self.media = project.media;
                             self.clips = project.clips;
+                            self.next_id = self.media.iter().map(|asset| asset.id).chain(self.clips.iter().map(|clip| clip.id)).max().unwrap_or(0).saturating_add(1);
                             self.playhead = project.playhead.max(0.0);
                             self.selected_media = self.media.first().map(|asset| asset.id);
                             self.selected_clip = self.clips.iter().find(|clip| clip.track == 0).map(|clip| clip.id);

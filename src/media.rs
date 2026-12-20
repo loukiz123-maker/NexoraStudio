@@ -62,7 +62,7 @@ pub enum PreviewTarget {
     Timeline,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub struct ColorGrade {
     pub brightness: f32,
     pub contrast: f32,
@@ -70,6 +70,12 @@ pub struct ColorGrade {
     pub lift: [f32; 3],
     pub gamma: [f32; 3],
     pub gain: [f32; 3],
+}
+
+impl Default for ColorGrade {
+    fn default() -> Self {
+        Self { brightness: 0.0, contrast: 1.0, saturation: 1.0, lift: [0.0; 3], gamma: [0.0; 3], gain: [0.0; 3] }
+    }
 }
 
 impl ColorGrade {
@@ -265,6 +271,23 @@ fn apply_grade(rgba: &mut [u8], grade: ColorGrade) {
 
 fn escape_filter_path(path: &str) -> String {
     path.replace('\\', "\\\\").replace('\'', "\\'").replace(':', "\\:").replace(',', "\\,")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{apply_grade, escape_filter_path, ColorGrade};
+
+    #[test]
+    fn neutral_grade_preserves_rgba_pixels() {
+        let mut pixels = [27, 128, 244, 173, 10, 20, 30, 255];
+        apply_grade(&mut pixels, ColorGrade::default());
+        assert_eq!(pixels, [27, 128, 244, 173, 10, 20, 30, 255]);
+    }
+
+    #[test]
+    fn filter_path_escapes_filter_separators() {
+        assert_eq!(escape_filter_path("/tmp/a:b,c\\d'e.txt"), "/tmp/a\\:b\\,c\\\\d\\'e.txt");
+    }
 }
 
 pub fn render_mp4(clips: &[Clip], media: &[Media], destination: &Path) -> Result<String, String> {
