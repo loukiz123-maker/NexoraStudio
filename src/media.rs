@@ -357,7 +357,7 @@ fn timeline_video_duration(clips: &[Clip], media: &[Media], video_tracks: usize)
         .fold(0.0_f64, f64::max)
 }
 
-fn select_overlay_video_clips(clips: &[Clip], media: &[Media], video_tracks: usize, duration: f64) -> Vec<&Clip> {
+fn select_overlay_video_clips<'a>(clips: &'a [Clip], media: &[Media], video_tracks: usize, duration: f64) -> Vec<&'a Clip> {
     let mut overlays: Vec<&Clip> = clips.iter()
         .filter(|clip| clip.track > 0 && clip.track < video_tracks && clip.start < duration && media.iter().any(|asset| asset.id == clip.media_id && asset.has_video))
         .collect();

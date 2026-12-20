@@ -136,7 +136,7 @@ fn draw_external_drop_overlay(ctx: &egui::Context, editor: bool) {
     let screen = ctx.input(|input| input.screen_rect());
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("external-drop-overlay")));
     painter.rect_filled(screen, 0.0, Color32::from_black_alpha(185));
-    painter.rect_stroke(screen.shrink(20.0), 18.0, Stroke::new(4.0, Color32::from_rgb(64, 230, 172)), egui::StrokeKind::Inside);
+    painter.rect_stroke(screen.shrink(20.0), 18.0, Stroke::new(4.0_f32, Color32::from_rgb(64, 230, 172)), egui::StrokeKind::Inside);
     let hint = if editor { "📥 Отпустите файлы для импорта; над таймлайном — чтобы вставить клип" } else { "📥 Перетащите проект, видео или аудио сюда" };
     painter.text(screen.center(), Align2::CENTER_CENTER, hint, FontId::proportional(24.0), Color32::from_rgb(148, 255, 219));
 }
@@ -1459,7 +1459,7 @@ impl KadrixApp {
                 let target_lane = Rect::from_min_size(Pos2::new(rect.left(), rect.top() + ruler_h + target_track as f32 * lane_h), Vec2::new(rect.width(), lane_h));
                 painter.rect_filled(target_lane, 0.0, Color32::from_rgba_unmultiplied(50, 190, 130, 35));
                 let x = pointer.x;
-                painter.line_segment([Pos2::new(x, rect.top() + ruler_h), Pos2::new(x, rect.bottom())], Stroke::new(2.0, Color32::from_rgb(74, 240, 153)));
+                painter.line_segment([Pos2::new(x, rect.top() + ruler_h), Pos2::new(x, rect.bottom())], Stroke::new(2.0_f32, Color32::from_rgb(74, 240, 153)));
             }
         }
         if self.media_drag.is_some() || self.pending_drag_path.is_some() || external_file_hovered {
@@ -1624,7 +1624,7 @@ impl KadrixApp {
                 let layer = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("media-drag-ghost")));
                 let ghost = Rect::from_min_size(pointer + Vec2::new(16.0, 16.0), Vec2::new(210.0, 44.0));
                 layer.rect_filled(ghost, 6.0, Color32::from_rgba_unmultiplied(28, 58, 52, 235));
-                layer.rect_stroke(ghost, 6.0, Stroke::new(1.5, Color32::from_rgb(81, 228, 157)), egui::StrokeKind::Inside);
+                layer.rect_stroke(ghost, 6.0, Stroke::new(1.5_f32, Color32::from_rgb(81, 228, 157)), egui::StrokeKind::Inside);
                 layer.text(ghost.left_center() + Vec2::new(10.0, -5.0), Align2::LEFT_CENTER, asset.name(), FontId::proportional(11.0), Color32::WHITE);
                 layer.text(ghost.left_center() + Vec2::new(10.0, 12.0), Align2::LEFT_CENTER, format!("{} сек", format_duration(asset.duration)), FontId::proportional(9.0), Color32::from_gray(190));
             }
@@ -1634,7 +1634,7 @@ impl KadrixApp {
                 let layer = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("browser-drag-ghost")));
                 let ghost = Rect::from_min_size(pointer + Vec2::new(16.0, 16.0), Vec2::new(210.0, 44.0));
                 layer.rect_filled(ghost, 6.0, Color32::from_rgba_unmultiplied(28, 58, 52, 235));
-                layer.rect_stroke(ghost, 6.0, Stroke::new(1.5, Color32::from_rgb(81, 228, 157)), egui::StrokeKind::Inside);
+                layer.rect_stroke(ghost, 6.0, Stroke::new(1.5_f32, Color32::from_rgb(81, 228, 157)), egui::StrokeKind::Inside);
                 layer.text(ghost.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER, path.file_name().unwrap_or_default().to_string_lossy(), FontId::proportional(11.0), Color32::WHITE);
                 layer.text(ghost.left_center() + Vec2::new(10.0, 15.0), Align2::LEFT_CENTER, "Подготовка медиа…", FontId::proportional(9.0), Color32::from_gray(190));
             }
