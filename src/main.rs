@@ -62,6 +62,10 @@ struct TimelineMarker {
     color: [u8; 3],
 }
 
+fn next_marker_number(markers: &[TimelineMarker]) -> usize {
+    (1..).find(|number| !markers.iter().any(|marker| marker.label == format!("M{number}"))).unwrap_or(markers.len() + 1)
+}
+
 #[derive(Serialize, Deserialize)]
 struct ProjectDocument {
     version: u32,
@@ -103,8 +107,9 @@ enum AppEvent {
     BrowserScanned(PathBuf, Vec<BrowserEntry>),
     ProjectsScanned(Vec<ProjectScanCard>),
     ProjectLoaded(Result<(ProjectDocument, PathBuf), String>),
+    ProjectOpenCancelled,
     MediaRelinked(u64, Option<Result<Media, String>>),
-    ProjectSaved(Result<String, String>),
+    ProjectSaved(u64, Result<String, String>),
     ExportStarted,
     ExportFinished(Result<String, String>),
 }
@@ -166,6 +171,7 @@ struct KadrixApp {
     markers: Vec<TimelineMarker>,
     selected_media: Option<u64>,
     selected_clip: Option<u64>,
+    transition_target: Option<u64>,
     source_texture: Option<egui::TextureHandle>,
     timeline_texture: Option<egui::TextureHandle>,
     timeline_rgba: Option<Vec<u8>>,
@@ -191,6 +197,7 @@ struct KadrixApp {
     next_id: u64,
     status: String,
     workspace: Workspace,
+    active_preview: PreviewTarget,
     playing: bool,
     last_tick: Instant,
     playhead: f64,
@@ -209,14 +216,18 @@ struct KadrixApp {
     drag: Option<DragState>,
     timeline_scrubbing: bool,
     media_drag: Option<u64>,
-    undo_stack: Vec<(Vec<Clip>, Option<u64>)>,
-    redo_stack: Vec<(Vec<Clip>, Option<u64>)>,
+    undo_stack: Vec<(Vec<Clip>, Vec<TimelineMarker>, Option<u64>)>,
+    redo_stack: Vec<(Vec<Clip>, Vec<TimelineMarker>, Option<u64>)>,
     last_coalesced_edit: Option<Instant>,
     project_name: String,
     screen: AppScreen,
     active_project_path: Option<PathBuf>,
     last_autosave: Instant,
     saving_project: bool,
+    project_save_worker: Option<(u64, thread::JoinHandle<()>)>,
+    project_save_queued: bool,
+    next_project_save_id: u64,
+    completed_project_save_id: u64,
     project_dirty: bool,
     width: u32,
     height: u32,
@@ -233,6 +244,7 @@ struct KadrixApp {
     rename_value: String,
     delete_project: Option<PathBuf>,
     project_load_error: Option<String>,
+    project_open_in_flight: bool,
 }
 
 impl Default for KadrixApp {
@@ -277,16 +289,16 @@ impl Default for KadrixApp {
             events_tx, events_rx, background_tasks, wake_context, background_shutdown, probing_paths: HashSet::new(), pending_thumbnail_ids: HashSet::new(), thumbnail_waiting: VecDeque::new(), thumbnail_order: VecDeque::new(), browser_scan_in_flight: true, project_scan_in_flight: false, frame_requests, frame_worker_started: false,
             repaint_context: None, frame_tx, frame_rx,
             source_generation, timeline_generation, media: Vec::new(), clips: Vec::new(), markers: Vec::new(),
-            selected_media: None, selected_clip: None, source_texture: None, timeline_texture: None, timeline_rgba: None, media_thumbnails: HashMap::new(), brand_icon: None,
+            selected_media: None, selected_clip: None, transition_target: None, source_texture: None, timeline_texture: None, timeline_rgba: None, media_thumbnails: HashMap::new(), brand_icon: None,
             browser_path, browser_entries, browser_tab: false, pending_browser_insert: HashMap::new(), pending_drag_path: None, pending_drop_positions: HashMap::new(), timeline_rect: None, pending_import_after_open: Vec::new(), missing_media: Vec::new(), relinking_media: None, source_playhead: 0.0, source_in: 0.0, source_out: 0.0, source_playing: false, source_stop: None, source_tick: Instant::now(), source_decode_elapsed: 0.0,
             next_id: 1, status: "Импортируйте видео или аудио из папки либо перетащите файл в окно.".into(),
-            workspace: Workspace::Edit, playing: false, last_tick: Instant::now(), playhead: 0.0,
+            workspace: Workspace::Edit, active_preview: PreviewTarget::Timeline, playing: false, last_tick: Instant::now(), playhead: 0.0,
             playback_clip: None, playback_stop: None, playback_decoder: Arc::new(Mutex::new(None)), audio_player: None, export_process: Arc::new(Mutex::new(None)), export_cancel: Arc::new(AtomicBool::new(false)), exporting: false,
             snapping: true, zoom: 1.0, timeline_offset: 0.0, video_tracks: 1, audio_tracks: 1, drag: None, timeline_scrubbing: false, media_drag: None, undo_stack: Vec::new(), redo_stack: Vec::new(), last_coalesced_edit: None,
-            project_name: "Новый проект".into(), screen: AppScreen::Projects, active_project_path: None, last_autosave: Instant::now(), saving_project: false, project_dirty: false,
+            project_name: "Новый проект".into(), screen: AppScreen::Projects, active_project_path: None, last_autosave: Instant::now(), saving_project: false, project_save_worker: None, project_save_queued: false, next_project_save_id: 0, completed_project_save_id: 0, project_dirty: false,
             width: 1920, height: 1080, fps: 24, project_cards: Vec::new(), projects_loaded: false, project_search: String::new(), project_sort: ProjectSort::Date,
             create_project_open: false, create_project_name: "Новый проект".into(), create_preset: 0, create_fps: 24,
-            rename_project: None, rename_value: String::new(), delete_project: None, project_load_error: None,
+            rename_project: None, rename_value: String::new(), delete_project: None, project_load_error: None, project_open_in_flight: false,
         }
     }
 }
@@ -302,6 +314,17 @@ impl eframe::App for KadrixApp {
             self.frame_worker_started = true;
         }
         self.receive_events(ctx);
+        if self.project_open_in_flight {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(ui.available_height() * 0.42);
+                    ui.spinner();
+                    ui.label("Открываем проект…");
+                });
+            });
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            return;
+        }
         let dropped_files = ctx.input(|input| input.raw.dropped_files.clone());
         let dropped: Vec<PathBuf> = dropped_files.into_iter().take(64).filter_map(|file| {
             if let Some(path) = file.path { return Some(path); }
@@ -345,6 +368,7 @@ impl eframe::App for KadrixApp {
         self.draw_media_panel(ctx);
         self.draw_inspector(ctx);
         self.draw_editor(ctx);
+        self.draw_transition_dialog(ctx);
         self.draw_missing_media_dialog(ctx);
         if ctx.input(|input| !input.raw.hovered_files.is_empty()) { draw_external_drop_overlay(ctx, true); }
         if self.playing || self.source_playing || self.exporting {
@@ -358,13 +382,7 @@ impl eframe::App for KadrixApp {
 
 impl Drop for KadrixApp {
     fn drop(&mut self) {
-        if self.project_dirty && !self.saving_project {
-            if let Some(path) = self.active_project_path.as_ref() {
-                let document = self.project_document();
-                let thumbnail = Some(self.timeline_rgba.clone().unwrap_or_default());
-                let _ = write_project_files(path, &document, thumbnail);
-            }
-        }
+        self.flush_project_save();
         self.stop_playback();
         self.stop_source_playback();
         self.frame_requests.close();
@@ -392,6 +410,7 @@ impl KadrixApp {
                         let has_video = asset.has_video;
                         let id = asset.id;
                         self.selected_media = Some(id);
+                        self.active_preview = PreviewTarget::Source;
                         self.status = format!("Импортировано в медиатеку: {} · {:.1} сек", asset.name(), duration);
                         self.media.push(asset);
                         self.project_dirty = true;
@@ -458,7 +477,9 @@ impl KadrixApp {
                 }
                     self.pump_thumbnail_tasks();
                 }
-                AppEvent::ProjectLoaded(result) => match result {
+                AppEvent::ProjectLoaded(result) => {
+                    self.project_open_in_flight = false;
+                    match result {
                     Ok((project, path)) => {
                         if !(1..=4).contains(&project.version) { self.project_load_error = Some("Версия файла проекта не поддерживается. Выберите другой файл проекта.".into()); }
                         else {
@@ -510,7 +531,9 @@ impl KadrixApp {
                         }
                     }
                     Err(error) => { self.pending_import_after_open.clear(); self.project_load_error = Some(format!("Не удалось открыть проект: {error}")); self.status = "Проект не открыт. Проверьте файл или выберите его повторно.".into(); },
+                    }
                 },
+                AppEvent::ProjectOpenCancelled => { self.project_open_in_flight = false; },
                 AppEvent::MediaRelinked(id, result) => {
                     self.relinking_media = None;
                     if let Some(result) = result {
@@ -531,12 +554,25 @@ impl KadrixApp {
                         }
                     }
                 }
-                AppEvent::ProjectSaved(result) => {
-                    if result.is_err() { self.project_dirty = true; }
+                AppEvent::ProjectSaved(save_id, result) => {
+                    if save_id <= self.completed_project_save_id { continue; }
+                    if let Some((worker_id, worker)) = self.project_save_worker.take() {
+                        if worker_id == save_id {
+                            let _ = worker.join();
+                        } else {
+                            self.project_save_worker = Some((worker_id, worker));
+                        }
+                    }
+                    self.completed_project_save_id = save_id;
+                    let succeeded = result.is_ok();
+                    if !succeeded { self.project_dirty = true; }
                     self.status = result.unwrap_or_else(|error| format!("Ошибка сохранения: {error}"));
                     self.last_autosave = Instant::now();
                     self.saving_project = false;
+                    let save_again = succeeded && (self.project_dirty || self.project_save_queued);
+                    self.project_save_queued = false;
                     if self.screen == AppScreen::Projects { self.refresh_project_cards(ctx); }
+                    if save_again { self.save_project(); }
                 },
                 AppEvent::ExportStarted => { self.exporting = true; self.status = "Рендер MP4 выполняется в фоне…".into(); }
                 AppEvent::ExportFinished(result) => {
@@ -553,10 +589,19 @@ impl KadrixApp {
                 PreviewTarget::Timeline => self.timeline_generation.load(Ordering::Acquire),
             };
             if frame.generation != expected || frame.rgba.len() != FRAME_WIDTH * FRAME_HEIGHT * 4 { continue; }
-            let image = egui::ColorImage::from_rgba_unmultiplied([FRAME_WIDTH, FRAME_HEIGHT], &frame.rgba);
+            let mut rgba = frame.rgba;
+            if frame.target == PreviewTarget::Timeline {
+                let brightness = self.timeline_transition_brightness(self.playhead);
+                if brightness < 0.999 {
+                    for pixel in rgba.chunks_exact_mut(4) {
+                        for channel in &mut pixel[..3] { *channel = (*channel as f32 * brightness).round() as u8; }
+                    }
+                }
+            }
+            let image = egui::ColorImage::from_rgba_unmultiplied([FRAME_WIDTH, FRAME_HEIGHT], &rgba);
             match frame.target {
                 PreviewTarget::Source => set_texture(ctx, &mut self.source_texture, "source-frame", image),
-                PreviewTarget::Timeline => { self.timeline_rgba = Some(frame.rgba.clone()); set_texture(ctx, &mut self.timeline_texture, "timeline-frame", image); }
+                PreviewTarget::Timeline => { self.timeline_rgba = Some(rgba); set_texture(ctx, &mut self.timeline_texture, "timeline-frame", image); }
             }
         }
     }
@@ -737,7 +782,7 @@ impl KadrixApp {
         let new_name = format!("{} — копия", document.name);
         document.name = new_name.clone();
         let destination = unique_project_path(&new_name);
-        let thumbnail = project_thumbnail_path(path).and_then(|thumb| image::open(thumb).ok()).map(|image| image.to_rgba8().into_raw());
+        let thumbnail = project_thumbnail_path(path).and_then(|thumb| open_bounded_project_thumbnail(&thumb)).map(|image| image::imageops::resize(&image, FRAME_WIDTH as u32, FRAME_HEIGHT as u32, image::imageops::FilterType::Triangle).into_raw());
         match write_project_files(&destination, &document, thumbnail) {
             Ok(()) => { record_recent_project(&destination); self.projects_loaded = false; }
             Err(error) => self.status = format!("Не удалось дублировать проект: {error}"),
@@ -751,7 +796,7 @@ impl KadrixApp {
         let destination = unique_project_path(name);
         if destination == old { self.status = "Такое название уже занято.".into(); return; }
         document.name = name.to_owned();
-        let thumb_data = project_thumbnail_path(old).and_then(|thumb| image::open(thumb).ok()).map(|image| image.to_rgba8().into_raw());
+        let thumb_data = project_thumbnail_path(old).and_then(|thumb| open_bounded_project_thumbnail(&thumb)).map(|image| image::imageops::resize(&image, FRAME_WIDTH as u32, FRAME_HEIGHT as u32, image::imageops::FilterType::Triangle).into_raw());
         match write_project_files(&destination, &document, thumb_data) {
             Ok(()) => {
                 let _ = std::fs::remove_file(old);
@@ -787,7 +832,9 @@ impl KadrixApp {
                 ui.separator();
                 ui.label(&self.project_name);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let export = ui.add_enabled(!self.exporting && !self.clips.is_empty(), egui::Button::new(format!("{} Экспорт MP4", icons::EXPORT)));
+                    let can_export = self.has_exportable_video();
+                    let export = ui.add_enabled(!self.exporting && can_export, egui::Button::new(format!("{} Экспорт MP4", icons::EXPORT)))
+                        .on_hover_text(if can_export { "Настроить экспорт видео в MP4" } else { "Сначала добавьте доступный видеоклип на V1–V3" });
                     if export.clicked() { self.choose_export(); }
                     if ui.button(format!("{} Сохранить · Ctrl+S", icons::FLOPPY_DISK)).clicked() { self.save_project(); }
                     if ui.button(format!("{} Открыть проект", icons::FOLDER_NOTCH_OPEN)).clicked() { self.open_project(); }
@@ -946,7 +993,9 @@ impl KadrixApp {
 
     fn select_source_media(&mut self, id: u64) {
         self.stop_source_playback();
+        self.stop_playback();
         if let Some(asset) = self.media.iter().find(|asset| asset.id == id).cloned() {
+            self.active_preview = PreviewTarget::Source;
             self.selected_media = Some(id);
             self.source_playhead = 0.0;
             self.source_in = 0.0;
@@ -963,7 +1012,7 @@ impl KadrixApp {
             let source_in = if self.selected_media == Some(id) { self.source_in.min(asset.duration) } else { 0.0 };
             let source_out = if self.selected_media == Some(id) { self.source_out.clamp(source_in, asset.duration) } else { asset.duration };
             let duration = (source_out - source_in).max(0.05);
-            let clip = Clip { id: self.next_id, media_id: id, track, start: start.max(0.0), source_in, duration, speed: 1.0, volume: 1.0, scale: 1.0, transform_x: 0.0, transform_y: 0.0, rotation: 0.0, brightness: 0.0, contrast: 1.0, saturation: 1.0, lift: [0.0; 3], gamma: [0.0; 3], gain: [0.0; 3], title: String::new(), title_size: 64 };
+            let clip = Clip { id: self.next_id, media_id: id, track, start: start.max(0.0), source_in, duration, speed: 1.0, volume: 1.0, scale: 1.0, transform_x: 0.0, transform_y: 0.0, rotation: 0.0, brightness: 0.0, contrast: 1.0, saturation: 1.0, lift: [0.0; 3], gamma: [0.0; 3], gain: [0.0; 3], title: String::new(), title_size: 64, transition_in: false, transition_duration: 0.5 };
             self.next_id = self.next_id.saturating_add(1);
             self.selected_clip = Some(clip.id);
             self.clips.push(clip);
@@ -1076,11 +1125,14 @@ impl KadrixApp {
             ui.heading(title);
             ui.separator();
             if self.workspace == Workspace::Deliver {
+                let has_video = self.has_exportable_video();
                 ui.label("Формат вывода: MP4");
                 ui.label(format!("Видео: H.264 · {}×{} · {} FPS", self.width, self.height, self.fps));
                 ui.label("Аудио: AAC · 48 кГц");
                 ui.add_space(8.0);
-                if ui.add_enabled(!self.exporting && !self.clips.is_empty(), egui::Button::new("Выбрать файл и начать рендер")).clicked() { self.choose_export(); }
+                if ui.add_enabled(!self.exporting && has_video, egui::Button::new("Выбрать файл и начать рендер")).clicked() { self.choose_export(); }
+                if !has_video { ui.label("Добавьте доступный видеоклип на дорожку V1–V3."); }
+                ui.label("Слои: V1 снизу, V2 и V3 поверх.");
                 ui.label("Рендер запускает системный FFmpeg.");
                 return;
             }
@@ -1172,63 +1224,96 @@ impl KadrixApp {
     fn draw_editor(&mut self, ctx: &egui::Context) {
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.label(format!("{}  ·  {} клипов", self.project_name, self.clips.len()));
+                ui.label(egui::RichText::new(format!("{} · {} клипов", self.project_name, self.clips.len())).strong());
                 ui.separator();
-                if ui.button("|◀").on_hover_text("Перейти в начало").clicked() { self.stop_playback(); self.playhead = 0.0; self.timeline_offset = 0.0; self.project_dirty = true; self.seek_timeline(); }
-                if ui.button("◀ Кадр").on_hover_text("Кадр назад").clicked() { self.stop_playback(); self.playhead = (self.playhead - 1.0 / self.fps.max(1) as f64).max(0.0); self.project_dirty = true; self.seek_timeline(); }
-                let play_icon = if self.playing { icons::PAUSE } else { icons::PLAY };
-                if ui.button(play_icon).on_hover_text(if self.playing { "Пауза" } else { "Воспроизвести" }).clicked() { self.toggle_playback(); }
-                if ui.button("Кадр ▶").on_hover_text("Кадр вперёд").clicked() { self.stop_playback(); self.playhead += 1.0 / self.fps.max(1) as f64; self.project_dirty = true; self.seek_timeline(); }
-                if ui.button("▶|" ).on_hover_text("Перейти в конец таймлайна").clicked() { self.stop_playback(); self.playhead = self.timeline_duration(); self.project_dirty = true; self.seek_timeline(); }
-                ui.label(format!("{} / {}", format_timecode(self.playhead, self.fps), format_timecode(self.timeline_duration(), self.fps))).on_hover_text("Текущее время / длительность");
-                ui.separator();
-                ui.label(egui::RichText::new(&self.status).size(10.0).color(Color32::from_gray(150)));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.small_button("Вправо 10с").clicked() { self.timeline_offset += 10.0; }
-                    if ui.small_button("Влево 10с").clicked() { self.timeline_offset = (self.timeline_offset - 10.0).max(0.0); }
-                    if ui.small_button("+").clicked() { self.zoom = (self.zoom * 1.2).min(20.0); }
-                    if ui.small_button("-").clicked() { self.zoom = (self.zoom / 1.2).max(0.25); }
-                    ui.label(format!("Масштаб {:.0}%", self.zoom * 100.0));
-                });
+                let transport = |ui: &mut egui::Ui, label: &str, hint: &str, width: f32| ui.add_sized([width, 34.0], egui::Button::new(label)).on_hover_text(hint);
+                if transport(ui, "⏮", "Перейти в начало", 42.0).clicked() { self.stop_playback(); self.playhead = 0.0; self.timeline_offset = 0.0; self.project_dirty = true; self.seek_timeline(); }
+                if transport(ui, "−1 кадр", "На один кадр назад", 62.0).clicked() { self.stop_playback(); self.playhead = (self.playhead - 1.0 / self.fps.max(1) as f64).max(0.0); self.project_dirty = true; self.seek_timeline(); }
+                let play_label = if self.playing { "⏸" } else { "▶" };
+                if transport(ui, play_label, if self.playing { "Пауза монтажа" } else { "Воспроизвести монтаж" }, 42.0).clicked() { self.toggle_playback(); }
+                if transport(ui, "+1 кадр", "На один кадр вперёд", 62.0).clicked() { self.stop_playback(); self.playhead += 1.0 / self.fps.max(1) as f64; self.project_dirty = true; self.seek_timeline(); }
+                if transport(ui, "⏭", "Перейти в конец таймлайна", 42.0).clicked() { self.stop_playback(); self.playhead = self.timeline_duration(); self.project_dirty = true; self.seek_timeline(); }
+                ui.label(egui::RichText::new(format!("{} / {}", format_timecode(self.playhead, self.fps), format_timecode(self.timeline_duration(), self.fps))).monospace().strong())
+                    .on_hover_text("Текущее время / длительность монтажа");
             });
             ui.separator();
-            let available = ui.available_size();
-            let timeline_height = (available.y * 0.34).clamp(175.0, 280.0);
-            let viewer_height = (available.y - timeline_height - 48.0).max(140.0);
+
             let source_media = self.selected_media.and_then(|id| self.media.iter().find(|asset| asset.id == id)).cloned();
-            ui.horizontal(|ui| {
-                if ui.button(if self.source_playing { "⏸ Пауза" } else { "▶ Воспроизвести" }).clicked() {
-                    if self.source_playing { self.stop_source_playback(); }
-                    else if let Some(asset) = source_media.clone() {
-                        if asset.has_video { self.source_playing = true; self.source_tick = Instant::now(); }
-                        else { self.play_source_audio(asset.path, self.source_playhead, (self.source_out-self.source_playhead).max(0.1)); }
+            ui.horizontal_wrapped(|ui| {
+                if ui.selectable_label(self.active_preview == PreviewTarget::Timeline, "Монтаж").clicked() && self.active_preview != PreviewTarget::Timeline {
+                    self.stop_source_playback();
+                    self.active_preview = PreviewTarget::Timeline;
+                    self.seek_timeline();
+                }
+                if ui.selectable_label(self.active_preview == PreviewTarget::Source, "Источник").clicked() && self.active_preview != PreviewTarget::Source {
+                    self.stop_playback();
+                    self.active_preview = PreviewTarget::Source;
+                    if let Some(asset) = source_media.as_ref().filter(|asset| asset.has_video) {
+                        self.request_frame(PreviewTarget::Source, asset.path.clone(), self.source_playhead, None);
                     }
                 }
-                if let Some(asset) = source_media.clone() {
-                    let mut at = self.source_playhead.clamp(0.0, asset.duration);
-                    if ui.add(egui::Slider::new(&mut at, 0.0..=asset.duration).show_value(false).text("Позиция источника")).changed() {
-                        self.source_playhead = at;
-                        if asset.has_video { self.request_frame(PreviewTarget::Source, asset.path.clone(), at, None); }
+                if self.active_preview == PreviewTarget::Source {
+                    ui.separator();
+                    if let Some(asset) = source_media.as_ref() {
+                        let play_button = if self.source_playing { "⏸" } else { "▶" };
+                        if ui.add_sized([34.0, 28.0], egui::Button::new(play_button)).on_hover_text(if self.source_playing { "Остановить предпросмотр источника" } else { "Воспроизвести источник" }).clicked() {
+                            if self.source_playing { self.stop_source_playback(); }
+                            else if asset.has_video { self.source_playing = true; self.source_tick = Instant::now(); }
+                            else { self.play_source_audio(asset.path.clone(), self.source_playhead, (self.source_out - self.source_playhead).max(0.1)); }
+                        }
+                        let mut at = self.source_playhead.clamp(0.0, asset.duration);
+                        let slider_width = (ui.available_width() - 310.0).max(80.0);
+                        if ui.add_sized([slider_width, 24.0], egui::Slider::new(&mut at, 0.0..=asset.duration).show_value(false)).changed() {
+                            self.source_playhead = at;
+                            if asset.has_video { self.request_frame(PreviewTarget::Source, asset.path.clone(), at, None); }
+                        }
+                        ui.label(format!("{} / {}", format_duration(self.source_playhead), format_duration(asset.duration)));
+                        if ui.small_button("Начало").on_hover_text("Установить начало фрагмента").clicked() { self.source_in = self.source_playhead; }
+                        if ui.small_button("Конец").on_hover_text("Установить конец фрагмента").clicked() { self.source_out = self.source_playhead.max(self.source_in + 0.05).min(asset.duration); }
+                        if ui.small_button("＋ Вставить").on_hover_text("Вставить выделенный фрагмент на таймлайн").clicked() {
+                            self.add_media_to_timeline(asset.id, if asset.has_video { 0 } else { self.video_tracks }, self.playhead);
+                        }
+                    } else {
+                        ui.label("Выберите файл в медиатеке для просмотра.");
                     }
-                    ui.label(format!("{} / {}", format_duration(self.source_playhead), format_duration(asset.duration)));
-                    if ui.button("Установить In").on_hover_text("I").clicked() { self.source_in = self.source_playhead; }
-                    if ui.button("Установить Out").on_hover_text("O").clicked() { self.source_out = self.source_playhead.max(self.source_in + 0.05).min(asset.duration); }
-                    if ui.button("➕ Вставить кусок на таймлайн").clicked() { self.add_media_to_timeline(asset.id, if asset.has_video { 0 } else { self.video_tracks }, self.playhead); }
+                } else {
+                    ui.separator();
+                    ui.label(egui::RichText::new(format!("Курсор монтажа: {}", format_timecode(self.playhead, self.fps))).color(Color32::from_gray(170)));
                 }
             });
-            let timeline_title = self.clips.iter().filter(|clip| clip.track < self.video_tracks && self.playhead >= clip.start && self.playhead < clip.end()).max_by_key(|clip| clip.track)
-                .filter(|clip| !clip.title.trim().is_empty()).map(|clip| (clip.title.clone(), clip.title_size));
-            let timeline_transform = self.clips.iter().filter(|clip| clip.track < self.video_tracks && self.playhead >= clip.start && self.playhead < clip.end()).max_by_key(|clip| clip.track)
-                .map(|clip| (clip.scale as f32, clip.transform_x as f32, clip.transform_y as f32, clip.rotation as f32));
-            ui.horizontal(|ui| {
-                let viewer_width = (ui.available_width() - 8.0) / 2.0;
-                ui.allocate_ui_with_layout(Vec2::new(viewer_width, viewer_height), Layout::top_down(Align::Min), |ui| {
-                    self.preview_panel(ui, "ИСТОЧНИК", self.source_texture.as_ref(), "Выберите медиафайл для просмотра", None, None);
-                });
-                ui.allocate_ui_with_layout(Vec2::new(viewer_width, viewer_height), Layout::top_down(Align::Min), |ui| {
-                    let title = timeline_title.as_ref().map(|(text, size)| (text.as_str(), *size));
-                    self.preview_panel(ui, "МОНТАЖ", self.timeline_texture.as_ref(), "Добавьте видеоклип на таймлайн", title, timeline_transform);
-                });
+
+            let available = ui.available_size();
+            let timeline_min_height = if available.x < 640.0 { 250.0 } else { 220.0 };
+            let timeline_height = (available.y * 0.36).clamp(timeline_min_height, 300.0);
+            let timeline_clip = self.clips.iter().filter(|clip| clip.track < self.video_tracks && self.playhead >= clip.start && self.playhead < clip.end()).max_by_key(|clip| clip.track);
+            let source_title = timeline_clip.filter(|clip| !clip.title.trim().is_empty()).map(|clip| (clip.title.clone(), clip.title_size));
+            let timeline_transform = timeline_clip.map(|clip| (clip.scale as f32, clip.transform_x as f32, clip.transform_y as f32, clip.rotation as f32));
+            let timeline_hint = if timeline_clip.is_some() {
+                "Загрузка кадра монтажа…"
+            } else if self.clips.iter().any(|clip| clip.track < self.video_tracks && self.media.iter().any(|asset| asset.id == clip.media_id && asset.has_video)) {
+                "В этой позиции таймлайна нет видеоклипа"
+            } else {
+                "Добавьте видеоклип на таймлайн"
+            };
+            let (panel_title, texture, hint, overlay, transform) = match self.active_preview {
+                PreviewTarget::Source => (
+                    "ИСТОЧНИК",
+                    self.source_texture.as_ref(),
+                    if source_media.as_ref().is_some_and(|asset| !asset.has_video) { "Выбран аудиофайл — у него нет видеокадра" } else { "Выберите видео в медиатеке слева" },
+                    None,
+                    None,
+                ),
+                PreviewTarget::Timeline => (
+                    "МОНТАЖ",
+                    self.timeline_texture.as_ref(),
+                    timeline_hint,
+                    source_title.as_ref().map(|(text, size)| (text.as_str(), *size)),
+                    timeline_transform,
+                ),
+            };
+            let preview_height = (ui.available_height() - timeline_height - 12.0).max(160.0);
+            ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), preview_height), Layout::top_down(Align::Min), |ui| {
+                self.preview_panel(ui, panel_title, texture, hint, overlay, transform);
             });
             ui.separator();
             self.timeline_panel(ui, timeline_height);
@@ -1270,21 +1355,42 @@ impl KadrixApp {
     }
 
     fn timeline_panel(&mut self, ui: &mut egui::Ui, height: f32) {
+        let has_selected_clip = self.selected_clip.and_then(|id| self.clips.iter().find(|clip| clip.id == id)).is_some();
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new("ТАЙМЛАЙН").strong());
             ui.separator();
-            if ui.small_button("＋ V").on_hover_text("Добавить видеодорожку (до V3)").clicked() { self.video_tracks = (self.video_tracks + 1).min(3); self.project_dirty = true; }
-            if ui.small_button("＋ A").on_hover_text("Добавить аудиодорожку (до A3)").clicked() { self.audio_tracks = (self.audio_tracks + 1).min(3); self.project_dirty = true; }
-            if ui.small_button(format!("{} Разрезать", icons::SCISSORS)).clicked() { self.split_selected(); }
-            if ui.small_button(format!("{} Схлопнуть", icons::ARROW_FAT_DOWN)).on_hover_text("Удалить клип и схлопнуть зазор").clicked() { self.ripple_delete_selected(); }
-            if ui.small_button(format!("{} Удалить", icons::TRASH)).clicked() { self.delete_selected(); }
-            if ui.small_button("M Маркер").on_hover_text("Добавить маркер в позиции курсора").clicked() { self.add_marker(); }
-            let snap = ui.selectable_label(self.snapping, icons::MAGNET).on_hover_text("Привязка к сетке · N");
-            if snap.clicked() { self.snapping = !self.snapping; }
-            if ui.small_button(icons::MAGNIFYING_GLASS_PLUS).on_hover_text("Увеличить таймлайн").clicked() { self.zoom = (self.zoom * 1.2).min(20.0); }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label("S/B — разрез · Q/W — подрезка со сдвигом · N — привязка · M — маркер"));
+            let add_video = ui.add_enabled(self.video_tracks < 3, egui::Button::new("＋ V"))
+                .on_hover_text(if self.video_tracks < 3 { "Добавить видеодорожку" } else { "Уже добавлены V1–V3" });
+            if add_video.clicked() { self.video_tracks += 1; self.project_dirty = true; }
+            let add_audio = ui.add_enabled(self.audio_tracks < 3, egui::Button::new("＋ A"))
+                .on_hover_text(if self.audio_tracks < 3 { "Добавить аудиодорожку" } else { "Уже добавлены A1–A3" });
+            if add_audio.clicked() { self.audio_tracks += 1; self.project_dirty = true; }
+            ui.separator();
+            let zoom_out = ui.add_enabled(self.zoom > 0.251, egui::Button::new("−")).on_hover_text("Уменьшить масштаб таймлайна");
+            if zoom_out.clicked() { self.zoom = (self.zoom / 1.2).max(0.25); }
+            ui.label(format!("{:.0}%", self.zoom * 100.0)).on_hover_text("Масштаб таймлайна");
+            let zoom_in = ui.add_enabled(self.zoom < 19.999, egui::Button::new("+")).on_hover_text("Увеличить масштаб таймлайна");
+            if zoom_in.clicked() { self.zoom = (self.zoom * 1.2).min(20.0); }
+            let scroll_left = ui.add_enabled(self.timeline_offset > 0.0, egui::Button::new("←10с")).on_hover_text("Прокрутить таймлайн влево на 10 секунд");
+            if scroll_left.clicked() { self.timeline_offset = (self.timeline_offset - 10.0).max(0.0); }
+            if ui.small_button("10с→").on_hover_text("Прокрутить таймлайн вправо на 10 секунд").clicked() { self.timeline_offset += 10.0; }
         });
-        let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), (height - 25.0).max(130.0)), Sense::click_and_drag());
+        ui.horizontal(|ui| {
+            ui.label("Правка:");
+            let split = ui.add_enabled(has_selected_clip, egui::Button::new(format!("{} Разрезать", icons::SCISSORS)))
+                .on_hover_text("Разрезать выбранный клип в позиции курсора · S");
+            if split.clicked() { self.split_selected(); }
+            let ripple = ui.add_enabled(has_selected_clip, egui::Button::new(format!("{} Со сдвигом", icons::ARROW_FAT_DOWN)))
+                .on_hover_text("Удалить выбранный клип и сдвинуть последующие · Shift+Delete");
+            if ripple.clicked() { self.ripple_delete_selected(); }
+            let delete = ui.add_enabled(has_selected_clip, egui::Button::new(format!("{} Удалить", icons::TRASH)))
+                .on_hover_text("Удалить выбранный клип");
+            if delete.clicked() { self.delete_selected(); }
+            if ui.button("＋ Маркер").on_hover_text("Добавить маркер в позиции курсора · M").clicked() { self.add_marker(); }
+            let snap = ui.selectable_label(self.snapping, format!("{} Привязка", icons::MAGNET)).on_hover_text("Привязка к сетке · N");
+            if snap.clicked() { self.snapping = !self.snapping; }
+        });
+        let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), (height - 54.0).max(120.0)), Sense::click_and_drag());
         self.timeline_rect = Some(rect);
         let painter = ui.painter().with_clip_rect(rect);
         painter.rect_filled(rect, 3.0, Color32::from_rgb(22, 25, 29));
@@ -1387,7 +1493,7 @@ impl KadrixApp {
                         self.remember_edit();
                         let clip_id = self.next_id;
                         self.next_id = self.next_id.saturating_add(1);
-                        let clip = Clip { id: clip_id, media_id: asset.id, track, start, source_in: 0.0, duration: asset.duration, speed: 1.0, volume: 1.0, scale: 1.0, transform_x: 0.0, transform_y: 0.0, rotation: 0.0, brightness: 0.0, contrast: 1.0, saturation: 1.0, lift: [0.0; 3], gamma: [0.0; 3], gain: [0.0; 3], title: String::new(), title_size: 64 };
+                        let clip = Clip { id: clip_id, media_id: asset.id, track, start, source_in: 0.0, duration: asset.duration, speed: 1.0, volume: 1.0, scale: 1.0, transform_x: 0.0, transform_y: 0.0, rotation: 0.0, brightness: 0.0, contrast: 1.0, saturation: 1.0, lift: [0.0; 3], gamma: [0.0; 3], gain: [0.0; 3], title: String::new(), title_size: 64, transition_in: false, transition_duration: 0.5 };
                         self.clips.push(clip);
                         self.selected_media = Some(asset.id);
                         self.selected_clip = Some(clip_id);
@@ -1430,6 +1536,24 @@ impl KadrixApp {
                 if ui.button("🗑 Удалить").clicked() { clip_action = Some((clip.id, 6)); ui.close_menu(); }
             });
         }
+        let mut open_transition: Option<u64> = None;
+        let mut adjacent_video_clips: Vec<&Clip> = self.clips.iter()
+            .filter(|clip| clip.track == 0 && self.media.iter().any(|asset| asset.id == clip.media_id && asset.has_video))
+            .collect();
+        adjacent_video_clips.sort_by(|left, right| left.start.total_cmp(&right.start));
+        for pair in adjacent_video_clips.windows(2) {
+            let (left_clip, right_clip) = (pair[0], pair[1]);
+            if (left_clip.end() - right_clip.start).abs() > 0.02 { continue; }
+            let x = left + ((right_clip.start - self.timeline_offset) as f32 * pps);
+            if x < rect.left() || x > rect.right() { continue; }
+            let y = rect.top() + ruler_h + lane_h * 0.5;
+            let button_rect = Rect::from_center_size(Pos2::new(x, y), Vec2::splat(24.0));
+            let label = if right_clip.transition_in { "✦" } else { "+" };
+            let button = ui.put(button_rect, egui::Button::new(label))
+                .on_hover_text(if right_clip.transition_in { "Изменить переход" } else { "Добавить переход между клипами" });
+            if button.clicked() { open_transition = Some(right_clip.id); }
+        }
+        if let Some(target) = open_transition { self.transition_target = Some(target); }
         if let Some((id, action)) = clip_action {
             self.selected_clip = Some(id);
             match action {
@@ -1533,9 +1657,25 @@ impl KadrixApp {
         self.frame_requests.push(FrameRequest { target, path, at, generation, grade });
     }
 
+    fn timeline_transition_brightness(&self, at: f64) -> f32 {
+        let Some(clip) = self.clips.iter().find(|clip| clip.track == 0 && at >= clip.start && at < clip.end()) else { return 1.0; };
+        let mut brightness = 1.0_f64;
+        let has_previous = self.clips.iter().any(|previous| previous.id != clip.id && previous.track == clip.track && (previous.end() - clip.start).abs() <= 0.02);
+        if clip.transition_in && has_previous {
+            let duration = clip.transition_duration.min(clip.duration * 0.5).max(0.01);
+            if at < clip.start + duration { brightness = brightness.min(((at - clip.start) / duration).clamp(0.0, 1.0)); }
+        }
+        if let Some(next) = self.clips.iter().find(|next| next.track == 0 && next.transition_in && (next.start - clip.end()).abs() <= 0.02) {
+            let duration = next.transition_duration.min(clip.duration * 0.5).max(0.01);
+            if at > clip.end() - duration { brightness = brightness.min(((clip.end() - at) / duration).clamp(0.0, 1.0)); }
+        }
+        brightness as f32
+    }
+
     fn seek_timeline(&mut self) {
         if self.playing { self.stop_playback(); }
-        let clip = self.clips.iter().filter(|clip| clip.track < self.video_tracks && self.playhead >= clip.start && self.playhead <= clip.end()).max_by_key(|clip| clip.track).cloned();
+        self.active_preview = PreviewTarget::Timeline;
+        let clip = self.clips.iter().filter(|clip| clip.track < self.video_tracks && self.playhead >= clip.start && self.playhead < clip.end()).max_by_key(|clip| clip.track).cloned();
         if let Some(clip) = clip {
             if let Some(asset) = self.media.iter().find(|asset| asset.id == clip.media_id) {
                 self.request_frame(PreviewTarget::Timeline, asset.path.clone(), clip.source_in + (self.playhead - clip.start) * clip.speed, Some(ColorGrade::from_clip(&clip)));
@@ -1570,6 +1710,50 @@ impl KadrixApp {
             let _ = tx.send(AppEvent::MediaRelinked(id, result));
             wake_gui(&repaint);
         });
+    }
+
+    fn draw_transition_dialog(&mut self, ctx: &egui::Context) {
+        let Some(target_id) = self.transition_target else { return; };
+        let Some(next) = self.clips.iter().find(|clip| clip.id == target_id).cloned() else { self.transition_target = None; return; };
+        let previous = self.clips.iter().filter(|clip| clip.track == next.track && (clip.end() - next.start).abs() <= 0.02)
+            .max_by(|left, right| left.start.total_cmp(&right.start)).cloned();
+        let Some(previous) = previous else { self.transition_target = None; return; };
+        let max_duration = (previous.duration.min(next.duration) * 0.5).clamp(0.05, 2.0);
+        let mut duration = next.transition_duration.clamp(0.05, max_duration);
+        let mut open = true;
+        let mut action: Option<bool> = None;
+        let mut close_clicked = false;
+        egui::Window::new("Переход между клипами")
+            .id(egui::Id::new("clip-transition-dialog"))
+            .collapsible(false).resizable(false).open(&mut open)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.set_min_width(300.0);
+                ui.label("Затемнение через чёрный цвет");
+                ui.label(egui::RichText::new("Плавно гасит предыдущий фрагмент и проявляет следующий.").color(Color32::from_gray(165)));
+                ui.add(egui::Slider::new(&mut duration, 0.05..=max_duration).text("Длительность, сек"));
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui.button(if next.transition_in { "Обновить" } else { "Добавить переход" }).clicked() { action = Some(true); }
+                    if next.transition_in && ui.button("Убрать").clicked() { action = Some(false); }
+                    if ui.button("Закрыть").clicked() { close_clicked = true; }
+                });
+                ui.label(egui::RichText::new("Эффект сохраняется в проекте и применяется в предпросмотре и при экспорте MP4.").size(10.0).color(Color32::from_gray(145)));
+            });
+        if close_clicked { open = false; }
+        if let Some(enabled) = action {
+            self.remember_edit();
+            if let Some(clip) = self.clips.iter_mut().find(|clip| clip.id == target_id) {
+                clip.transition_in = enabled;
+                clip.transition_duration = duration;
+            }
+            self.project_dirty = true;
+            self.status = if enabled { "Переход добавлен.".into() } else { "Переход удалён.".into() };
+            self.seek_timeline();
+            self.transition_target = None;
+        } else if !open {
+            self.transition_target = None;
+        }
     }
 
     fn draw_missing_media_dialog(&mut self, ctx: &egui::Context) {
@@ -1616,41 +1800,92 @@ impl KadrixApp {
         if queued > 0 { self.status = format!("Анализируем {queued} файл(ов) в фоне…"); }
     }
 
+    fn flush_project_save(&mut self) -> bool {
+        let pending_save = self.project_save_worker.take();
+        let had_pending_save = pending_save.is_some();
+        if let Some((save_id, worker)) = pending_save {
+            let _ = worker.join();
+            self.completed_project_save_id = self.completed_project_save_id.max(save_id);
+        }
+        self.saving_project = false;
+        self.project_save_queued = false;
+        if !self.project_dirty && !had_pending_save { return true; }
+        if self.active_project_path.is_none() && !self.project_dirty { return true; }
+
+        let path = self.active_project_path.clone().unwrap_or_else(|| project_path_for_name(&self.project_name));
+        self.active_project_path = Some(path.clone());
+        let document = self.project_document();
+        let thumbnail = Some(self.timeline_rgba.clone().unwrap_or_default());
+        match write_project_files(&path, &document, thumbnail) {
+            Ok(()) => {
+                self.project_dirty = false;
+                self.last_autosave = Instant::now();
+                self.status = format!("Проект сохранён: {}", path.display());
+                true
+            }
+            Err(error) => {
+                self.project_dirty = true;
+                self.status = format!("Не удалось сохранить проект: {error}");
+                false
+            }
+        }
+    }
+
     fn save_project(&mut self) {
-        if self.saving_project { return; }
+        if self.saving_project {
+            self.project_save_queued = true;
+            self.status = "Изменения будут сохранены после текущего сохранения.".into();
+            return;
+        }
+        if let Some((save_id, worker)) = self.project_save_worker.take() {
+            let _ = worker.join();
+            self.completed_project_save_id = self.completed_project_save_id.max(save_id);
+        }
         let path = self.active_project_path.clone().unwrap_or_else(|| project_path_for_name(&self.project_name));
         self.active_project_path = Some(path.clone());
         self.last_autosave = Instant::now();
         self.saving_project = true;
+        self.status = "Сохранение проекта…".into();
+        self.next_project_save_id = self.next_project_save_id.saturating_add(1);
+        let save_id = self.next_project_save_id;
         let document = self.project_document();
         self.project_dirty = false;
         let thumbnail = self.timeline_rgba.clone();
         let tx = self.events_tx.clone();
         let repaint = self.repaint_context.clone();
-        thread::spawn(move || {
+        let worker = thread::spawn(move || {
             let result = write_project_files(&path, &document, thumbnail).map(|_| format!("Проект сохранён: {}", path.display()));
-            let _ = tx.send(AppEvent::ProjectSaved(result));
+            let _ = tx.send(AppEvent::ProjectSaved(save_id, result));
             wake_gui(&repaint);
         });
+        self.project_save_worker = Some((save_id, worker));
     }
 
     fn project_document(&self) -> ProjectDocument {
         ProjectDocument { version: 4, name: self.project_name.clone(), media: self.media.clone(), clips: self.clips.clone(), markers: self.markers.clone(), video_tracks: self.video_tracks, audio_tracks: self.audio_tracks, width: self.width, height: self.height, fps: self.fps, playhead: self.playhead }
     }
 
-    fn open_project(&self) {
+    fn open_project(&mut self) {
+        if self.project_open_in_flight { return; }
+        if self.screen == AppScreen::Editor && !self.flush_project_save() { return; }
+        self.project_open_in_flight = true;
         let tx = self.events_tx.clone();
         let repaint = self.repaint_context.clone();
         thread::spawn(move || {
-            if let Some(path) = rfd::FileDialog::new().add_filter("Проект Kadrix", &["json", "kadrix"]).pick_file() {
-                let result = read_project_document(&path).map(|document| (document, path));
-                let _ = tx.send(AppEvent::ProjectLoaded(result));
-                wake_gui(&repaint);
+            let result = rfd::FileDialog::new().add_filter("Проект Kadrix", &["json", "kadrix"]).pick_file()
+                .map(|path| read_project_document(&path).map(|document| (document, path)));
+            match result {
+                Some(result) => { let _ = tx.send(AppEvent::ProjectLoaded(result)); }
+                None => { let _ = tx.send(AppEvent::ProjectOpenCancelled); }
             }
+            wake_gui(&repaint);
         });
     }
 
-    fn open_project_path(&self, path: PathBuf) {
+    fn open_project_path(&mut self, path: PathBuf) {
+        if self.project_open_in_flight { return; }
+        if self.screen == AppScreen::Editor && !self.flush_project_save() { return; }
+        self.project_open_in_flight = true;
         let tx = self.events_tx.clone();
         let repaint = self.repaint_context.clone();
         thread::spawn(move || {
@@ -1665,7 +1900,7 @@ impl KadrixApp {
         self.project_name = "Новый проект".into();
         self.active_project_path = Some(unique_project_path(&self.project_name));
         self.media.clear(); self.clips.clear(); self.markers.clear(); self.next_id = 1;
-        self.selected_media = None; self.selected_clip = None; self.timeline_texture = None; self.timeline_rgba = None;
+        self.selected_media = None; self.selected_clip = None; self.active_preview = PreviewTarget::Timeline; self.timeline_texture = None; self.timeline_rgba = None;
         self.playhead = 0.0; self.timeline_offset = 0.0; self.video_tracks = 1; self.audio_tracks = 1;
         self.width = 1920; self.height = 1080; self.fps = 24;
         self.last_autosave = Instant::now();
@@ -1682,7 +1917,7 @@ impl KadrixApp {
         self.project_name = if name.is_empty() { "Новый проект".into() } else { name.to_owned() };
         self.width = width; self.height = height; self.fps = self.create_fps;
         self.media.clear(); self.clips.clear(); self.markers.clear(); self.next_id = 1;
-        self.selected_media = None; self.selected_clip = None; self.timeline_texture = None; self.timeline_rgba = None;
+        self.selected_media = None; self.selected_clip = None; self.active_preview = PreviewTarget::Timeline; self.timeline_texture = None; self.timeline_rgba = None;
         self.playhead = 0.0; self.timeline_offset = 0.0; self.video_tracks = 1; self.audio_tracks = 1;
         self.undo_stack.clear(); self.redo_stack.clear();
         self.active_project_path = Some(unique_project_path(&self.project_name));
@@ -1694,21 +1929,34 @@ impl KadrixApp {
     }
 
     fn return_to_projects(&mut self, ctx: &egui::Context) {
-        if self.active_project_path.is_some() { self.save_project(); }
+        if !self.flush_project_save() { return; }
         self.stop_playback(); self.stop_source_playback();
         self.screen = AppScreen::Projects;
         self.projects_loaded = false;
         self.refresh_project_cards(ctx);
     }
 
+    fn has_exportable_video(&self) -> bool {
+        self.clips.iter().any(|clip| {
+            clip.track < self.video_tracks && self.media.iter().any(|asset| {
+                asset.id == clip.media_id && asset.has_video && asset.path.is_file()
+            })
+        })
+    }
+
     fn choose_export(&mut self) {
         if self.exporting { return; }
+        if !self.has_exportable_video() {
+            self.status = "Добавьте доступный видеоклип на дорожку V1–V3 перед экспортом.".into();
+            return;
+        }
         self.exporting = true;
         self.export_cancel.store(false, Ordering::Release);
         self.status = "Подготовка экспорта…".into();
         let clips = self.clips.clone();
         let assets = self.media.clone();
         let (width, height, fps) = (self.width, self.height, self.fps);
+        let video_tracks = self.video_tracks;
         let tx = self.events_tx.clone();
         let repaint = self.repaint_context.clone();
         let process_slot = self.export_process.clone();
@@ -1722,7 +1970,7 @@ impl KadrixApp {
             };
             let _ = tx.send(AppEvent::ExportStarted);
             wake_gui(&repaint);
-            let result = media::render_mp4(&clips, &assets, width, height, fps, &path, process_slot, cancel);
+            let result = media::render_mp4(&clips, &assets, width, height, fps, video_tracks, &path, process_slot, cancel);
             let _ = tx.send(AppEvent::ExportFinished(result));
             wake_gui(&repaint);
         });
@@ -1768,7 +2016,7 @@ impl KadrixApp {
 
     fn remember_edit(&mut self) {
         self.project_dirty = true;
-        self.undo_stack.push((self.clips.clone(), self.selected_clip));
+        self.undo_stack.push((self.clips.clone(), self.markers.clone(), self.selected_clip));
         self.trim_history();
         self.redo_stack.clear();
         self.last_coalesced_edit = None;
@@ -1782,7 +2030,8 @@ impl KadrixApp {
     }
 
     fn trim_history(&mut self) {
-        let limit = (10_000 / self.clips.len().max(1)).clamp(1, 40);
+        let snapshot_items = self.clips.len().saturating_add(self.markers.len()).max(1);
+        let limit = (10_000 / snapshot_items).clamp(1, 40);
         while self.undo_stack.len() > limit { self.undo_stack.remove(0); }
         while self.redo_stack.len() > limit { self.redo_stack.remove(0); }
     }
@@ -1801,6 +2050,7 @@ impl KadrixApp {
         right.start = self.playhead;
         right.source_in += local;
         right.duration -= local;
+        right.transition_in = false;
         self.selected_clip = Some(right.id);
         self.clips.push(right);
         self.status = "Клип разделён.".into();
@@ -1884,17 +2134,17 @@ impl KadrixApp {
 
     fn add_marker(&mut self) {
         let colors = [[56, 189, 248], [250, 204, 21], [248, 113, 113], [192, 132, 252], [74, 222, 128]];
-        let index = self.markers.len();
-        self.project_dirty = true;
-        self.markers.push(TimelineMarker { at: self.playhead.max(0.0), label: format!("M{}", index + 1), color: colors[index % colors.len()] });
-        self.status = format!("Маркер M{} добавлен на {:.2} сек.", index + 1, self.playhead.max(0.0));
+        let number = next_marker_number(&self.markers);
+        self.remember_edit();
+        self.markers.push(TimelineMarker { at: self.playhead.max(0.0), label: format!("M{number}"), color: colors[(number - 1) % colors.len()] });
+        self.status = format!("Маркер M{number} добавлен на {:.2} сек.", self.playhead.max(0.0));
     }
 
     fn undo(&mut self) {
         if let Some(previous) = self.undo_stack.pop() {
             self.project_dirty = true;
-            self.redo_stack.push((self.clips.clone(), self.selected_clip));
-            (self.clips, self.selected_clip) = previous;
+            self.redo_stack.push((self.clips.clone(), self.markers.clone(), self.selected_clip));
+            (self.clips, self.markers, self.selected_clip) = previous;
             self.trim_history();
             self.seek_timeline();
         }
@@ -1903,8 +2153,8 @@ impl KadrixApp {
     fn redo(&mut self) {
         if let Some(next) = self.redo_stack.pop() {
             self.project_dirty = true;
-            self.undo_stack.push((self.clips.clone(), self.selected_clip));
-            (self.clips, self.selected_clip) = next;
+            self.undo_stack.push((self.clips.clone(), self.markers.clone(), self.selected_clip));
+            (self.clips, self.markers, self.selected_clip) = next;
             self.trim_history();
             self.seek_timeline();
         }
@@ -1912,6 +2162,8 @@ impl KadrixApp {
 
     fn toggle_playback(&mut self) {
         if self.playing { self.stop_playback(); } else {
+            self.stop_source_playback();
+            self.active_preview = PreviewTarget::Timeline;
             self.playing = true;
             self.last_tick = Instant::now();
             self.playback_clip = None;
@@ -2183,15 +2435,26 @@ fn format_system_times(times: &[std::time::SystemTime]) -> Vec<String> {
     }).collect())
 }
 
+fn open_bounded_project_thumbnail(path: &Path) -> Option<image::RgbaImage> {
+    let (width, height) = image::image_dimensions(path).ok()?;
+    if width == 0 || height == 0 || width > 8192 || height > 8192 || u64::from(width) * u64::from(height) > 9_000_000 {
+        return None;
+    }
+    image::open(path).ok().map(|image| image.to_rgba8())
+}
+
+fn load_project_thumbnail(path: &Path) -> Option<Vec<u8>> {
+    let image = open_bounded_project_thumbnail(path)?;
+    Some(image::imageops::resize(&image, THUMBNAIL_WIDTH as u32, THUMBNAIL_HEIGHT as u32, image::imageops::FilterType::Triangle).into_raw())
+}
+
 fn scan_project_cards() -> Vec<ProjectScanCard> {
     let mut cards = Vec::new();
     for (path, modified, modified_order) in discover_projects() {
         let (name, width, height, fps, clips, thumbnail, problem) = match read_project_document(&path) {
             Ok(document) => {
                 let thumbnail = if cards.len() < MAX_THUMBNAILS {
-                    project_thumbnail_path(&path).and_then(|thumb| image::open(thumb).ok()).map(|image| {
-                        image::imageops::resize(&image.to_rgba8(), THUMBNAIL_WIDTH as u32, THUMBNAIL_HEIGHT as u32, image::imageops::FilterType::Triangle).into_raw()
-                    })
+                    project_thumbnail_path(&path).and_then(|thumb| load_project_thumbnail(&thumb))
                 } else { None };
                 (document.name, document.width, document.height, document.fps, document.clips.len(), thumbnail, None)
             }
@@ -2350,7 +2613,7 @@ fn main() -> eframe::Result<()> {
 
 #[cfg(test)]
 mod project_tests {
-    use super::{format_timecode, looks_like_project_file, read_project_document};
+    use super::{format_timecode, looks_like_project_file, next_marker_number, read_project_document, TimelineMarker};
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -2397,5 +2660,14 @@ mod project_tests {
     fn timecode_uses_the_project_frame_rate() {
         assert_eq!(format_timecode(61.5, 30), "00:01:01:15");
         assert_eq!(format_timecode(1.0, 24), "00:00:01:00");
+    }
+
+    #[test]
+    fn marker_number_uses_first_free_label_after_ripple_removal() {
+        let markers = vec![
+            TimelineMarker { at: 5.0, label: "M2".into(), color: [0; 3] },
+            TimelineMarker { at: 8.0, label: "custom".into(), color: [0; 3] },
+        ];
+        assert_eq!(next_marker_number(&markers), 1);
     }
 }
