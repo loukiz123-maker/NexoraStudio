@@ -30,7 +30,16 @@ jobs:
           result=$?
           cat /tmp/kadrix-cargo-test.log
           if [ "$result" -ne 0 ]; then
-            python3 -c 'import pathlib,re,sys; lines=pathlib.Path(sys.argv[1]).read_text(errors="replace").splitlines(); lines=[re.sub(r"\\x1b\\[[0-9;]*m","",line) for line in lines]; hits=[line for line in lines if re.search(r"error|warning|failed|signal|killed",line,re.I)]; text="\\n".join((hits[-60:] or lines[-30:])); print("::error title=Unit test diagnostics::" + text.replace("%","%25").replace("\\r","%0D").replace("\\n","%0A"))' /tmp/kadrix-cargo-test.log
+            python3 - /tmp/kadrix-cargo-test.log <<'PY'
+          import pathlib, re, sys
+          lines = pathlib.Path(sys.argv[1]).read_text(errors="replace").splitlines()
+          lines = [re.sub(r"\x1b\[[0-9;]*m", "", line) for line in lines]
+          marks = [i for i, line in enumerate(lines) if re.search(r"error\[E|error:|warning:", line, re.I)]
+          selected = sorted({j for i in marks for j in range(max(0, i - 4), min(len(lines), i + 7))})
+          text = "\n".join(lines[j] for j in selected[-160:])
+          encoded = text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+          print("::error title=Unit test diagnostics::" + encoded)
+          PY
           fi
           exit "$result"
       - name: Build release application
