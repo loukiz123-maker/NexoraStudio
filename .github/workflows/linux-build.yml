@@ -28,7 +28,7 @@ jobs:
           result=$?
           cat /tmp/kadrix-cargo-test.log
           if [ "$result" -ne 0 ]; then
-            tail -n 40 /tmp/kadrix-cargo-test.log | while IFS= read -r line; do echo "::error::$line"; done
+            tail -n 200 /tmp/kadrix-cargo-test.log | while IFS= read -r line; do echo "::error::$line"; done
           fi
           exit "$result"
       - name: Build release application
@@ -38,6 +38,6 @@ jobs:
           result=$?
           cat /tmp/kadrix-cargo-build.log
           if [ "$result" -ne 0 ]; then
-            tail -n 40 /tmp/kadrix-cargo-build.log | while IFS= read -r line; do echo "::error::$line"; done
+            tail -n 200 /tmp/kadrix-cargo-build.log | while IFS= read -r line; do echo "::error::$line"; done
           fi
           exit "$result"
