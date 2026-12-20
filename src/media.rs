@@ -1,9 +1,9 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, SyncSender};
-use std::sync::Arc;
+use std::sync::mpsc::SyncSender;
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -109,6 +109,53 @@ pub struct FrameRequest {
     pub grade: Option<ColorGrade>,
 }
 
+struct FrameRequestState {
+    source: Option<FrameRequest>,
+    timeline: Option<FrameRequest>,
+    closed: bool,
+}
+
+#[derive(Clone)]
+pub struct FrameRequestQueue {
+    state: Arc<(Mutex<FrameRequestState>, Condvar)>,
+}
+
+impl FrameRequestQueue {
+    pub fn new() -> Self {
+        Self { state: Arc::new((Mutex::new(FrameRequestState { source: None, timeline: None, closed: false }), Condvar::new())) }
+    }
+
+    pub fn push(&self, request: FrameRequest) {
+        let (lock, wake) = &*self.state;
+        let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if state.closed { return; }
+        match request.target {
+            PreviewTarget::Source => state.source = Some(request),
+            PreviewTarget::Timeline => state.timeline = Some(request),
+        }
+        wake.notify_one();
+    }
+
+    fn take(&self) -> Option<FrameRequest> {
+        let (lock, wake) = &*self.state;
+        let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        loop {
+            if let Some(request) = state.timeline.take().or_else(|| state.source.take()) { return Some(request); }
+            if state.closed { return None; }
+            state = wake.wait(state).unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+    }
+
+    pub fn close(&self) {
+        let (lock, wake) = &*self.state;
+        let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.closed = true;
+        state.source = None;
+        state.timeline = None;
+        wake.notify_all();
+    }
+}
+
 pub struct Frame {
     pub target: PreviewTarget,
     pub generation: u64,
@@ -167,15 +214,14 @@ fn parse_rate(value: &str) -> f64 {
 }
 
 pub fn start_frame_worker(
-    requests: Receiver<FrameRequest>,
+    requests: FrameRequestQueue,
     frames: SyncSender<Frame>,
     source_generation: Arc<AtomicU64>,
     timeline_generation: Arc<AtomicU64>,
     wake: Arc<dyn Fn() + Send + Sync>,
 ) {
     thread::Builder::new().name("kadrix-frame-seek".into()).spawn(move || {
-        while let Ok(mut request) = requests.recv() {
-            while let Ok(newer) = requests.try_recv() { request = newer; }
+        while let Some(request) = requests.take() {
             let active_generation = match request.target {
                 PreviewTarget::Source => source_generation.load(Ordering::Acquire),
                 PreviewTarget::Timeline => timeline_generation.load(Ordering::Acquire),
@@ -225,6 +271,7 @@ pub fn start_playback_decoder(
     generation: u64,
     grade: ColorGrade,
     speed: f64,
+    process_slot: Arc<Mutex<Option<Child>>>,
     wake: Arc<dyn Fn() + Send + Sync>,
 ) -> Result<(), String> {
     thread::Builder::new().name("kadrix-video-playback".into()).spawn(move || {
@@ -242,7 +289,17 @@ pub fn start_playback_decoder(
             Ok(child) => child,
             Err(_) => return,
         };
-        let mut stdout = match child.stdout.take() { Some(stdout) => stdout, None => return };
+        let child_id = child.id();
+        let mut stdout = match child.stdout.take() { Some(stdout) => stdout, None => { let _ = child.kill(); let _ = child.wait(); return; } };
+        let mut active = process_slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if stopped.load(Ordering::Acquire) || active.is_some() {
+            drop(active);
+            let _ = child.kill();
+            let _ = child.wait();
+            return;
+        }
+        *active = Some(child);
+        drop(active);
         let mut rgba = vec![0_u8; FRAME_WIDTH * FRAME_HEIGHT * 4];
         while !stopped.load(Ordering::Acquire) {
             match stdout.read_exact(&mut rgba) {
@@ -255,8 +312,10 @@ pub fn start_playback_decoder(
             }
             thread::sleep(Duration::from_millis(1));
         }
-        let _ = child.kill();
-        let _ = child.wait();
+        let mut active = process_slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if active.as_ref().map(Child::id) == Some(child_id) {
+            if let Some(mut child) = active.take() { let _ = child.kill(); let _ = child.wait(); }
+        }
     }).map_err(|error| format!("не удалось запустить декодер: {error}"))?;
     Ok(())
 }
@@ -287,7 +346,8 @@ fn escape_filter_path(path: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{apply_grade, escape_filter_path, ColorGrade};
+    use std::path::PathBuf;
+    use super::{apply_grade, escape_filter_path, ColorGrade, FrameRequest, FrameRequestQueue, PreviewTarget};
 
     #[test]
     fn neutral_grade_preserves_rgba_pixels() {
@@ -297,12 +357,32 @@ mod tests {
     }
 
     #[test]
+    fn frame_request_queue_coalesces_each_monitor_and_closes_cleanly() {
+        let queue = FrameRequestQueue::new();
+        let request = |target, at| FrameRequest { target, path: PathBuf::from("sample.mp4"), at, generation: at as u64, grade: None };
+        queue.push(request(PreviewTarget::Source, 1.0));
+        queue.push(request(PreviewTarget::Source, 2.0));
+        queue.push(request(PreviewTarget::Timeline, 3.0));
+        assert_eq!(queue.take().map(|item| item.at), Some(3.0));
+        assert_eq!(queue.take().map(|item| item.at), Some(2.0));
+        queue.close();
+        queue.push(request(PreviewTarget::Source, 4.0));
+        assert!(queue.take().is_none());
+    }
+
+    #[test]
     fn filter_path_escapes_filter_separators() {
         assert_eq!(escape_filter_path("/tmp/a:b,c\\d'e.txt"), "/tmp/a\\:b\\,c\\\\d\\'e.txt");
     }
 }
 
-pub fn render_mp4(clips: &[Clip], media: &[Media], width: u32, height: u32, fps: u32, destination: &Path) -> Result<String, String> {
+struct TempFileCleanup(Vec<PathBuf>);
+
+impl Drop for TempFileCleanup {
+    fn drop(&mut self) { for path in self.0.drain(..) { let _ = std::fs::remove_file(path); } }
+}
+
+pub fn render_mp4(clips: &[Clip], media: &[Media], width: u32, height: u32, fps: u32, destination: &Path, process_slot: Arc<Mutex<Option<Child>>>, cancel: Arc<AtomicBool>) -> Result<String, String> {
     let width = width.clamp(320, 7680);
     let height = height.clamp(320, 4320);
     let fps = fps.clamp(1, 120);
@@ -316,7 +396,7 @@ pub fn render_mp4(clips: &[Clip], media: &[Media], width: u32, height: u32, fps:
     let mut graph = String::new();
     let mut concat_pairs: Vec<String> = Vec::new();
     let mut input_count = 0_usize;
-    let mut title_files = Vec::<PathBuf>::new();
+    let mut temp_files = TempFileCleanup(Vec::new());
     let mut timeline_end = 0.0_f64;
     let mut segment_id = 0_usize;
 
@@ -361,7 +441,7 @@ pub fn render_mp4(clips: &[Clip], media: &[Media], width: u32, height: u32, fps:
         } else {
             let title_path = std::env::temp_dir().join(format!("kadrix-title-{}-{segment_id}.txt", std::process::id()));
             std::fs::write(&title_path, clip.title.as_bytes()).map_err(|error| format!("не удалось создать файл титра: {error}"))?;
-            title_files.push(title_path.clone());
+            temp_files.0.push(title_path.clone());
             let path = escape_filter_path(&title_path.to_string_lossy());
             let font = [
                 "/usr/share/fonts/TTF/DejaVuSans.ttf",
@@ -406,11 +486,64 @@ pub fn render_mp4(clips: &[Clip], media: &[Media], width: u32, height: u32, fps:
         graph.push_str(&format!("[acat]{}amix=inputs={}:duration=first:dropout_transition=0:normalize=0[aout]", overlay_labels.concat(), overlay_labels.len() + 1));
     }
     args.extend(["-filter_complex".into(), graph, "-map".into(), "[vcat]".into(), "-map".into(), "[aout]".into(), "-c:v".into(), "libx264".into(), "-preset".into(), "medium".into(), "-crf".into(), "20".into(), "-c:a".into(), "aac".into(), "-b:a".into(), "192k".into(), "-movflags".into(), "+faststart".into(), destination.to_string_lossy().into_owned()]);
-    let output_result = Command::new("ffmpeg").args(args).output();
-    for path in title_files { let _ = std::fs::remove_file(path); }
-    let output = output_result.map_err(|error| format!("не удалось запустить ffmpeg: {error}"))?;
-    if !output.status.success() {
-        return Err(format!("экспорт ffmpeg завершился с ошибкой: {}", String::from_utf8_lossy(&output.stderr).trim()));
+    if cancel.load(Ordering::Acquire) { return Err("Рендер отменён.".into()); }
+    let spawned = Command::new("ffmpeg").args(args).stdout(Stdio::null()).stderr(Stdio::piped()).spawn();
+    let mut status = None;
+    let mut launch_error = None;
+    let mut error_log = String::new();
+    match spawned {
+        Ok(mut child) => {
+            let stderr = child.stderr.take();
+            let stderr_reader = thread::spawn(move || {
+                let Some(mut stderr) = stderr else { return String::new(); };
+                let mut kept = Vec::with_capacity(64 * 1024);
+                let mut buffer = [0_u8; 4096];
+                loop {
+                    match stderr.read(&mut buffer) {
+                        Ok(0) | Err(_) => break,
+                        Ok(count) => {
+                            let remaining = (64 * 1024).saturating_sub(kept.len());
+                            kept.extend_from_slice(&buffer[..count.min(remaining)]);
+                        }
+                    }
+                }
+                String::from_utf8_lossy(&kept).into_owned()
+            });
+            let child_id = child.id();
+            match process_slot.lock() {
+                Ok(mut active) => *active = Some(child),
+                Err(_) => { let mut child = child; let _ = child.kill(); let _ = child.wait(); launch_error = Some("не удалось сохранить дескриптор процесса рендера".into()); }
+            }
+            if launch_error.is_none() { loop {
+                if cancel.load(Ordering::Acquire) {
+                    if let Ok(mut active) = process_slot.lock() {
+                        if let Some(mut child) = active.take() { let _ = child.kill(); let _ = child.wait(); }
+                    }
+                    break;
+                }
+                let result = if let Ok(mut active) = process_slot.lock() {
+                    match active.as_mut() { Some(child) => child.try_wait(), None => Ok(None) }
+                } else { Err(std::io::Error::other("не удалось проверить процесс рендера")) };
+                match result {
+                    Ok(Some(exit)) => { status = Some(exit); if let Ok(mut active) = process_slot.lock() { active.take(); } break; }
+                    Ok(None) => thread::sleep(Duration::from_millis(80)),
+                    Err(error) => { launch_error = Some(error.to_string()); if let Ok(mut active) = process_slot.lock() { if let Some(mut child) = active.take() { let _ = child.kill(); let _ = child.wait(); } } break; }
+                }
+            }}
+            error_log = stderr_reader.join().unwrap_or_default();
+            if let Ok(mut active) = process_slot.lock() {
+                if active.as_ref().map(Child::id) == Some(child_id) {
+                    if let Some(mut child) = active.take() { let _ = child.kill(); let _ = child.wait(); }
+                }
+            }
+        }
+        Err(error) => launch_error = Some(error.to_string()),
+    }
+    if cancel.load(Ordering::Acquire) { let _ = std::fs::remove_file(destination); return Err("Рендер остановлен при закрытии приложения.".into()); }
+    if let Some(error) = launch_error { return Err(format!("не удалось выполнить ffmpeg: {error}")); }
+    if !status.map(|exit| exit.success()).unwrap_or(false) {
+        let _ = std::fs::remove_file(destination);
+        return Err(format!("экспорт ffmpeg завершился с ошибкой: {}", error_log.trim()));
     }
     Ok(format!("Экспорт завершён: {} · {}×{} · {} FPS", destination.display(), width, height, fps))
 }
