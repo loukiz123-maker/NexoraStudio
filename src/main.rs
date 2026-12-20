@@ -587,7 +587,7 @@ impl KadrixApp {
                 for (workspace, glyph, label) in Workspace::ALL {
                     let selected = self.workspace == workspace;
                     let button = egui::Button::new(egui::RichText::new(format!("{glyph}  {label}")).strong().size(12.0));
-                    let button = if selected { button.fill(Color32::from_rgb(37, 73, 67)).stroke(Stroke::new(1.0, Color32::from_rgb(80, 171, 150))) } else { button };
+                    let button = if selected { button.fill(Color32::from_rgb(37, 73, 67)).stroke(Stroke::new(1.0_f32, Color32::from_rgb(80, 171, 150))) } else { button };
                     if ui.add_sized([92.0, 32.0], button).clicked() { self.workspace = workspace; }
                 }
             });
@@ -1010,14 +1010,14 @@ impl KadrixApp {
         let visible_seconds = ((rect.right() - left) / pps).ceil() as usize;
         for second in (0..=visible_seconds).step_by(2) {
             let x = left + second as f32 * pps;
-            painter.line_segment([Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())], Stroke::new(0.5, Color32::from_gray(48)));
+            painter.line_segment([Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())], Stroke::new(0.5_f32, Color32::from_gray(48)));
             painter.text(Pos2::new(x + 3.0, rect.top() + 10.0), Align2::LEFT_CENTER, format!("{:.0}с", self.timeline_offset + second as f64), FontId::proportional(9.0), Color32::from_gray(145));
         }
         for marker in &self.markers {
             let x = left + (marker.at - self.timeline_offset) as f32 * pps;
             if x < left || x > rect.right() { continue; }
             let color = Color32::from_rgb(marker.color[0], marker.color[1], marker.color[2]);
-            painter.line_segment([Pos2::new(x, rect.top() + 2.0), Pos2::new(x, rect.bottom())], Stroke::new(1.4, color));
+            painter.line_segment([Pos2::new(x, rect.top() + 2.0), Pos2::new(x, rect.bottom())], Stroke::new(1.4_f32, color));
             painter.circle_filled(Pos2::new(x, rect.top() + 3.0), 4.0, color);
             painter.text(Pos2::new(x + 5.0, rect.top() + 16.0), Align2::LEFT_CENTER, &marker.label, FontId::proportional(9.0), color);
         }
@@ -1031,7 +1031,7 @@ impl KadrixApp {
         }
         let external_file_hovered = ui.ctx().input(|input| !input.raw.hovered_files.is_empty());
         if self.media_drag.is_some() || external_file_hovered {
-            painter.rect_stroke(rect.shrink(1.0), 4.0, Stroke::new(2.0, Color32::from_rgb(76, 198, 226)), egui::StrokeKind::Inside);
+            painter.rect_stroke(rect.shrink(1.0), 4.0, Stroke::new(2.0_f32, Color32::from_rgb(76, 198, 226)), egui::StrokeKind::Inside);
             let hint = if self.media_drag.is_some() { "Отпустите на V1/A1 — клип будет добавлен в этой позиции" } else { "Отпустите файлы для импорта; они появятся в медиатеке и в конце таймлайна" };
             painter.text(Pos2::new(rect.center().x, rect.top() + ruler_h + 12.0), Align2::CENTER_CENTER, hint, FontId::proportional(11.0), Color32::from_rgb(115, 219, 242));
         }
@@ -1104,7 +1104,7 @@ impl KadrixApp {
             }
         }
         let play_x = left + (self.playhead - self.timeline_offset) as f32 * pps;
-        painter.line_segment([Pos2::new(play_x, rect.top()), Pos2::new(play_x, rect.bottom())], Stroke::new(1.5, Color32::from_rgb(232, 91, 83)));
+        painter.line_segment([Pos2::new(play_x, rect.top()), Pos2::new(play_x, rect.bottom())], Stroke::new(1.5_f32, Color32::from_rgb(232, 91, 83)));
         if let Some((clip_id, clip_rect, _)) = hit_rects.iter().find(|(_, _, clip_response)| clip_response.drag_started()) {
             if let Some(pointer) = ui.ctx().input(|input| input.pointer.interact_pos()) {
                 if clip_rect.contains(pointer) {
@@ -1552,7 +1552,7 @@ fn color_wheel_widget(ui: &mut egui::Ui, label: &str, grade: &mut [f64; 3]) -> b
             painter.add(egui::Shape::convex_polygon(points, hue_color(segment as f32 / 36.0), Stroke::NONE));
         }
         painter.circle_filled(center, radius * 0.23, Color32::from_rgb(31, 35, 40));
-        painter.circle_stroke(center, radius, Stroke::new(1.0, Color32::from_gray(150)));
+        painter.circle_stroke(center, radius, Stroke::new(1.0_f32, Color32::from_gray(150)));
         if response.dragged() || response.clicked() {
             if let Some(pointer) = response.interact_pointer_pos() {
                 let offset = pointer - center;
@@ -1568,7 +1568,7 @@ fn color_wheel_widget(ui: &mut egui::Ui, label: &str, grade: &mut [f64; 3]) -> b
         let ny = (grade[2] as f32 * 2.0).clamp(-1.0, 1.0);
         let marker = center + Vec2::new(nx, ny) * radius * 0.78;
         painter.circle_filled(marker, 4.0, Color32::WHITE);
-        painter.circle_stroke(marker, 5.5, Stroke::new(1.0, Color32::from_rgb(20, 24, 28)));
+        painter.circle_stroke(marker, 5.5, Stroke::new(1.0_f32, Color32::from_rgb(20, 24, 28)));
     });
     changed
 }
@@ -1686,9 +1686,9 @@ fn discover_projects() -> Vec<(PathBuf, String, u64)> {
     if let Ok(entries) = std::fs::read_dir(projects_directory()) {
         paths.extend(entries.flatten().map(|entry| entry.path()).filter(|path| path.is_file() && path.file_name().and_then(|name| name.to_str()).map(|name| name.ends_with(".kadrix.json") || name.ends_with(".json")).unwrap_or(false)));
     }
-    let mut unique = Vec::new();
+    let mut unique: Vec<(PathBuf, String, u64)> = Vec::new();
     for path in paths {
-        if !path.exists() || unique.contains(&path) { continue; }
+        if !path.exists() || unique.iter().any(|(existing, _, _)| existing == &path) { continue; }
         let modified_time = std::fs::metadata(&path).and_then(|meta| meta.modified()).unwrap_or(std::time::UNIX_EPOCH);
         let modified_order = modified_time.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
         let modified = format_system_time(modified_time);
