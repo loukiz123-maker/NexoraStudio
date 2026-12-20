@@ -15,7 +15,7 @@ use egui_phosphor::regular as icons;
 use media::{Clip, ColorGrade, Frame, FrameRequest, FrameRequestQueue, Media, PreviewLayer, PreviewTarget, FRAME_HEIGHT, FRAME_WIDTH, WAVEFORM_HEIGHT, WAVEFORM_WIDTH};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Workspace { Media, Cut, Edit, Color, Audio, Deliver }
+enum Workspace { Media, Cut, Edit, Fusion, Color, Fairlight, Deliver, Photo }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AppScreen { Projects, Editor }
@@ -38,13 +38,15 @@ struct ProjectCard {
 }
 
 impl Workspace {
-    const ALL: [(Self, &'static str, &'static str); 6] = [
-        (Self::Media, icons::FOLDER_NOTCH_OPEN, "МЕДИА"),
-        (Self::Cut, icons::SCISSORS, "НАРЕЗКА"),
-        (Self::Edit, icons::FILM_STRIP, "МОНТАЖ"),
-        (Self::Color, icons::PALETTE, "ЦВЕТ"),
-        (Self::Audio, icons::WAVEFORM, "АУДИО"),
-        (Self::Deliver, icons::EXPORT, "ЭКСПОРТ"),
+    const ALL: [(Self, &'static str, &'static str); 8] = [
+        (Self::Media, icons::FOLDER_NOTCH_OPEN, "MEDIA"),
+        (Self::Cut, icons::SCISSORS, "CUT"),
+        (Self::Edit, icons::FILM_STRIP, "EDIT"),
+        (Self::Fusion, icons::FILE, "FUSION"),
+        (Self::Color, icons::PALETTE, "COLOR"),
+        (Self::Fairlight, icons::WAVEFORM, "FAIRLIGHT"),
+        (Self::Deliver, icons::EXPORT, "DELIVER"),
+        (Self::Photo, icons::FOLDER, "PHOTO"),
     ];
 }
 
@@ -936,17 +938,20 @@ impl KadrixApp {
     }
 
     fn draw_workspace_tabs(&mut self, ctx: &egui::Context) {
-        egui::TopBottomPanel::bottom("workspace_tabs").show(ctx, |ui| {
-            ui.add_space(4.0);
+        egui::TopBottomPanel::bottom("workspace_tabs").frame(egui::Frame::new().fill(Color32::from_rgb(20, 23, 27)).inner_margin(egui::Margin::symmetric(8, 5))).show(ctx, |ui| {
             ui.horizontal_centered(|ui| {
+                let button_width = ((ui.available_width() - 64.0) / Workspace::ALL.len() as f32).clamp(78.0, 112.0);
                 for (workspace, glyph, label) in Workspace::ALL {
                     let selected = self.workspace == workspace;
-                    let button = egui::Button::new(egui::RichText::new(format!("{glyph}  {label}")).strong().size(12.0));
-                    let button = if selected { button.fill(Color32::from_rgb(37, 73, 67)).stroke(Stroke::new(1.0_f32, Color32::from_rgb(80, 171, 150))) } else { button };
-                    if ui.add_sized([92.0, 32.0], button).clicked() { self.workspace = workspace; }
+                    let button = egui::Button::new(egui::RichText::new(format!("{glyph}  {label}")).strong().size(11.0));
+                    let button = if selected { button.fill(Color32::from_rgb(39, 74, 68)).stroke(Stroke::new(1.0_f32, Color32::from_rgb(84, 177, 154))) } else { button.fill(Color32::from_rgb(30, 34, 39)) };
+                    let response = ui.add_sized([button_width, 34.0], button).on_hover_text(format!("Рабочая страница {label}"));
+                    if selected {
+                        ui.painter().line_segment([response.rect.left_bottom() + Vec2::new(8.0, -2.0), response.rect.right_bottom() + Vec2::new(-8.0, -2.0)], Stroke::new(2.0_f32, Color32::from_rgb(104, 215, 184)));
+                    }
+                    if response.clicked() { self.workspace = workspace; }
                 }
             });
-            ui.add_space(4.0);
         });
     }
 
@@ -1282,9 +1287,19 @@ impl KadrixApp {
 
     fn draw_inspector(&mut self, ctx: &egui::Context) {
         egui::SidePanel::right("inspector").resizable(true).default_width(260.0).width_range(220.0..=370.0).show(ctx, |ui| {
-            let title = match self.workspace { Workspace::Color => "Цвет", Workspace::Audio => "Аудио", Workspace::Deliver => "Экспорт", _ => "Инспектор" };
+            let title = match self.workspace { Workspace::Fusion => "Fusion · Узлы", Workspace::Color => "Color · Грейд", Workspace::Fairlight => "Fairlight · Микшер", Workspace::Deliver => "Deliver · Экспорт", Workspace::Photo => "Photo · Изображения", _ => "Инспектор" };
             ui.heading(title);
             ui.separator();
+            if self.workspace == Workspace::Fusion {
+                ui.label("Здесь будет нодовый граф и параметры VFX.");
+                ui.label("В текущей версии узловой движок и композитинг Fusion ещё не реализованы.");
+                return;
+            }
+            if self.workspace == Workspace::Photo {
+                ui.label("Рабочая область для статичных изображений.");
+                ui.label("Отдельный фото-пайплайн пока не реализован.");
+                return;
+            }
             if self.workspace == Workspace::Deliver {
                 let has_video = self.has_exportable_video();
                 ui.label("Формат вывода: MP4");
@@ -1337,7 +1352,7 @@ impl KadrixApp {
                 self.clip_slider(index, ui, "Яркость", -1.0..=1.0, |clip| clip.brightness, |clip, v| clip.brightness = v);
                 self.clip_slider(index, ui, "Контраст", 0.0..=3.0, |clip| clip.contrast, |clip, v| clip.contrast = v);
                 self.clip_slider(index, ui, "Насыщенность", 0.0..=3.0, |clip| clip.saturation, |clip, v| clip.saturation = v);
-            } else if self.workspace == Workspace::Audio {
+            } else if self.workspace == Workspace::Fairlight {
                 ui.separator();
                 self.clip_slider(index, ui, "Громкость", 0.0..=2.0, |clip| clip.volume, |clip, v| clip.volume = v);
             } else {
@@ -1383,6 +1398,29 @@ impl KadrixApp {
     }
 
     fn draw_editor(&mut self, ctx: &egui::Context) {
+        if matches!(self.workspace, Workspace::Fusion | Workspace::Photo) {
+            let fusion = self.workspace == Workspace::Fusion;
+            let (page, icon, heading, detail) = if fusion {
+                ("FUSION", icons::FILE, "Нодовые визуальные эффекты", "Fusion-страница запланирована: граф обработки, композитинг, маски и анимация. Узловой движок пока не реализован.")
+            } else {
+                ("PHOTO", icons::FOLDER, "Работа со статичными изображениями", "Фото-страница запланирована. В этой версии пока нет отдельного пайплайна цветокоррекции и управления фотоматериалами.")
+            };
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::from_rgb(21, 24, 28))).show(ctx, |ui| {
+                ui.centered_and_justified(|ui| {
+                    ui.vertical_centered(|ui| {
+                        ui.label(egui::RichText::new(icon).size(38.0).color(Color32::from_rgb(91, 189, 163)));
+                        ui.add_space(10.0);
+                        ui.label(egui::RichText::new(page).size(11.0).strong().color(Color32::from_gray(145)));
+                        ui.heading(heading);
+                        ui.add_space(8.0);
+                        ui.label(egui::RichText::new(detail).size(13.0).color(Color32::from_gray(170)));
+                        ui.add_space(18.0);
+                        if ui.button("Перейти в Edit").clicked() { self.workspace = Workspace::Edit; }
+                    });
+                });
+            });
+            return;
+        }
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(format!("{} · {} клипов", self.project_name, self.clips.len())).strong());
