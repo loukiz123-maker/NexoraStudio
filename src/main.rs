@@ -12,7 +12,7 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 use eframe::egui::{self, Align, Align2, Color32, FontId, Layout, Pos2, Rect, Sense, Stroke, Vec2};
 use egui_phosphor::regular as icons;
-use media::{Clip, ColorGrade, Frame, FrameRequest, FrameRequestQueue, Media, PreviewTarget, FRAME_HEIGHT, FRAME_WIDTH};
+use media::{Clip, ColorGrade, Frame, FrameRequest, FrameRequestQueue, Media, PreviewLayer, PreviewTarget, FRAME_HEIGHT, FRAME_WIDTH, WAVEFORM_HEIGHT, WAVEFORM_WIDTH};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Workspace { Media, Cut, Edit, Color, Audio, Deliver }
@@ -66,6 +66,13 @@ fn next_marker_number(markers: &[TimelineMarker]) -> usize {
     (1..).find(|number| !markers.iter().any(|marker| marker.label == format!("M{number}"))).unwrap_or(markers.len() + 1)
 }
 
+fn shift_audio_tracks_for_video_insertion(clips: &mut [Clip], video_tracks: usize, audio_tracks: usize) {
+    let audio_end = video_tracks.saturating_add(audio_tracks);
+    for clip in clips {
+        if (video_tracks..audio_end).contains(&clip.track) { clip.track += 1; }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 struct ProjectDocument {
     version: u32,
@@ -103,7 +110,8 @@ struct ProjectScanCard {
 enum AppEvent {
     Files(Vec<PathBuf>),
     Probed(PathBuf, Result<Media, String>),
-    ThumbnailReady(u64, Result<Vec<u8>, String>),
+    ThumbnailReady(u64, PathBuf, Result<Vec<u8>, String>),
+    WaveformReady(u64, PathBuf, Result<Vec<u8>, String>),
     BrowserScanned(PathBuf, Vec<BrowserEntry>),
     ProjectsScanned(Vec<ProjectScanCard>),
     ProjectLoaded(Result<(ProjectDocument, PathBuf), String>),
@@ -117,6 +125,7 @@ enum AppEvent {
 enum BackgroundTask {
     Probe(u64, PathBuf),
     Thumbnail(u64, PathBuf, f64),
+    Waveform(u64, PathBuf),
     ScanFolder(PathBuf),
     ScanProjects,
     Shutdown,
@@ -157,6 +166,8 @@ struct KadrixApp {
     pending_thumbnail_ids: HashSet<u64>,
     thumbnail_waiting: VecDeque<(u64, PathBuf, f64)>,
     thumbnail_order: VecDeque<u64>,
+    pending_waveform_ids: HashSet<u64>,
+    waveform_waiting: VecDeque<(u64, PathBuf)>,
     browser_scan_in_flight: bool,
     project_scan_in_flight: bool,
     frame_requests: FrameRequestQueue,
@@ -176,6 +187,7 @@ struct KadrixApp {
     timeline_texture: Option<egui::TextureHandle>,
     timeline_rgba: Option<Vec<u8>>,
     media_thumbnails: HashMap<u64, egui::TextureHandle>,
+    media_waveforms: HashMap<u64, egui::TextureHandle>,
     brand_icon: Option<egui::TextureHandle>,
     browser_path: PathBuf,
     browser_entries: Vec<BrowserEntry>,
@@ -201,10 +213,10 @@ struct KadrixApp {
     playing: bool,
     last_tick: Instant,
     playhead: f64,
-    playback_clip: Option<u64>,
+    playback_clip_ids: Vec<u64>,
     playback_stop: Option<Arc<AtomicBool>>,
     playback_decoder: Arc<Mutex<Option<Child>>>,
-    audio_player: Option<Child>,
+    audio_players: Vec<Child>,
     export_process: Arc<Mutex<Option<Child>>>,
     export_cancel: Arc<AtomicBool>,
     exporting: bool,
@@ -216,8 +228,8 @@ struct KadrixApp {
     drag: Option<DragState>,
     timeline_scrubbing: bool,
     media_drag: Option<u64>,
-    undo_stack: Vec<(Vec<Clip>, Vec<TimelineMarker>, Option<u64>)>,
-    redo_stack: Vec<(Vec<Clip>, Vec<TimelineMarker>, Option<u64>)>,
+    undo_stack: Vec<(Vec<Clip>, Vec<TimelineMarker>, Option<u64>, usize, usize)>,
+    redo_stack: Vec<(Vec<Clip>, Vec<TimelineMarker>, Option<u64>, usize, usize)>,
     last_coalesced_edit: Option<Instant>,
     project_name: String,
     screen: AppScreen,
@@ -268,8 +280,9 @@ impl Default for KadrixApp {
                             let image = image::RgbaImage::from_raw(FRAME_WIDTH as u32, FRAME_HEIGHT as u32, rgba).ok_or_else(|| "неверный размер кадра обложки".to_owned())?;
                             Ok(image::imageops::thumbnail(&image, THUMBNAIL_WIDTH as u32, THUMBNAIL_HEIGHT as u32).into_raw())
                         });
-                        AppEvent::ThumbnailReady(id, result)
+                        AppEvent::ThumbnailReady(id, path, result)
                     }
+                    BackgroundTask::Waveform(id, path) => AppEvent::WaveformReady(id, path.clone(), media::decode_waveform(&path)),
                     BackgroundTask::ScanFolder(path) => AppEvent::BrowserScanned(path.clone(), scan_folder(&path)),
                     BackgroundTask::ScanProjects => AppEvent::ProjectsScanned(scan_project_cards()),
                     BackgroundTask::Shutdown => break,
@@ -286,14 +299,14 @@ impl Default for KadrixApp {
         let browser_entries = Vec::new();
         let _ = background_tasks.try_send(BackgroundTask::ScanFolder(browser_path.clone()));
         Self {
-            events_tx, events_rx, background_tasks, wake_context, background_shutdown, probing_paths: HashSet::new(), pending_thumbnail_ids: HashSet::new(), thumbnail_waiting: VecDeque::new(), thumbnail_order: VecDeque::new(), browser_scan_in_flight: true, project_scan_in_flight: false, frame_requests, frame_worker_started: false,
+            events_tx, events_rx, background_tasks, wake_context, background_shutdown, probing_paths: HashSet::new(), pending_thumbnail_ids: HashSet::new(), thumbnail_waiting: VecDeque::new(), thumbnail_order: VecDeque::new(), pending_waveform_ids: HashSet::new(), waveform_waiting: VecDeque::new(), browser_scan_in_flight: true, project_scan_in_flight: false, frame_requests, frame_worker_started: false,
             repaint_context: None, frame_tx, frame_rx,
             source_generation, timeline_generation, media: Vec::new(), clips: Vec::new(), markers: Vec::new(),
-            selected_media: None, selected_clip: None, transition_target: None, source_texture: None, timeline_texture: None, timeline_rgba: None, media_thumbnails: HashMap::new(), brand_icon: None,
+            selected_media: None, selected_clip: None, transition_target: None, source_texture: None, timeline_texture: None, timeline_rgba: None, media_thumbnails: HashMap::new(), media_waveforms: HashMap::new(), brand_icon: None,
             browser_path, browser_entries, browser_tab: false, pending_browser_insert: HashMap::new(), pending_drag_path: None, pending_drop_positions: HashMap::new(), timeline_rect: None, pending_import_after_open: Vec::new(), missing_media: Vec::new(), relinking_media: None, source_playhead: 0.0, source_in: 0.0, source_out: 0.0, source_playing: false, source_stop: None, source_tick: Instant::now(), source_decode_elapsed: 0.0,
             next_id: 1, status: "Импортируйте видео или аудио из папки либо перетащите файл в окно.".into(),
             workspace: Workspace::Edit, active_preview: PreviewTarget::Timeline, playing: false, last_tick: Instant::now(), playhead: 0.0,
-            playback_clip: None, playback_stop: None, playback_decoder: Arc::new(Mutex::new(None)), audio_player: None, export_process: Arc::new(Mutex::new(None)), export_cancel: Arc::new(AtomicBool::new(false)), exporting: false,
+            playback_clip_ids: Vec::new(), playback_stop: None, playback_decoder: Arc::new(Mutex::new(None)), audio_players: Vec::new(), export_process: Arc::new(Mutex::new(None)), export_cancel: Arc::new(AtomicBool::new(false)), exporting: false,
             snapping: true, zoom: 1.0, timeline_offset: 0.0, video_tracks: 1, audio_tracks: 1, drag: None, timeline_scrubbing: false, media_drag: None, undo_stack: Vec::new(), redo_stack: Vec::new(), last_coalesced_edit: None,
             project_name: "Новый проект".into(), screen: AppScreen::Projects, active_project_path: None, last_autosave: Instant::now(), saving_project: false, project_save_worker: None, project_save_queued: false, next_project_save_id: 0, completed_project_save_id: 0, project_dirty: false,
             width: 1920, height: 1080, fps: 24, project_cards: Vec::new(), projects_loaded: false, project_search: String::new(), project_sort: ProjectSort::Date,
@@ -408,12 +421,14 @@ impl KadrixApp {
                         let path = asset.path.clone();
                         let duration = asset.duration;
                         let has_video = asset.has_video;
+                        let has_audio = asset.has_audio;
                         let id = asset.id;
                         self.selected_media = Some(id);
                         self.active_preview = PreviewTarget::Source;
                         self.status = format!("Импортировано в медиатеку: {} · {:.1} сек", asset.name(), duration);
                         self.media.push(asset);
                         self.project_dirty = true;
+                        if has_audio { self.request_waveform(id, path.clone()); }
                         if has_video {
                             let path = path.clone();
                             self.request_frame(PreviewTarget::Source, path.clone(), 0.0, None);
@@ -461,10 +476,11 @@ impl KadrixApp {
                     }
                     self.projects_loaded = true;
                 }
-                AppEvent::ThumbnailReady(id, result) => {
+                AppEvent::ThumbnailReady(id, path, result) => {
+                    if !self.media.iter().any(|asset| asset.id == id && asset.path == path) { continue; }
                     self.pending_thumbnail_ids.remove(&id);
                     match result {
-                    Ok(rgba) if rgba.len() == THUMBNAIL_WIDTH * THUMBNAIL_HEIGHT * 4 && self.media.iter().any(|asset| asset.id == id) => {
+                    Ok(rgba) if rgba.len() == THUMBNAIL_WIDTH * THUMBNAIL_HEIGHT * 4 => {
                         let image = egui::ColorImage::from_rgba_unmultiplied([THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT], &rgba);
                         let texture = ctx.load_texture(format!("media-thumb-{id}"), image, egui::TextureOptions::LINEAR);
                         if self.media_thumbnails.insert(id, texture).is_none() { self.thumbnail_order.push_back(id); }
@@ -476,6 +492,19 @@ impl KadrixApp {
                     Err(error) => self.status = format!("Не удалось создать миниатюру: {error}"),
                 }
                     self.pump_thumbnail_tasks();
+                }
+                AppEvent::WaveformReady(id, path, result) => {
+                    if !self.media.iter().any(|asset| asset.id == id && asset.path == path) { continue; }
+                    self.pending_waveform_ids.remove(&id);
+                    match result {
+                        Ok(rgba) if rgba.len() == WAVEFORM_WIDTH * WAVEFORM_HEIGHT * 4 => {
+                            let image = egui::ColorImage::from_rgba_unmultiplied([WAVEFORM_WIDTH, WAVEFORM_HEIGHT], &rgba);
+                            self.media_waveforms.insert(id, ctx.load_texture(format!("media-waveform-{id}"), image, egui::TextureOptions::LINEAR));
+                        }
+                        Ok(_) => {}
+                        Err(error) => self.status = format!("Не удалось создать звуковую волну: {error}"),
+                    }
+                    self.pump_waveform_tasks();
                 }
                 AppEvent::ProjectLoaded(result) => {
                     self.project_open_in_flight = false;
@@ -511,6 +540,11 @@ impl KadrixApp {
                             self.thumbnail_order.clear();
                             self.pending_thumbnail_ids.clear();
                             self.thumbnail_waiting.clear();
+                            self.media_waveforms.clear();
+                            self.pending_waveform_ids.clear();
+                            self.waveform_waiting.clear();
+                            let waveforms: Vec<(u64, PathBuf)> = self.media.iter().filter(|asset| asset.has_audio && asset.path.exists()).map(|asset| (asset.id, asset.path.clone())).collect();
+                            for (id, path) in waveforms.into_iter().take(MAX_THUMBNAILS) { self.request_waveform(id, path); }
                             let thumbnails: Vec<(u64, PathBuf, f64)> = self.media.iter().filter(|asset| asset.has_video && asset.path.exists()).map(|asset| (asset.id, asset.path.clone(), asset.duration)).collect();
                             for (id, path, duration) in thumbnails.into_iter().take(MAX_THUMBNAILS) { self.request_thumbnail(id, path, duration); }
                             self.next_id = self.media.iter().map(|asset| asset.id).chain(self.clips.iter().map(|clip| clip.id)).max().unwrap_or(0).saturating_add(1);
@@ -542,7 +576,11 @@ impl KadrixApp {
                                 let new_path = updated.path.clone();
                                 let duration = updated.duration;
                                 let has_video = updated.has_video;
+                                let has_audio = updated.has_audio;
                                 if let Some(asset) = self.media.iter_mut().find(|asset| asset.id == id) { *asset = updated; }
+                                self.media_thumbnails.remove(&id);
+                                self.media_waveforms.remove(&id);
+                                if has_audio { self.request_waveform(id, new_path.clone()); }
                                 self.missing_media.retain(|(missing_id, _)| *missing_id != id);
                                 self.project_dirty = true;
                                 self.status = format!("Исходник подключён: {}", new_path.display());
@@ -588,16 +626,17 @@ impl KadrixApp {
                 PreviewTarget::Source => self.source_generation.load(Ordering::Acquire),
                 PreviewTarget::Timeline => self.timeline_generation.load(Ordering::Acquire),
             };
-            if frame.generation != expected || frame.rgba.len() != FRAME_WIDTH * FRAME_HEIGHT * 4 { continue; }
-            let mut rgba = frame.rgba;
-            if frame.target == PreviewTarget::Timeline {
-                let brightness = self.timeline_transition_brightness(self.playhead);
-                if brightness < 0.999 {
-                    for pixel in rgba.chunks_exact_mut(4) {
-                        for channel in &mut pixel[..3] { *channel = (*channel as f32 * brightness).round() as u8; }
-                    }
+            if frame.generation != expected { continue; }
+            if let Some(error) = frame.error {
+                self.status = format!("Ошибка предпросмотра: {error}");
+                match frame.target {
+                    PreviewTarget::Source => self.source_texture = None,
+                    PreviewTarget::Timeline => { self.timeline_texture = None; self.timeline_rgba = None; }
                 }
+                continue;
             }
+            if frame.rgba.len() != FRAME_WIDTH * FRAME_HEIGHT * 4 { continue; }
+            let rgba = frame.rgba;
             let image = egui::ColorImage::from_rgba_unmultiplied([FRAME_WIDTH, FRAME_HEIGHT], &rgba);
             match frame.target {
                 PreviewTarget::Source => set_texture(ctx, &mut self.source_texture, "source-frame", image),
@@ -966,8 +1005,8 @@ impl KadrixApp {
                         if ui.button("Открыть в мониторе источника").clicked() { self.select_source_media(id); ui.close_menu(); }
                         if ui.button("Добавить на V1 / A1").clicked() { self.add_media_to_timeline(id, 0, self.playhead); ui.close_menu(); }
                         if ui.button("Создать дорожку и добавить").clicked() {
-                            if asset.has_video && self.video_tracks < 3 { self.video_tracks += 1; self.add_media_to_timeline(id, self.video_tracks - 1, self.playhead); }
-                            else if !asset.has_video && self.audio_tracks < 3 { self.audio_tracks += 1; self.add_media_to_timeline(id, self.audio_tracks - 1, self.playhead); }
+                            if asset.has_video && self.video_tracks < 3 { self.add_video_track(); self.add_media_to_timeline(id, self.video_tracks - 1, self.playhead); }
+                            else if !asset.has_video && self.audio_tracks < 3 { self.add_audio_track(); self.add_media_to_timeline(id, self.audio_tracks - 1, self.playhead); }
                             else { self.status = "Достигнут предел в три дорожки этого типа.".into(); }
                             ui.close_menu();
                         }
@@ -977,9 +1016,12 @@ impl KadrixApp {
                             self.project_dirty = true;
                             self.clips.retain(|clip| clip.media_id != id);
                             self.media_thumbnails.remove(&id);
+                            self.media_waveforms.remove(&id);
                             self.thumbnail_order.retain(|cached| *cached != id);
                             self.thumbnail_waiting.retain(|(queued, _, _)| *queued != id);
                             self.pending_thumbnail_ids.remove(&id);
+                            self.waveform_waiting.retain(|(queued, _)| *queued != id);
+                            self.pending_waveform_ids.remove(&id);
                             if self.selected_media == Some(id) { self.selected_media = None; self.source_texture = None; }
                             ui.close_menu();
                         }
@@ -1003,6 +1045,22 @@ impl KadrixApp {
             if asset.has_video { self.request_frame(PreviewTarget::Source, asset.path, 0.0, None); }
             else { self.source_texture = None; self.source_generation.fetch_add(1, Ordering::AcqRel); }
         }
+    }
+
+    fn add_video_track(&mut self) {
+        if self.video_tracks >= 3 { return; }
+        self.remember_edit();
+        shift_audio_tracks_for_video_insertion(&mut self.clips, self.video_tracks, self.audio_tracks);
+        self.video_tracks += 1;
+        self.project_dirty = true;
+        self.seek_timeline();
+    }
+
+    fn add_audio_track(&mut self) {
+        if self.audio_tracks >= 3 { return; }
+        self.remember_edit();
+        self.audio_tracks += 1;
+        self.project_dirty = true;
     }
 
     fn add_media_to_timeline(&mut self, id: u64, track: usize, start: f64) {
@@ -1067,6 +1125,22 @@ impl KadrixApp {
         while let Some((id, path, duration)) = self.thumbnail_waiting.pop_front() {
             if self.background_tasks.try_send(BackgroundTask::Thumbnail(id, path.clone(), duration)).is_err() {
                 self.thumbnail_waiting.push_front((id, path, duration));
+                break;
+            }
+        }
+    }
+
+    fn request_waveform(&mut self, id: u64, path: PathBuf) {
+        if self.media_waveforms.contains_key(&id) || !self.pending_waveform_ids.insert(id) { return; }
+        if self.pending_waveform_ids.len() > MAX_THUMBNAILS { self.pending_waveform_ids.remove(&id); return; }
+        self.waveform_waiting.push_back((id, path));
+        self.pump_waveform_tasks();
+    }
+
+    fn pump_waveform_tasks(&mut self) {
+        while let Some((id, path)) = self.waveform_waiting.pop_front() {
+            if self.background_tasks.try_send(BackgroundTask::Waveform(id, path.clone())).is_err() {
+                self.waveform_waiting.push_front((id, path));
                 break;
             }
         }
@@ -1286,8 +1360,6 @@ impl KadrixApp {
             let timeline_min_height = if available.x < 640.0 { 250.0 } else { 220.0 };
             let timeline_height = (available.y * 0.36).clamp(timeline_min_height, 300.0);
             let timeline_clip = self.clips.iter().filter(|clip| clip.track < self.video_tracks && self.playhead >= clip.start && self.playhead < clip.end()).max_by_key(|clip| clip.track);
-            let source_title = timeline_clip.filter(|clip| !clip.title.trim().is_empty()).map(|clip| (clip.title.clone(), clip.title_size));
-            let timeline_transform = timeline_clip.map(|clip| (clip.scale as f32, clip.transform_x as f32, clip.transform_y as f32, clip.rotation as f32));
             let timeline_hint = if timeline_clip.is_some() {
                 "Загрузка кадра монтажа…"
             } else if self.clips.iter().any(|clip| clip.track < self.video_tracks && self.media.iter().any(|asset| asset.id == clip.media_id && asset.has_video)) {
@@ -1307,8 +1379,8 @@ impl KadrixApp {
                     "МОНТАЖ",
                     self.timeline_texture.as_ref(),
                     timeline_hint,
-                    source_title.as_ref().map(|(text, size)| (text.as_str(), *size)),
-                    timeline_transform,
+                    None,
+                    None,
                 ),
             };
             let preview_height = (ui.available_height() - timeline_height - 12.0).max(160.0);
@@ -1361,10 +1433,10 @@ impl KadrixApp {
             ui.separator();
             let add_video = ui.add_enabled(self.video_tracks < 3, egui::Button::new("＋ V"))
                 .on_hover_text(if self.video_tracks < 3 { "Добавить видеодорожку" } else { "Уже добавлены V1–V3" });
-            if add_video.clicked() { self.video_tracks += 1; self.project_dirty = true; }
+            if add_video.clicked() { self.add_video_track(); }
             let add_audio = ui.add_enabled(self.audio_tracks < 3, egui::Button::new("＋ A"))
                 .on_hover_text(if self.audio_tracks < 3 { "Добавить аудиодорожку" } else { "Уже добавлены A1–A3" });
-            if add_audio.clicked() { self.audio_tracks += 1; self.project_dirty = true; }
+            if add_audio.clicked() { self.add_audio_track(); }
             ui.separator();
             let zoom_out = ui.add_enabled(self.zoom > 0.251, egui::Button::new("−")).on_hover_text("Уменьшить масштаб таймлайна");
             if zoom_out.clicked() { self.zoom = (self.zoom / 1.2).max(0.25); }
@@ -1520,6 +1592,22 @@ impl KadrixApp {
             let asset_name = self.media.iter().find(|asset| asset.id == clip.media_id).map(Media::name).unwrap_or_else(|| "Источник отсутствует".into());
             let tint = if track < self.video_tracks { Color32::from_rgb(48, 111, 132) } else { Color32::from_rgb(102, 82, 52) };
             painter.rect_filled(clip_rect, 3.0, tint);
+            if track < self.video_tracks {
+                if let Some(texture) = self.media.iter().find(|asset| asset.id == clip.media_id).and_then(|asset| self.media_thumbnails.get(&asset.id)) {
+                    let visible_clip = clip_rect.intersect(rect);
+                    let image_painter = painter.with_clip_rect(visible_clip);
+                    let tile_width = (clip_rect.height() * 16.0 / 9.0).max(28.0);
+                    let mut tile_x = visible_clip.left();
+                    while tile_x < visible_clip.right() {
+                        let tile = Rect::from_min_size(Pos2::new(tile_x, clip_rect.top()), Vec2::new(tile_width, clip_rect.height()));
+                        image_painter.image(texture.id(), tile, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::from_white_alpha(190));
+                        tile_x += tile_width;
+                    }
+                    painter.rect_filled(clip_rect, 3.0, Color32::from_black_alpha(75));
+                }
+            } else if let Some(texture) = self.media.iter().find(|asset| asset.id == clip.media_id).and_then(|asset| self.media_waveforms.get(&asset.id)) {
+                painter.with_clip_rect(clip_rect).image(texture.id(), clip_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+            }
             painter.rect_stroke(clip_rect, 3.0, Stroke::new(if selected { 2.0_f32 } else { 1.0_f32 }, if selected { Color32::WHITE } else { tint.gamma_multiply(1.2_f32) }), egui::StrokeKind::Inside);
             painter.text(clip_rect.left_center() + Vec2::new(6.0, 0.0), Align2::LEFT_CENTER, asset_name, FontId::proportional(10.0), Color32::WHITE);
             let clip_response = ui.interact(clip_rect, ui.id().with(("clip-menu", clip.id)), Sense::click_and_drag());
@@ -1654,36 +1742,50 @@ impl KadrixApp {
             PreviewTarget::Source => self.source_generation.fetch_add(1, Ordering::AcqRel) + 1,
             PreviewTarget::Timeline => self.timeline_generation.fetch_add(1, Ordering::AcqRel) + 1,
         };
-        self.frame_requests.push(FrameRequest { target, path, at, generation, grade });
+        self.frame_requests.push(FrameRequest { target, path, at, generation, grade, layers: Vec::new() });
     }
 
-    fn timeline_transition_brightness(&self, at: f64) -> f32 {
-        let Some(clip) = self.clips.iter().find(|clip| clip.track == 0 && at >= clip.start && at < clip.end()) else { return 1.0; };
-        let mut brightness = 1.0_f64;
+    fn request_timeline_composite(&self, at: f64, layers: Vec<PreviewLayer>) {
+        let generation = self.timeline_generation.fetch_add(1, Ordering::AcqRel) + 1;
+        self.frame_requests.push(FrameRequest {
+            target: PreviewTarget::Timeline, path: PathBuf::new(), at, generation, grade: None, layers,
+        });
+    }
+
+    fn preview_transition_values(&self, clip: &Clip, at: f64) -> (f64, f64, f64, f64) {
         let has_previous = self.clips.iter().any(|previous| previous.id != clip.id && previous.track == clip.track && (previous.end() - clip.start).abs() <= 0.02);
-        if clip.transition_in && has_previous {
-            let duration = clip.transition_duration.min(clip.duration * 0.5).max(0.01);
-            if at < clip.start + duration { brightness = brightness.min(((at - clip.start) / duration).clamp(0.0, 1.0)); }
-        }
-        if let Some(next) = self.clips.iter().find(|next| next.track == 0 && next.transition_in && (next.start - clip.end()).abs() <= 0.02) {
-            let duration = next.transition_duration.min(clip.duration * 0.5).max(0.01);
-            if at > clip.end() - duration { brightness = brightness.min(((clip.end() - at) / duration).clamp(0.0, 1.0)); }
-        }
-        brightness as f32
+        let fade_in = if clip.transition_in && has_previous { clip.transition_duration.min(clip.duration * 0.5).max(0.01) } else { 0.0 };
+        let fade_out = self.clips.iter().find(|next| next.track == clip.track && next.transition_in && (next.start - clip.end()).abs() <= 0.02)
+            .map(|next| next.transition_duration.min(clip.duration * 0.5).max(0.01)).unwrap_or(0.0);
+        let elapsed = (at - clip.start).max(0.0);
+        let mut gain = 1.0_f64;
+        if fade_in > 0.0 && elapsed < fade_in { gain = gain.min((elapsed / fade_in).clamp(0.0, 1.0)); }
+        if fade_out > 0.0 && elapsed > clip.duration - fade_out { gain = gain.min(((clip.duration - elapsed) / fade_out).clamp(0.0, 1.0)); }
+        (gain, fade_in, fade_out, elapsed)
     }
 
     fn seek_timeline(&mut self) {
         if self.playing { self.stop_playback(); }
         self.active_preview = PreviewTarget::Timeline;
-        let clip = self.clips.iter().filter(|clip| clip.track < self.video_tracks && self.playhead >= clip.start && self.playhead < clip.end()).max_by_key(|clip| clip.track).cloned();
-        if let Some(clip) = clip {
-            if let Some(asset) = self.media.iter().find(|asset| asset.id == clip.media_id) {
-                self.request_frame(PreviewTarget::Timeline, asset.path.clone(), clip.source_in + (self.playhead - clip.start) * clip.speed, Some(ColorGrade::from_clip(&clip)));
-            }
-        } else {
+        let mut layers: Vec<PreviewLayer> = self.clips.iter()
+            .filter(|clip| clip.track < self.video_tracks && self.playhead >= clip.start && self.playhead < clip.end())
+            .filter_map(|clip| {
+                let asset = self.media.iter().find(|asset| asset.id == clip.media_id && asset.has_video)?;
+                let (transition_gain, fade_in, fade_out, elapsed) = self.preview_transition_values(clip, self.playhead);
+                Some(PreviewLayer {
+                    path: asset.path.clone(),
+                    source_at: clip.source_in + (self.playhead - clip.start) * clip.speed,
+                    clip: clip.clone(), transition_gain, fade_in, fade_out, elapsed,
+                })
+            })
+            .collect();
+        layers.sort_by_key(|layer| layer.clip.track);
+        if layers.is_empty() {
             self.timeline_texture = None;
             self.timeline_rgba = None;
             self.timeline_generation.fetch_add(1, Ordering::AcqRel);
+        } else {
+            self.request_timeline_composite(self.playhead, layers);
         }
     }
 
@@ -1900,6 +2002,8 @@ impl KadrixApp {
         self.project_name = "Новый проект".into();
         self.active_project_path = Some(unique_project_path(&self.project_name));
         self.media.clear(); self.clips.clear(); self.markers.clear(); self.next_id = 1;
+        self.media_thumbnails.clear(); self.thumbnail_order.clear(); self.thumbnail_waiting.clear(); self.pending_thumbnail_ids.clear();
+        self.media_waveforms.clear(); self.waveform_waiting.clear(); self.pending_waveform_ids.clear();
         self.selected_media = None; self.selected_clip = None; self.active_preview = PreviewTarget::Timeline; self.timeline_texture = None; self.timeline_rgba = None;
         self.playhead = 0.0; self.timeline_offset = 0.0; self.video_tracks = 1; self.audio_tracks = 1;
         self.width = 1920; self.height = 1080; self.fps = 24;
@@ -1917,6 +2021,8 @@ impl KadrixApp {
         self.project_name = if name.is_empty() { "Новый проект".into() } else { name.to_owned() };
         self.width = width; self.height = height; self.fps = self.create_fps;
         self.media.clear(); self.clips.clear(); self.markers.clear(); self.next_id = 1;
+        self.media_thumbnails.clear(); self.thumbnail_order.clear(); self.thumbnail_waiting.clear(); self.pending_thumbnail_ids.clear();
+        self.media_waveforms.clear(); self.waveform_waiting.clear(); self.pending_waveform_ids.clear();
         self.selected_media = None; self.selected_clip = None; self.active_preview = PreviewTarget::Timeline; self.timeline_texture = None; self.timeline_rgba = None;
         self.playhead = 0.0; self.timeline_offset = 0.0; self.video_tracks = 1; self.audio_tracks = 1;
         self.undo_stack.clear(); self.redo_stack.clear();
@@ -1957,6 +2063,7 @@ impl KadrixApp {
         let assets = self.media.clone();
         let (width, height, fps) = (self.width, self.height, self.fps);
         let video_tracks = self.video_tracks;
+        let audio_tracks = self.audio_tracks;
         let tx = self.events_tx.clone();
         let repaint = self.repaint_context.clone();
         let process_slot = self.export_process.clone();
@@ -1970,7 +2077,7 @@ impl KadrixApp {
             };
             let _ = tx.send(AppEvent::ExportStarted);
             wake_gui(&repaint);
-            let result = media::render_mp4(&clips, &assets, width, height, fps, video_tracks, &path, process_slot, cancel);
+            let result = media::render_mp4(&clips, &assets, width, height, fps, video_tracks, audio_tracks, &path, process_slot, cancel);
             let _ = tx.send(AppEvent::ExportFinished(result));
             wake_gui(&repaint);
         });
@@ -2014,9 +2121,13 @@ impl KadrixApp {
         if zoom_out { self.zoom = (self.zoom / 1.15).max(0.25); }
     }
 
+    fn edit_snapshot(&self) -> (Vec<Clip>, Vec<TimelineMarker>, Option<u64>, usize, usize) {
+        (self.clips.clone(), self.markers.clone(), self.selected_clip, self.video_tracks, self.audio_tracks)
+    }
+
     fn remember_edit(&mut self) {
         self.project_dirty = true;
-        self.undo_stack.push((self.clips.clone(), self.markers.clone(), self.selected_clip));
+        self.undo_stack.push(self.edit_snapshot());
         self.trim_history();
         self.redo_stack.clear();
         self.last_coalesced_edit = None;
@@ -2143,8 +2254,8 @@ impl KadrixApp {
     fn undo(&mut self) {
         if let Some(previous) = self.undo_stack.pop() {
             self.project_dirty = true;
-            self.redo_stack.push((self.clips.clone(), self.markers.clone(), self.selected_clip));
-            (self.clips, self.markers, self.selected_clip) = previous;
+            self.redo_stack.push(self.edit_snapshot());
+            (self.clips, self.markers, self.selected_clip, self.video_tracks, self.audio_tracks) = previous;
             self.trim_history();
             self.seek_timeline();
         }
@@ -2153,8 +2264,8 @@ impl KadrixApp {
     fn redo(&mut self) {
         if let Some(next) = self.redo_stack.pop() {
             self.project_dirty = true;
-            self.undo_stack.push((self.clips.clone(), self.markers.clone(), self.selected_clip));
-            (self.clips, self.markers, self.selected_clip) = next;
+            self.undo_stack.push(self.edit_snapshot());
+            (self.clips, self.markers, self.selected_clip, self.video_tracks, self.audio_tracks) = next;
             self.trim_history();
             self.seek_timeline();
         }
@@ -2166,7 +2277,7 @@ impl KadrixApp {
             self.active_preview = PreviewTarget::Timeline;
             self.playing = true;
             self.last_tick = Instant::now();
-            self.playback_clip = None;
+            self.playback_clip_ids.clear();
             self.start_playback_for_cursor();
         }
     }
@@ -2174,55 +2285,83 @@ impl KadrixApp {
     fn advance_playback(&mut self) {
         let now = Instant::now();
         if self.playing {
-            // Use elapsed wall time so the timeline cursor stays aligned with FFmpeg playback
-            // even when repaint or frame decoding takes longer than one UI frame.
             self.playhead += now.duration_since(self.last_tick).as_secs_f64().clamp(0.0, 1.0);
             self.project_dirty = true;
             if self.playhead > self.timeline_offset + 35.0 { self.timeline_offset = self.playhead - 30.0; }
-            let clip_id = self.clips.iter()
-                .filter(|clip| clip.track < self.video_tracks && self.playhead >= clip.start && self.playhead < clip.end())
-                .max_by_key(|clip| clip.track)
-                .or_else(|| self.clips.iter().find(|clip| Some(clip.id) == self.selected_clip && clip.track >= self.video_tracks && self.playhead >= clip.start && self.playhead < clip.end()))
-                .map(|clip| clip.id);
-            if clip_id != self.playback_clip { self.start_playback_for_cursor(); }
-            if clip_id.is_none() && self.playback_clip.is_none() && self.playhead > self.timeline_duration() { self.stop_playback(); }
+            let active_ids: Vec<u64> = self.active_playback_clips(self.playhead).iter().map(|clip| clip.id).collect();
+            if active_ids != self.playback_clip_ids { self.start_playback_for_cursor(); }
+            if self.playback_clip_ids.is_empty() && self.playhead > self.timeline_duration() { self.stop_playback(); }
         }
         self.last_tick = now;
     }
 
-    fn timeline_duration(&self) -> f64 { self.clips.iter().filter(|clip| clip.track < self.video_tracks).map(Clip::end).fold(0.0, f64::max) }
+    fn timeline_duration(&self) -> f64 {
+        self.clips.iter().filter(|clip| clip.track < self.video_tracks + self.audio_tracks).map(Clip::end).fold(0.0, f64::max)
+    }
+
+    fn active_playback_clips(&self, at: f64) -> Vec<Clip> {
+        let mut active: Vec<Clip> = self.clips.iter().filter(|clip| {
+            if at < clip.start || at >= clip.end() { return false; }
+            let Some(asset) = self.media.iter().find(|asset| asset.id == clip.media_id && asset.path.is_file()) else { return false; };
+            if clip.track < self.video_tracks { asset.has_video || asset.has_audio }
+            else { clip.track < self.video_tracks + self.audio_tracks && asset.has_audio }
+        }).cloned().collect();
+        active.sort_by(|left, right| left.track.cmp(&right.track).then_with(|| left.start.total_cmp(&right.start)));
+        active
+    }
+
+    fn active_video_layers(&self, at: f64) -> Vec<PreviewLayer> {
+        let mut layers: Vec<PreviewLayer> = self.clips.iter()
+            .filter(|clip| clip.track < self.video_tracks && at >= clip.start && at < clip.end())
+            .filter_map(|clip| {
+                let asset = self.media.iter().find(|asset| asset.id == clip.media_id && asset.has_video && asset.path.is_file())?;
+                let (transition_gain, fade_in, fade_out, elapsed) = self.preview_transition_values(clip, at);
+                Some(PreviewLayer {
+                    path: asset.path.clone(),
+                    source_at: clip.source_in + (at - clip.start) * clip.speed,
+                    clip: clip.clone(), transition_gain, fade_in, fade_out, elapsed,
+                })
+            })
+            .collect();
+        layers.sort_by_key(|layer| layer.clip.track);
+        layers
+    }
 
     fn start_playback_for_cursor(&mut self) {
-        let clip = self.clips.iter()
-            .filter(|clip| clip.track < self.video_tracks && self.playhead >= clip.start && self.playhead < clip.end())
-            .max_by_key(|clip| clip.track)
-            .or_else(|| self.clips.iter().find(|clip| Some(clip.id) == self.selected_clip && clip.track >= self.video_tracks && self.playhead >= clip.start && self.playhead < clip.end()))
-            .cloned();
-        let Some(clip) = clip else { self.stop_playback_streams(); self.playback_clip = None; return; };
-        if self.playback_clip == Some(clip.id) { return; }
+        let active_clips = self.active_playback_clips(self.playhead);
+        let active_ids: Vec<u64> = active_clips.iter().map(|clip| clip.id).collect();
+        if active_ids == self.playback_clip_ids { return; }
         self.stop_playback_streams();
-        let Some(asset) = self.media.iter().find(|asset| asset.id == clip.media_id).cloned() else { return; };
-        let source_at = clip.source_in + (self.playhead - clip.start) * clip.speed;
+        self.playback_clip_ids = active_ids;
+        let boundary = self.clips.iter()
+            .flat_map(|clip| [clip.start, clip.end()])
+            .filter(|time| *time > self.playhead + 0.0001)
+            .min_by(f64::total_cmp)
+            .unwrap_or_else(|| self.timeline_duration());
+        let segment_duration = (boundary - self.playhead).max(0.05);
+        let video_layers = self.active_video_layers(self.playhead);
         let generation = self.timeline_generation.fetch_add(1, Ordering::AcqRel) + 1;
         let stopped = Arc::new(AtomicBool::new(false));
         self.playback_stop = Some(stopped.clone());
-        if asset.has_video {
-            let grade = ColorGrade::from_clip(&clip);
-            let _ = media::start_playback_decoder(asset.path.clone(), source_at, stopped, self.frame_tx.clone(), generation, grade, clip.speed, self.playback_decoder.clone(), self.repaint_waker());
-        } else {
-            self.timeline_generation.fetch_add(1, Ordering::AcqRel);
-            self.timeline_texture = None;
+        if let Err(error) = media::start_playback_decoder(
+            video_layers, segment_duration, stopped, self.frame_tx.clone(), generation,
+            self.playback_decoder.clone(), self.repaint_waker(),
+        ) {
+            self.status = format!("Не удалось запустить предпросмотр: {error}");
         }
-        if asset.has_audio {
+        for clip in active_clips {
+            let Some(asset) = self.media.iter().find(|asset| asset.id == clip.media_id && asset.has_audio) else { continue; };
+            let source_at = clip.source_in + (self.playhead - clip.start).max(0.0) * clip.speed;
+            let remaining = (clip.end() - self.playhead).max(0.05) * clip.speed;
             let seek = format!("{source_at:.3}");
-            let duration = format!("{:.3}", clip.duration * clip.speed);
-            match Command::new("ffplay").args(["-nodisp", "-autoexit", "-loglevel", "error", "-ss", &seek, "-t", &duration, "-af", &format!("atempo={:.3},volume={:.3}", clip.speed.clamp(0.5, 2.0), clip.volume)])
+            let duration = format!("{remaining:.3}");
+            let audio_filter = format!("atempo={:.3},volume={:.3}", clip.speed.clamp(0.5, 2.0), clip.volume.clamp(0.0, 2.0));
+            match Command::new("ffplay").args(["-nodisp", "-autoexit", "-loglevel", "error", "-ss", &seek, "-t", &duration, "-af", &audio_filter])
                 .arg(&asset.path).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
-                Ok(child) => self.audio_player = Some(child),
-                Err(error) => self.status = format!("Видео запущено; аудио недоступно (ffplay): {error}"),
+                Ok(child) => self.audio_players.push(child),
+                Err(error) => self.status = format!("Видео запущено; аудио одного из клипов недоступно (ffplay): {error}"),
             }
         }
-        self.playback_clip = Some(clip.id);
     }
 
     fn repaint_waker(&self) -> Arc<dyn Fn() + Send + Sync> {
@@ -2235,12 +2374,12 @@ impl KadrixApp {
         if let Ok(mut decoder) = self.playback_decoder.lock() {
             if let Some(mut child) = decoder.take() { let _ = child.kill(); let _ = child.wait(); }
         }
-        if let Some(mut child) = self.audio_player.take() { let _ = child.kill(); let _ = child.wait(); }
+        for mut child in self.audio_players.drain(..) { let _ = child.kill(); let _ = child.wait(); }
     }
 
     fn stop_playback(&mut self) {
         self.playing = false;
-        self.playback_clip = None;
+        self.playback_clip_ids.clear();
         self.stop_playback_streams();
     }
 }
@@ -2613,7 +2752,7 @@ fn main() -> eframe::Result<()> {
 
 #[cfg(test)]
 mod project_tests {
-    use super::{format_timecode, looks_like_project_file, next_marker_number, read_project_document, TimelineMarker};
+    use super::{format_timecode, looks_like_project_file, next_marker_number, read_project_document, shift_audio_tracks_for_video_insertion, Clip, TimelineMarker};
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -2660,6 +2799,19 @@ mod project_tests {
     fn timecode_uses_the_project_frame_rate() {
         assert_eq!(format_timecode(61.5, 30), "00:01:01:15");
         assert_eq!(format_timecode(1.0, 24), "00:00:01:00");
+    }
+
+    #[test]
+    fn adding_video_track_shifts_existing_audio_tracks_without_moving_video_clips() {
+        let make_clip = |id, track| Clip {
+            id, media_id: id, track, start: 0.0, source_in: 0.0, duration: 1.0, speed: 1.0,
+            volume: 1.0, scale: 1.0, transform_x: 0.0, transform_y: 0.0, rotation: 0.0,
+            brightness: 0.0, contrast: 1.0, saturation: 1.0, lift: [0.0; 3], gamma: [0.0; 3], gain: [0.0; 3],
+            title: String::new(), title_size: 64, transition_in: false, transition_duration: 0.5,
+        };
+        let mut clips = vec![make_clip(1, 0), make_clip(2, 1), make_clip(3, 2), make_clip(4, 4)];
+        shift_audio_tracks_for_video_insertion(&mut clips, 1, 2);
+        assert_eq!(clips.iter().map(|clip| clip.track).collect::<Vec<_>>(), vec![0, 2, 3, 4]);
     }
 
     #[test]
