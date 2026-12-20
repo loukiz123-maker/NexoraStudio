@@ -565,7 +565,7 @@ fn select_overlay_video_clips<'a>(clips: &'a [Clip], media: &[Media], video_trac
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
-    use super::{apply_grade, escape_filter_path, select_overlay_video_clips, timeline_content_duration, Clip, ColorGrade, FrameRequest, FrameRequestQueue, Media, PreviewTarget, FRAME_HEIGHT, FRAME_WIDTH};
+    use super::{apply_grade, escape_filter_path, select_overlay_video_clips, timeline_content_duration, Clip, ColorGrade, EffectPreset, FrameRequest, FrameRequestQueue, Media, PreviewTarget, FRAME_HEIGHT, FRAME_WIDTH};
 
     #[test]
     fn neutral_grade_preserves_rgba_pixels() {
