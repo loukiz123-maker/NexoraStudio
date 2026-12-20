@@ -1514,7 +1514,7 @@ impl KadrixApp {
         }
         if ruler_response.drag_stopped() || ui.ctx().input(|input| input.pointer.any_released()) { self.timeline_scrubbing = false; }
         let major_step = [0.2_f64, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0]
-            .into_iter().find(|step| *step * pps >= 76.0).unwrap_or(600.0);
+            .into_iter().find(|step| *step * pps as f64 >= 76.0).unwrap_or(600.0);
         let minor_step = major_step / 5.0;
         let ruler_visible_end = self.timeline_offset + (rect.right() - left) as f64 / pps as f64;
         let first_tick = (self.timeline_offset / minor_step).floor() as i64;
