@@ -3035,7 +3035,7 @@ mod project_tests {
         let make_clip = |id, track| Clip {
             id, media_id: id, track, start: 0.0, source_in: 0.0, duration: 1.0, speed: 1.0,
             volume: 1.0, scale: 1.0, transform_x: 0.0, transform_y: 0.0, rotation: 0.0,
-            brightness: 0.0, contrast: 1.0, saturation: 1.0, effect: media::EffectPreset::None, lift: [0.0; 3], gamma: [0.0; 3], gain: [0.0; 3],
+            brightness: 0.0, contrast: 1.0, saturation: 1.0, effect: super::media::EffectPreset::None, lift: [0.0; 3], gamma: [0.0; 3], gain: [0.0; 3],
             title: String::new(), title_size: 64, transition_in: false, transition_duration: 0.5,
         };
         let mut clips = vec![make_clip(1, 0), make_clip(2, 1), make_clip(3, 2), make_clip(4, 4)];
