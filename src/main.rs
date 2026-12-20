@@ -1125,7 +1125,7 @@ impl KadrixApp {
             let source_in = if self.selected_media == Some(id) { self.source_in.min(asset.duration) } else { 0.0 };
             let source_out = if self.selected_media == Some(id) { self.source_out.clamp(source_in, asset.duration) } else { asset.duration };
             let duration = (source_out - source_in).max(0.05);
-            let clip = Clip { id: self.next_id, media_id: id, track, start: start.max(0.0), source_in, duration, speed: 1.0, volume: 1.0, scale: 1.0, transform_x: 0.0, transform_y: 0.0, rotation: 0.0, brightness: 0.0, contrast: 1.0, saturation: 1.0, lift: [0.0; 3], gamma: [0.0; 3], gain: [0.0; 3], title: String::new(), title_size: 64, transition_in: false, transition_duration: 0.5 };
+            let clip = Clip { id: self.next_id, media_id: id, track, start: start.max(0.0), source_in, duration, speed: 1.0, volume: 1.0, scale: 1.0, transform_x: 0.0, transform_y: 0.0, rotation: 0.0, brightness: 0.0, contrast: 1.0, saturation: 1.0, effect: media::EffectPreset::None, lift: [0.0; 3], gamma: [0.0; 3], gain: [0.0; 3], title: String::new(), title_size: 64, transition_in: false, transition_duration: 0.5 };
             self.next_id = self.next_id.saturating_add(1);
             self.selected_clip = Some(clip.id);
             self.clips.push(clip);
@@ -1336,6 +1336,24 @@ impl KadrixApp {
             if ui.add(egui::Slider::new(&mut transform_y, -100.0..=100.0).text("Смещение Y")).changed() { self.remember_edit_coalesced(); self.clips[index].transform_y = transform_y as f64; self.seek_timeline(); }
             let mut rotation = self.clips[index].rotation as f32;
             if ui.add(egui::Slider::new(&mut rotation, -180.0..=180.0).text("Поворот")).changed() { self.remember_edit_coalesced(); self.clips[index].rotation = rotation as f64; self.seek_timeline(); }
+            ui.separator();
+            ui.label("Эффекты клипа");
+            let original_effect = self.clips[index].effect;
+            let mut selected_effect = original_effect;
+            egui::ComboBox::from_id_salt(("clip_effect_preset", clip_id))
+                .selected_text(selected_effect.label())
+                .width(ui.available_width())
+                .show_ui(ui, |ui| {
+                    for effect in [media::EffectPreset::None, media::EffectPreset::Monochrome, media::EffectPreset::WarmFilm, media::EffectPreset::CoolTone, media::EffectPreset::Vintage, media::EffectPreset::Vignette, media::EffectPreset::Sharpen, media::EffectPreset::SoftFocus] {
+                        ui.selectable_value(&mut selected_effect, effect, effect.label());
+                    }
+                });
+            if selected_effect != original_effect {
+                self.remember_edit_coalesced();
+                self.clips[index].effect = selected_effect;
+                self.seek_timeline();
+            }
+            ui.label(egui::RichText::new("Обрабатывается FFmpeg при просмотре и экспорте.").size(10.0).color(Color32::from_gray(145)));
             if self.workspace == Workspace::Color {
                 ui.separator();
                 ui.label("Lift / Gamma / Gain");
@@ -1713,7 +1731,7 @@ impl KadrixApp {
                         self.remember_edit();
                         let clip_id = self.next_id;
                         self.next_id = self.next_id.saturating_add(1);
-                        let clip = Clip { id: clip_id, media_id: asset.id, track, start, source_in: 0.0, duration: asset.duration, speed: 1.0, volume: 1.0, scale: 1.0, transform_x: 0.0, transform_y: 0.0, rotation: 0.0, brightness: 0.0, contrast: 1.0, saturation: 1.0, lift: [0.0; 3], gamma: [0.0; 3], gain: [0.0; 3], title: String::new(), title_size: 64, transition_in: false, transition_duration: 0.5 };
+                        let clip = Clip { id: clip_id, media_id: asset.id, track, start, source_in: 0.0, duration: asset.duration, speed: 1.0, volume: 1.0, scale: 1.0, transform_x: 0.0, transform_y: 0.0, rotation: 0.0, brightness: 0.0, contrast: 1.0, saturation: 1.0, effect: media::EffectPreset::None, lift: [0.0; 3], gamma: [0.0; 3], gain: [0.0; 3], title: String::new(), title_size: 64, transition_in: false, transition_duration: 0.5 };
                         self.clips.push(clip);
                         self.selected_media = Some(asset.id);
                         self.selected_clip = Some(clip_id);
@@ -3017,7 +3035,7 @@ mod project_tests {
         let make_clip = |id, track| Clip {
             id, media_id: id, track, start: 0.0, source_in: 0.0, duration: 1.0, speed: 1.0,
             volume: 1.0, scale: 1.0, transform_x: 0.0, transform_y: 0.0, rotation: 0.0,
-            brightness: 0.0, contrast: 1.0, saturation: 1.0, lift: [0.0; 3], gamma: [0.0; 3], gain: [0.0; 3],
+            brightness: 0.0, contrast: 1.0, saturation: 1.0, effect: media::EffectPreset::None, lift: [0.0; 3], gamma: [0.0; 3], gain: [0.0; 3],
             title: String::new(), title_size: 64, transition_in: false, transition_duration: 0.5,
         };
         let mut clips = vec![make_clip(1, 0), make_clip(2, 1), make_clip(3, 2), make_clip(4, 4)];

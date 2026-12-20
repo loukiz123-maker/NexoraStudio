@@ -30,6 +30,48 @@ impl Media {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EffectPreset {
+    #[default]
+    None,
+    Monochrome,
+    WarmFilm,
+    CoolTone,
+    Vintage,
+    Vignette,
+    Sharpen,
+    SoftFocus,
+}
+
+impl EffectPreset {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => "Без эффекта",
+            Self::Monochrome => "Чёрно-белый",
+            Self::WarmFilm => "Тёплая плёнка",
+            Self::CoolTone => "Холодный тон",
+            Self::Vintage => "Винтаж",
+            Self::Vignette => "Виньетка",
+            Self::Sharpen => "Резкость",
+            Self::SoftFocus => "Мягкий фокус",
+        }
+    }
+
+    fn ffmpeg_filter(self) -> &'static str {
+        match self {
+            Self::None => "",
+            Self::Monochrome => ",hue=s=0",
+            Self::WarmFilm => ",colorbalance=rs=0.08:gs=0.02:bs=-0.08:rm=0.05:gm=0.01:bm=-0.05",
+            Self::CoolTone => ",colorbalance=rs=-0.06:gs=0.01:bs=0.08:rm=-0.03:gm=0.01:bm=0.05",
+            Self::Vintage => ",curves=preset=vintage",
+            Self::Vignette => ",vignette=PI/5",
+            Self::Sharpen => ",unsharp=5:5:0.65:5:5:0.0",
+            Self::SoftFocus => ",gblur=sigma=1.1",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Clip {
     pub id: u64,
@@ -51,6 +93,8 @@ pub struct Clip {
     pub brightness: f64,
     pub contrast: f64,
     pub saturation: f64,
+    #[serde(default)]
+    pub effect: EffectPreset,
     pub lift: [f64; 3],
     pub gamma: [f64; 3],
     pub gain: [f64; 3],
@@ -342,6 +386,7 @@ pub fn compose_preview_frame(layers: &[PreviewLayer]) -> Result<Vec<u8>, String>
             let gain = layer.transition_gain.clamp(0.0, 1.0);
             format!(",lutrgb=a='val*{gain:.4}'")
         } else { String::new() };
+        let effect_filter = layer.clip.effect.ffmpeg_filter();
         let title_filter = if layer.clip.title.trim().is_empty() {
             String::new()
         } else {
@@ -356,7 +401,7 @@ pub fn compose_preview_frame(layers: &[PreviewLayer]) -> Result<Vec<u8>, String>
         let layer_label = format!("preview_layer{index}");
         let composite_label = format!("preview_composite{index}");
         graph.push_str(&format!(
-            "[{input_id}:v:0]scale={FRAME_WIDTH}:{FRAME_HEIGHT}:force_original_aspect_ratio=decrease,pad={FRAME_WIDTH}:{FRAME_HEIGHT}:(ow-iw)/2:(oh-ih)/2,{framing}{rotation},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{title_filter},format=rgba{transition_filter},format=rgba[{layer_label}];[{output_label}][{layer_label}]overlay=x=0:y=0:eof_action=pass:shortest=1:repeatlast=0,format=rgba[{composite_label}];",
+            "[{input_id}:v:0]scale={FRAME_WIDTH}:{FRAME_HEIGHT}:force_original_aspect_ratio=decrease,pad={FRAME_WIDTH}:{FRAME_HEIGHT}:(ow-iw)/2:(oh-ih)/2,{framing}{rotation},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{effect_filter}{title_filter},format=rgba{transition_filter},format=rgba[{layer_label}];[{output_label}][{layer_label}]overlay=x=0:y=0:eof_action=pass:shortest=1:repeatlast=0,format=rgba[{composite_label}];",
             layer.clip.brightness, layer.clip.contrast, layer.clip.saturation
         ));
         output_label = composite_label;
@@ -416,6 +461,7 @@ pub fn start_playback_decoder(
             if layer.fade_out > 0.0 {
                 transition_filter.push_str(&format!(",fade=t=out:st={:.4}:d={:.4}:alpha=1", layer.clip.duration - layer.fade_out - layer.elapsed, layer.fade_out));
             }
+            let effect_filter = layer.clip.effect.ffmpeg_filter();
             let title_filter = if layer.clip.title.trim().is_empty() {
                 String::new()
             } else {
@@ -430,7 +476,7 @@ pub fn start_playback_decoder(
             let layer_label = format!("playback_layer{index}");
             let composite_label = format!("playback_composite{index}");
             graph.push_str(&format!(
-                "[{}:v:0]setpts=(PTS-STARTPTS)/{speed:.4},fps=24,scale={FRAME_WIDTH}:{FRAME_HEIGHT}:force_original_aspect_ratio=decrease,pad={FRAME_WIDTH}:{FRAME_HEIGHT}:(ow-iw)/2:(oh-ih)/2,{framing}{rotation},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{title_filter},format=rgba{transition_filter},format=rgba[{layer_label}];[{}][{layer_label}]overlay=x=0:y=0:eof_action=pass:shortest=0:repeatlast=0,format=rgba[{composite_label}];",
+                "[{}:v:0]setpts=(PTS-STARTPTS)/{speed:.4},fps=24,scale={FRAME_WIDTH}:{FRAME_HEIGHT}:force_original_aspect_ratio=decrease,pad={FRAME_WIDTH}:{FRAME_HEIGHT}:(ow-iw)/2:(oh-ih)/2,{framing}{rotation},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{effect_filter}{title_filter},format=rgba{transition_filter},format=rgba[{layer_label}];[{}][{layer_label}]overlay=x=0:y=0:eof_action=pass:shortest=0:repeatlast=0,format=rgba[{composite_label}];",
                 index, layer.clip.brightness, layer.clip.contrast, layer.clip.saturation, output_label
             ));
             output_label = composite_label;
@@ -551,7 +597,7 @@ mod tests {
         Clip {
             id, media_id, track, start, source_in: 0.0, duration: 2.0, speed: 1.0,
             volume: 1.0, scale: 1.0, transform_x: 0.0, transform_y: 0.0,
-            rotation: 0.0, brightness: 0.0, contrast: 1.0, saturation: 1.0,
+            rotation: 0.0, brightness: 0.0, contrast: 1.0, saturation: 1.0, effect: EffectPreset::None,
             lift: [0.0; 3], gamma: [0.0; 3], gain: [0.0; 3], title: String::new(), title_size: 64,
             transition_in: false, transition_duration: 0.5,
         }
@@ -567,6 +613,19 @@ mod tests {
         let clip: Clip = serde_json::from_str(json).unwrap();
         assert!(!clip.transition_in);
         assert_eq!(clip.transition_duration, 0.5);
+        assert_eq!(clip.effect, EffectPreset::None);
+    }
+
+    #[test]
+    fn effect_presets_serialize_stably_and_have_safe_filters() {
+        let effects = [EffectPreset::None, EffectPreset::Monochrome, EffectPreset::WarmFilm, EffectPreset::CoolTone, EffectPreset::Vintage, EffectPreset::Vignette, EffectPreset::Sharpen, EffectPreset::SoftFocus];
+        for effect in effects {
+            let json = serde_json::to_string(&effect).unwrap();
+            let decoded: EffectPreset = serde_json::from_str(&json).unwrap();
+            assert_eq!(decoded, effect);
+            assert!(!effect.label().is_empty());
+            assert!(!effect.ffmpeg_filter().contains(';'));
+        }
     }
 
     #[test]
@@ -660,6 +719,7 @@ pub fn render_mp4(clips: &[Clip], media: &[Media], width: u32, height: u32, fps:
             "colorbalance=rs={:.4}:gs={:.4}:bs={:.4}:rm={:.4}:gm={:.4}:bm={:.4}:rh={:.4}:gh={:.4}:bh={:.4}",
             clip.lift[0], clip.lift[1], clip.lift[2], clip.gamma[0], clip.gamma[1], clip.gamma[2], clip.gain[0], clip.gain[1], clip.gain[2]
         );
+        let effect_filter = clip.effect.ffmpeg_filter();
         let title_filter = if clip.title.trim().is_empty() {
             String::new()
         } else {
@@ -682,7 +742,7 @@ pub fn render_mp4(clips: &[Clip], media: &[Media], width: u32, height: u32, fps:
         if fade_in > 0.0 { transition_filter.push_str(&format!(",fade=t=in:st=0:d={fade_in:.4}:color=black")); }
         if fade_out > 0.0 { transition_filter.push_str(&format!(",fade=t=out:st={:.4}:d={fade_out:.4}:color=black", (clip.duration - fade_out).max(0.0))); }
         graph.push_str(&format!(
-            "[{input_id}:v:0]trim=start={:.4}:duration={:.4},setpts=(PTS-STARTPTS)/{:.4},scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,{framing}{rotation},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{transition_filter}{title_filter},fps={fps},format=yuv420p[{video_label}];",
+            "[{input_id}:v:0]trim=start={:.4}:duration={:.4},setpts=(PTS-STARTPTS)/{:.4},scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,{framing}{rotation},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{effect_filter}{transition_filter}{title_filter},fps={fps},format=yuv420p[{video_label}];",
             clip.source_in, clip.duration * clip.speed, clip.speed, clip.brightness, clip.contrast, clip.saturation
         ));
         if asset.has_audio {
@@ -740,6 +800,7 @@ pub fn render_mp4(clips: &[Clip], media: &[Media], width: u32, height: u32, fps:
             let offset_y = clip.transform_y * height as f64 / 100.0;
             format!(",pad={}:{}:{}:{}:color=black@0,rotate={:.5}*PI/180:ow={}:oh={}:c=black@0,crop={}:{}:{:.2}:{:.2}", width * 3, height * 3, width, height, clip.rotation, width * 3, height * 3, width, height, width as f64 - offset_x, height as f64 - offset_y)
         } else { String::new() };
+        let effect_filter = clip.effect.ffmpeg_filter();
         let title_filter = if clip.title.trim().is_empty() {
             String::new()
         } else {
@@ -754,7 +815,7 @@ pub fn render_mp4(clips: &[Clip], media: &[Media], width: u32, height: u32, fps:
         let overlay_label = format!("video_overlay{n}");
         let next_video_label = format!("video_composite{n}");
         graph.push_str(&format!(
-            "[{input_id}:v:0]trim=start={source_start:.4}:duration={source_duration:.4},setpts=(PTS-STARTPTS)/{speed:.4}+{visible_start:.4}/TB,format=rgba,{framing}{rotation},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{title_filter},fps={fps},format=yuva420p[{overlay_label}];[{video_output_label}][{overlay_label}]overlay=x=0:y=0:eof_action=pass:shortest=0:repeatlast=0:enable='between(t,{visible_start:.4},{visible_end:.4})'[{next_video_label}];",
+            "[{input_id}:v:0]trim=start={source_start:.4}:duration={source_duration:.4},setpts=(PTS-STARTPTS)/{speed:.4}+{visible_start:.4}/TB,format=rgba,{framing}{rotation},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{effect_filter}{title_filter},fps={fps},format=yuva420p[{overlay_label}];[{video_output_label}][{overlay_label}]overlay=x=0:y=0:eof_action=pass:shortest=0:repeatlast=0:enable='between(t,{visible_start:.4},{visible_end:.4})'[{next_video_label}];",
             clip.brightness, clip.contrast, clip.saturation
         ));
         video_output_label = next_video_label;
