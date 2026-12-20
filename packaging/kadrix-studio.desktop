@@ -11,3 +11,4 @@ Terminal=false
 Categories=AudioVideo;Video;AudioVideoEditing;
 StartupNotify=true
 StartupWMClass=kadrix-studio
+DBusActivatable=false

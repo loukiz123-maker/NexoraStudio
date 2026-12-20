@@ -1059,6 +1059,7 @@ impl KadrixApp {
             let Some(mut player) = start_audio_player(path, at, duration) else { return; };
             while !stop.load(Ordering::Acquire) && player.try_wait().ok().flatten().is_none() { thread::sleep(std::time::Duration::from_millis(40)); }
             let _ = player.kill();
+            let _ = player.wait();
         });
     }
 
@@ -2315,7 +2316,10 @@ fn format_timecode(seconds: f64, fps: u32) -> String {
 
 fn main() -> eframe::Result<()> {
     let mut options = eframe::NativeOptions::default();
-    let mut viewport = options.viewport.clone().with_inner_size([1440.0, 900.0]).with_min_inner_size([960.0, 640.0]);
+    let mut viewport = options.viewport.clone()
+        .with_app_id("kadrix-studio")
+        .with_inner_size([1440.0, 900.0])
+        .with_min_inner_size([960.0, 640.0]);
     if let Ok(icon_image) = image::load_from_memory(include_bytes!("../assets/icon.png")) {
         let rgba = icon_image.into_rgba8();
         viewport = viewport.with_icon(egui::IconData { width: rgba.width(), height: rgba.height(), rgba: rgba.into_raw() });
