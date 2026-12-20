@@ -590,10 +590,12 @@ impl KadrixApp {
                                     if title.clicked() { self.open_project_path(card.path.clone()); }
                                     if let Some(problem) = &card.problem {
                                         let display_problem = if !card.path.exists() { "Файл проекта не найден по сохранённому пути." } else { problem };
-                                        ui.label(egui::RichText::new(display_problem).size(11.0).color(Color32::from_rgb(242, 165, 120)));
+                                        let problem_row = ui.add(egui::Label::new(egui::RichText::new(display_problem).size(11.0).color(Color32::from_rgb(242, 165, 120))).sense(Sense::click()));
+                                        if problem_row.clicked() { self.open_project_path(card.path.clone()); }
                                     } else {
-                                        ui.label(format!("{}×{} · {} FPS", card.width, card.height, card.fps));
-                                        ui.label(format!("{} клипов · изменён {}", card.clips, card.modified));
+                                        let format_row = ui.add(egui::Label::new(format!("{}×{} · {} FPS", card.width, card.height, card.fps)).sense(Sense::click()));
+                                        let modified_row = ui.add(egui::Label::new(format!("{} клипов · изменён {}", card.clips, card.modified)).sense(Sense::click()));
+                                        if format_row.clicked() || modified_row.clicked() { self.open_project_path(card.path.clone()); }
                                     }
                                     ui.add_space(5.0);
                                     ui.horizontal(|ui| {
