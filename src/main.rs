@@ -34,6 +34,7 @@ struct ProjectCard {
     modified: String,
     modified_order: u64,
     thumbnail: Option<egui::TextureHandle>,
+    problem: Option<String>,
 }
 
 impl Workspace {
@@ -92,6 +93,7 @@ struct ProjectScanCard {
     modified: String,
     modified_order: u64,
     thumbnail: Option<Vec<u8>>,
+    problem: Option<String>,
 }
 
 enum AppEvent {
@@ -199,6 +201,7 @@ struct KadrixApp {
     video_tracks: usize,
     audio_tracks: usize,
     drag: Option<DragState>,
+    timeline_scrubbing: bool,
     media_drag: Option<u64>,
     undo_stack: Vec<(Vec<Clip>, Option<u64>)>,
     redo_stack: Vec<(Vec<Clip>, Option<u64>)>,
@@ -223,6 +226,7 @@ struct KadrixApp {
     rename_project: Option<PathBuf>,
     rename_value: String,
     delete_project: Option<PathBuf>,
+    project_load_error: Option<String>,
 }
 
 impl Default for KadrixApp {
@@ -272,11 +276,11 @@ impl Default for KadrixApp {
             next_id: 1, status: "Импортируйте видео или аудио из папки либо перетащите файл в окно.".into(),
             workspace: Workspace::Edit, playing: false, last_tick: Instant::now(), playhead: 0.0,
             playback_clip: None, playback_stop: None, playback_decoder: Arc::new(Mutex::new(None)), audio_player: None, export_process: Arc::new(Mutex::new(None)), export_cancel: Arc::new(AtomicBool::new(false)), exporting: false,
-            snapping: true, zoom: 1.0, timeline_offset: 0.0, video_tracks: 1, audio_tracks: 1, drag: None, media_drag: None, undo_stack: Vec::new(), redo_stack: Vec::new(), last_coalesced_edit: None,
+            snapping: true, zoom: 1.0, timeline_offset: 0.0, video_tracks: 1, audio_tracks: 1, drag: None, timeline_scrubbing: false, media_drag: None, undo_stack: Vec::new(), redo_stack: Vec::new(), last_coalesced_edit: None,
             project_name: "Новый проект".into(), screen: AppScreen::Projects, active_project_path: None, last_autosave: Instant::now(), saving_project: false, project_dirty: false,
             width: 1920, height: 1080, fps: 24, project_cards: Vec::new(), projects_loaded: false, project_search: String::new(), project_sort: ProjectSort::Date,
             create_project_open: false, create_project_name: "Новый проект".into(), create_preset: 0, create_fps: 24,
-            rename_project: None, rename_value: String::new(), delete_project: None,
+            rename_project: None, rename_value: String::new(), delete_project: None, project_load_error: None,
         }
     }
 }
@@ -313,7 +317,7 @@ impl eframe::App for KadrixApp {
             return;
         }
         self.handle_shortcuts(ctx);
-        self.advance_playback(ctx);
+        self.advance_playback();
         self.advance_source_playback();
         self.draw_toolbar(ctx);
         self.draw_workspace_tabs(ctx);
@@ -408,7 +412,7 @@ impl KadrixApp {
                             let image = egui::ColorImage::from_rgba_unmultiplied([THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT], &rgba);
                             ctx.load_texture(format!("project-cover-{}", card.path.display()), image, egui::TextureOptions::LINEAR)
                         });
-                        ProjectCard { path: card.path, name: card.name, width: card.width, height: card.height, fps: card.fps, clips: card.clips, modified: card.modified, modified_order: card.modified_order, thumbnail }
+                        ProjectCard { path: card.path, name: card.name, width: card.width, height: card.height, fps: card.fps, clips: card.clips, modified: card.modified, modified_order: card.modified_order, thumbnail, problem: card.problem }
                     }).collect();
                     match self.project_sort {
                         ProjectSort::Date => self.project_cards.sort_by(|a, b| b.modified_order.cmp(&a.modified_order)),
@@ -434,8 +438,8 @@ impl KadrixApp {
                 }
                 AppEvent::ProjectLoaded(result) => match result {
                     Ok((project, path)) => {
-                        if !(1..=4).contains(&project.version) { self.status = "Версия файла проекта не поддерживается.".into(); }
-                        else if project.media.iter().any(|asset| !asset.path.exists()) { self.status = "Некоторые исходные файлы проекта не найдены. Переместите медиа на прежние пути.".into(); }
+                        if !(1..=4).contains(&project.version) { self.project_load_error = Some("Версия файла проекта не поддерживается. Выберите другой файл проекта.".into()); }
+                        else if let Some(missing) = project.media.iter().find(|asset| !asset.path.exists()) { self.project_load_error = Some(format!("Не найден исходный медиафайл: {}. Верно ли указан путь? Выберите файл проекта заново или восстановите исходный файл.", missing.path.display())); }
                         else {
                             self.stop_playback();
                             self.stop_source_playback();
@@ -477,7 +481,7 @@ impl KadrixApp {
                             self.status = "Проект загружен.".into();
                         }
                     }
-                    Err(error) => self.status = format!("Не удалось открыть проект: {error}"),
+                    Err(error) => { self.project_load_error = Some(format!("Не удалось открыть проект: {error}")); self.status = "Проект не открыт. Проверьте файл или выберите его повторно.".into(); },
                 },
                 AppEvent::ProjectSaved(result) => {
                     if result.is_err() { self.project_dirty = true; }
@@ -545,7 +549,7 @@ impl KadrixApp {
             });
             ui.separator();
             let query = self.project_search.to_lowercase();
-            let mut cards: Vec<ProjectCard> = self.project_cards.iter().filter(|card| card.name.to_lowercase().contains(&query)).cloned().collect();
+            let mut cards: Vec<ProjectCard> = self.project_cards.iter().filter(|card| card.name.to_lowercase().contains(&query) || card.path.display().to_string().to_lowercase().contains(&query)).cloned().collect();
             match self.project_sort {
                 ProjectSort::Date => cards.sort_by(|a,b| b.modified_order.cmp(&a.modified_order)),
                 ProjectSort::Name => cards.sort_by(|a,b| a.name.to_lowercase().cmp(&b.name.to_lowercase())),
@@ -558,37 +562,52 @@ impl KadrixApp {
                 });
             } else {
                 egui::ScrollArea::vertical().id_salt("project-cards").show(ui, |ui| {
-                    let columns = 3;
+                    let available = ui.available_width();
+                    let min_card = 245.0_f32;
+                    let gap = 12.0_f32;
+                    let columns = (((available + gap) / (min_card + gap)).floor() as usize).max(1);
+                    let card_width = ((available - gap * (columns.saturating_sub(1)) as f32) / columns as f32).max(min_card.min(available));
                     for row in cards.chunks(columns) {
                         ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = gap;
                             for card in row {
                                 egui::Frame::group(ui.style()).fill(Color32::from_rgb(31,35,40)).show(ui, |ui| {
-                                    ui.set_min_width(245.0);
-                                    let (cover, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 132.0), Sense::hover());
-                                    ui.painter().rect_filled(cover, 5.0, Color32::from_rgb(18,24,28));
+                                    let content_width = (card_width - 16.0).max(120.0);
+                                    ui.set_min_width(content_width);
+                                    ui.set_max_width(content_width);
+                                    let (cover, cover_response) = ui.allocate_exact_size(Vec2::new(content_width, 132.0), Sense::click());
+                                    ui.painter().rect_filled(cover, 5.0, Color32::from_rgb(24,28,32));
                                     if let Some(texture) = &card.thumbnail {
                                         let image_rect = contain_rect(cover, FRAME_WIDTH as f32 / FRAME_HEIGHT as f32);
                                         ui.painter().image(texture.id(), image_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0,1.0)), Color32::WHITE);
                                     } else {
-                                        ui.painter().text(cover.center(), Align2::CENTER_CENTER, "KS", FontId::proportional(32.0), Color32::from_rgb(80,135,121));
+                                        ui.painter().text(cover.center(), Align2::CENTER_CENTER, "KS", FontId::proportional(32.0), Color32::from_rgb(92,105,111));
+                                        ui.painter().text(cover.center() + Vec2::new(0.0, 25.0), Align2::CENTER_CENTER, "Миниатюра отсутствует", FontId::proportional(10.0), Color32::from_gray(155));
                                     }
-                                    ui.add_space(6.0);
-                                    ui.label(egui::RichText::new(&card.name).size(16.0).strong());
-                                    ui.label(format!("{}×{} · {} FPS", card.width, card.height, card.fps));
-                                    ui.label(format!("{} клипов · {}", card.clips, card.modified));
+                                    if cover_response.clicked() { self.open_project_path(card.path.clone()); }
+                                    ui.add_space(7.0);
+                                    let title = ui.add_sized([content_width, 24.0], egui::Label::new(egui::RichText::new(&card.name).size(16.0).strong()).sense(Sense::click()));
+                                    if title.clicked() { self.open_project_path(card.path.clone()); }
+                                    if let Some(problem) = &card.problem {
+                                        let display_problem = if !card.path.exists() { "Файл проекта не найден по сохранённому пути." } else { problem };
+                                        ui.label(egui::RichText::new(display_problem).size(11.0).color(Color32::from_rgb(242, 165, 120)));
+                                    } else {
+                                        ui.label(format!("{}×{} · {} FPS", card.width, card.height, card.fps));
+                                        ui.label(format!("{} клипов · изменён {}", card.clips, card.modified));
+                                    }
                                     ui.add_space(5.0);
                                     ui.horizontal(|ui| {
                                         if ui.button("▶ Открыть").clicked() { self.open_project_path(card.path.clone()); }
-                                        if ui.button("📋 Дублировать").clicked() { self.duplicate_project(&card.path); }
+                                        if ui.button("📋 Дублировать").clicked() && card.problem.is_none() { self.duplicate_project(&card.path); }
                                     });
                                     ui.horizontal(|ui| {
-                                        if ui.button("✏ Переименовать").clicked() { self.rename_value = card.name.clone(); self.rename_project = Some(card.path.clone()); }
-                                        if ui.button("🗑 Удалить").clicked() { self.delete_project = Some(card.path.clone()); }
+                                        if ui.button("✏ Переименовать").clicked() && card.problem.is_none() { self.rename_value = card.name.clone(); self.rename_project = Some(card.path.clone()); }
+                                        if ui.button("🗑 Удалить").clicked() && card.problem.is_none() { self.delete_project = Some(card.path.clone()); }
                                     });
                                 });
                             }
                         });
-                        ui.add_space(12.0);
+                        ui.add_space(gap);
                     }
                 });
             }
@@ -633,6 +652,17 @@ impl KadrixApp {
                 ui.horizontal(|ui| {
                     if ui.button("Удалить безвозвратно").clicked() { self.remove_project_file(&path); self.delete_project = None; }
                     if ui.button("Отмена").clicked() { self.delete_project = None; }
+                });
+            });
+        }
+        if let Some(message) = self.project_load_error.clone() {
+            egui::Window::new("Не удалось открыть проект").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
+                ui.set_min_width(420.0);
+                ui.label(message);
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Выбрать файл проекта…").clicked() { self.project_load_error = None; self.open_project(); }
+                    if ui.button("Закрыть").clicked() { self.project_load_error = None; }
                 });
             });
         }
@@ -1087,19 +1117,20 @@ impl KadrixApp {
             ui.horizontal(|ui| {
                 ui.label(format!("{}  ·  {} клипов", self.project_name, self.clips.len()));
                 ui.separator();
-                if ui.button(format!("{}", icons::STOP)).on_hover_text("В начало").clicked() { self.stop_playback(); self.playhead = 0.0; self.timeline_offset = 0.0; self.seek_timeline(); }
+                if ui.button("|◀").on_hover_text("Перейти в начало").clicked() { self.stop_playback(); self.playhead = 0.0; self.timeline_offset = 0.0; self.project_dirty = true; self.seek_timeline(); }
+                if ui.button("◀ Кадр").on_hover_text("Кадр назад").clicked() { self.stop_playback(); self.playhead = (self.playhead - 1.0 / self.fps.max(1) as f64).max(0.0); self.project_dirty = true; self.seek_timeline(); }
                 let play_icon = if self.playing { icons::PAUSE } else { icons::PLAY };
                 if ui.button(play_icon).on_hover_text(if self.playing { "Пауза" } else { "Воспроизвести" }).clicked() { self.toggle_playback(); }
-                if ui.button(icons::SKIP_BACK).on_hover_text("Кадр назад").clicked() { self.playhead = (self.playhead - 1.0 / 24.0).max(0.0); self.seek_timeline(); }
-                if ui.button(icons::SKIP_FORWARD).on_hover_text("Кадр вперёд").clicked() { self.playhead += 1.0 / 24.0; self.seek_timeline(); }
-                ui.label(format_timecode(self.playhead));
+                if ui.button("Кадр ▶").on_hover_text("Кадр вперёд").clicked() { self.stop_playback(); self.playhead += 1.0 / self.fps.max(1) as f64; self.project_dirty = true; self.seek_timeline(); }
+                if ui.button("▶|" ).on_hover_text("Перейти в конец таймлайна").clicked() { self.stop_playback(); self.playhead = self.timeline_duration(); self.project_dirty = true; self.seek_timeline(); }
+                ui.label(format!("{} / {}", format_timecode(self.playhead, self.fps), format_timecode(self.timeline_duration(), self.fps))).on_hover_text("Текущее время / длительность");
                 ui.separator();
                 ui.label(egui::RichText::new(&self.status).size(10.0).color(Color32::from_gray(150)));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui.small_button("Вправо 10с").clicked() { self.timeline_offset += 10.0; }
                     if ui.small_button("Влево 10с").clicked() { self.timeline_offset = (self.timeline_offset - 10.0).max(0.0); }
-                    if ui.small_button("+").clicked() { self.zoom = (self.zoom * 1.2).min(4.0); }
-                    if ui.small_button("-").clicked() { self.zoom = (self.zoom / 1.2).max(0.35); }
+                    if ui.small_button("+").clicked() { self.zoom = (self.zoom * 1.2).min(20.0); }
+                    if ui.small_button("-").clicked() { self.zoom = (self.zoom / 1.2).max(0.25); }
                     ui.label(format!("Масштаб {:.0}%", self.zoom * 100.0));
                 });
             });
@@ -1193,7 +1224,7 @@ impl KadrixApp {
             if ui.small_button("M Маркер").on_hover_text("Добавить маркер в позиции курсора").clicked() { self.add_marker(); }
             let snap = ui.selectable_label(self.snapping, icons::MAGNET).on_hover_text("Привязка к сетке · N");
             if snap.clicked() { self.snapping = !self.snapping; }
-            if ui.small_button(icons::MAGNIFYING_GLASS_PLUS).on_hover_text("Увеличить таймлайн").clicked() { self.zoom = (self.zoom * 1.2).min(4.0); }
+            if ui.small_button(icons::MAGNIFYING_GLASS_PLUS).on_hover_text("Увеличить таймлайн").clicked() { self.zoom = (self.zoom * 1.2).min(20.0); }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label("S/B — разрез · Q/W — подрезка со сдвигом · N — привязка · M — маркер"));
         });
         let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), (height - 25.0).max(130.0)), Sense::click_and_drag());
@@ -1204,7 +1235,36 @@ impl KadrixApp {
         let track_count = self.video_tracks + self.audio_tracks;
         let lane_h = ((rect.height() - ruler_h) / track_count as f32).max(24.0);
         let left = rect.left() + label_width;
-        let pps = 9.0 * self.zoom;
+        let mut pps = 9.0 * self.zoom;
+        let ruler_rect = Rect::from_min_max(Pos2::new(left, rect.top()), Pos2::new(rect.right(), rect.top() + ruler_h));
+        let ruler_response = ui.interact(ruler_rect, ui.id().with("timeline-ruler"), Sense::click_and_drag());
+        let scroll = ui.ctx().input(|input| {
+            let pointer = input.pointer.hover_pos();
+            if pointer.is_some_and(|point| rect.contains(point)) {
+                Some((input.smooth_scroll_delta, input.modifiers.shift, input.modifiers.ctrl || input.modifiers.command, pointer.unwrap()))
+            } else { None }
+        });
+        if let Some((delta, shift, zoom_modifier, pointer)) = scroll {
+            let scroll_x = if delta.x.abs() > 0.1 { delta.x } else if shift || !zoom_modifier { delta.y } else { 0.0 };
+            if zoom_modifier && delta.y.abs() > 0.1 {
+                let anchor_time = self.timeline_offset + ((pointer.x - left) / pps).max(0.0) as f64;
+                self.zoom = (self.zoom * if delta.y > 0.0 { 1.08 } else { 1.0 / 1.08 }).clamp(0.25, 20.0);
+                pps = 9.0 * self.zoom;
+                self.timeline_offset = (anchor_time - ((pointer.x - left) / pps).max(0.0) as f64).max(0.0);
+            } else if scroll_x.abs() > 0.1 {
+                self.timeline_offset = (self.timeline_offset - scroll_x as f64 / pps as f64).max(0.0);
+            }
+        }
+        if ruler_response.drag_started() { self.timeline_scrubbing = true; }
+        let ruler_seek_pointer = ui.ctx().input(|input| input.pointer.interact_pos());
+        if ruler_response.clicked() || ruler_response.dragged() || (self.timeline_scrubbing && ruler_response.hovered() && ui.ctx().input(|input| input.pointer.primary_down())) {
+            if let Some(pointer) = ruler_seek_pointer {
+                self.playhead = (self.timeline_offset + ((pointer.x - left) / pps).clamp(0.0, (rect.right() - left) / pps) as f64).max(0.0);
+                self.project_dirty = true;
+                self.seek_timeline();
+            }
+        }
+        if ruler_response.drag_stopped() || ui.ctx().input(|input| input.pointer.any_released()) { self.timeline_scrubbing = false; }
         let visible_seconds = ((rect.right() - left) / pps).ceil() as usize;
         for second in (0..=visible_seconds).step_by(2) {
             let x = left + second as f32 * pps;
@@ -1398,7 +1458,7 @@ impl KadrixApp {
             }
         }
         if response.clicked() || hit_rects.iter().any(|(_, _, clip_response)| clip_response.clicked()) {
-            if let Some(pointer) = ui.ctx().input(|input| input.pointer.interact_pos()) {
+            if let Some(pointer) = ui.ctx().input(|input| input.pointer.interact_pos()).filter(|pointer| pointer.y >= rect.top() + ruler_h) {
                 self.playhead = (self.timeline_offset + ((pointer.x - left) / pps).max(0.0) as f64).max(0.0);
                 self.project_dirty = true;
                 if let Some((id, _, _)) = hit_rects.iter().find(|(_, clip_rect, _)| clip_rect.contains(pointer)) { self.selected_clip = Some(*id); }
@@ -1571,6 +1631,13 @@ impl KadrixApp {
         let (mark_in, mark_out) = ctx.input(|input| (input.key_pressed(egui::Key::I), input.key_pressed(egui::Key::O)));
         if mark_in { self.source_in = self.source_playhead; }
         if mark_out { if let Some(asset) = self.selected_media.and_then(|id| self.media.iter().find(|asset| asset.id == id)) { self.source_out = self.source_playhead.max(self.source_in + 0.05).min(asset.duration); } }
+        let (go_start, go_end, frame_back, frame_forward) = ctx.input(|input| (
+            input.key_pressed(egui::Key::Home), input.key_pressed(egui::Key::End),
+            input.key_pressed(egui::Key::ArrowLeft), input.key_pressed(egui::Key::ArrowRight)));
+        if go_start { self.stop_playback(); self.playhead = 0.0; self.timeline_offset = 0.0; self.project_dirty = true; self.seek_timeline(); }
+        if go_end { self.stop_playback(); self.playhead = self.timeline_duration(); self.project_dirty = true; self.seek_timeline(); }
+        if frame_back { self.stop_playback(); self.playhead = (self.playhead - 1.0 / self.fps.max(1) as f64).max(0.0); self.project_dirty = true; self.seek_timeline(); }
+        if frame_forward { self.stop_playback(); self.playhead += 1.0 / self.fps.max(1) as f64; self.project_dirty = true; self.seek_timeline(); }
         let (space, split_s, split_b, delete, ripple_delete, undo, redo, zoom_in, zoom_out, trim_in, trim_out, toggle_snap, add_marker) = ctx.input(|input| {
             let command = input.modifiers.ctrl || input.modifiers.command;
             let delete_key = input.key_pressed(egui::Key::Delete) || input.key_pressed(egui::Key::Backspace);
@@ -1591,8 +1658,8 @@ impl KadrixApp {
         if add_marker { self.add_marker(); }
         if undo { self.undo(); }
         if redo { self.redo(); }
-        if zoom_in { self.zoom = (self.zoom * 1.15).min(4.0); }
-        if zoom_out { self.zoom = (self.zoom / 1.15).max(0.35); }
+        if zoom_in { self.zoom = (self.zoom * 1.15).min(20.0); }
+        if zoom_out { self.zoom = (self.zoom / 1.15).max(0.25); }
     }
 
     fn remember_edit(&mut self) {
@@ -1748,10 +1815,12 @@ impl KadrixApp {
         }
     }
 
-    fn advance_playback(&mut self, ctx: &egui::Context) {
+    fn advance_playback(&mut self) {
         let now = Instant::now();
         if self.playing {
-            self.playhead += ctx.input(|input| input.stable_dt).clamp(0.0, 0.1) as f64;
+            // Use elapsed wall time so the timeline cursor stays aligned with FFmpeg playback
+            // even when repaint or frame decoding takes longer than one UI frame.
+            self.playhead += now.duration_since(self.last_tick).as_secs_f64().clamp(0.0, 1.0);
             self.project_dirty = true;
             if self.playhead > self.timeline_offset + 35.0 { self.timeline_offset = self.playhead - 30.0; }
             let clip_id = self.clips.iter()
@@ -1977,7 +2046,7 @@ fn discover_projects() -> Vec<(PathBuf, String, u64)> {
     }
     let mut unique: Vec<(PathBuf, std::time::SystemTime, u64)> = Vec::new();
     for path in paths {
-        if !path.exists() || unique.iter().any(|(existing, _, _)| existing == &path) { continue; }
+        if unique.iter().any(|(existing, _, _)| existing == &path) { continue; }
         let modified_time = std::fs::metadata(&path).and_then(|meta| meta.modified()).unwrap_or(std::time::UNIX_EPOCH);
         let modified_order = modified_time.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
         unique.push((path, modified_time, modified_order));
@@ -2004,13 +2073,19 @@ fn format_system_times(times: &[std::time::SystemTime]) -> Vec<String> {
 fn scan_project_cards() -> Vec<ProjectScanCard> {
     let mut cards = Vec::new();
     for (path, modified, modified_order) in discover_projects() {
-        let Ok(document) = read_project_document(&path) else { continue; };
-        let thumbnail = if cards.len() < MAX_THUMBNAILS {
-            project_thumbnail_path(&path).and_then(|thumb| image::open(thumb).ok()).map(|image| {
-                image::imageops::resize(&image.to_rgba8(), THUMBNAIL_WIDTH as u32, THUMBNAIL_HEIGHT as u32, image::imageops::FilterType::Triangle).into_raw()
-            })
-        } else { None };
-        cards.push(ProjectScanCard { path, name: document.name, width: document.width, height: document.height, fps: document.fps, clips: document.clips.len(), modified, modified_order, thumbnail });
+        let (name, width, height, fps, clips, thumbnail, problem) = match read_project_document(&path) {
+            Ok(document) => {
+                let thumbnail = if cards.len() < MAX_THUMBNAILS {
+                    project_thumbnail_path(&path).and_then(|thumb| image::open(thumb).ok()).map(|image| {
+                        image::imageops::resize(&image.to_rgba8(), THUMBNAIL_WIDTH as u32, THUMBNAIL_HEIGHT as u32, image::imageops::FilterType::Triangle).into_raw()
+                    })
+                } else { None };
+                (document.name, document.width, document.height, document.fps, document.clips.len(), thumbnail, None)
+            }
+            Err(error) => (path.file_stem().unwrap_or_default().to_string_lossy().into_owned(), 0, 0, 0, 0, None, Some(format!("Файл недоступен или повреждён: {error}"))),
+        };
+        let modified = if path.exists() { modified } else { "Файл не найден".to_owned() };
+        cards.push(ProjectScanCard { path, name, width, height, fps, clips, modified, modified_order, thumbnail, problem });
     }
     cards
 }
@@ -2118,9 +2193,12 @@ fn set_texture(ctx: &egui::Context, slot: &mut Option<egui::TextureHandle>, name
     else { *slot = Some(ctx.load_texture(name, image, egui::TextureOptions::LINEAR)); }
 }
 
-fn format_timecode(seconds: f64) -> String {
-    let frames = (seconds.max(0.0) * 24.0).floor() as u64;
-    format!("{:02}:{:02}:{:02}:{:02}", frames / 86_400, (frames / 1_440) % 60, (frames / 24) % 60, frames % 24)
+fn format_timecode(seconds: f64, fps: u32) -> String {
+    let fps = fps.clamp(1, 120) as u64;
+    let total_frames = (seconds.max(0.0) * fps as f64).floor() as u64;
+    let total_seconds = total_frames / fps;
+    let frame = total_frames % fps;
+    format!("{:02}:{:02}:{:02}:{:02}", total_seconds / 3_600, (total_seconds / 60) % 60, total_seconds % 60, frame)
 }
 
 fn main() -> eframe::Result<()> {
@@ -2152,4 +2230,45 @@ fn main() -> eframe::Result<()> {
         }
         Ok(Box::new(app))
     }))
+}
+
+#[cfg(test)]
+mod project_tests {
+    use super::{format_timecode, read_project_document};
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    fn temp_project_path() -> PathBuf {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        std::env::temp_dir().join(format!("kadrix-project-test-{}-{}.json", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)))
+    }
+
+    #[test]
+    fn loads_legacy_project_with_omitted_track_and_resolution_defaults() {
+        let path = temp_project_path();
+        std::fs::write(&path, r#"{"version":1,"name":"Existing project","media":[],"clips":[],"playhead":0.5}"#).unwrap();
+        let project = read_project_document(&path).unwrap();
+        let _ = std::fs::remove_file(path);
+        assert_eq!(project.name, "Existing project");
+        assert_eq!(project.video_tracks, 1);
+        assert_eq!(project.audio_tracks, 1);
+        assert_eq!(project.width, 1920);
+        assert_eq!(project.height, 1080);
+        assert_eq!(project.fps, 24);
+    }
+
+    #[test]
+    fn rejects_corrupt_project_json_with_an_error() {
+        let path = temp_project_path();
+        std::fs::write(&path, b"{broken").unwrap();
+        let result = read_project_document(&path);
+        let _ = std::fs::remove_file(path);
+        assert!(result.unwrap_err().contains("неверный файл проекта"));
+    }
+
+    #[test]
+    fn timecode_uses_the_project_frame_rate() {
+        assert_eq!(format_timecode(61.5, 30), "00:01:01:15");
+        assert_eq!(format_timecode(1.0, 24), "00:00:01:00");
+    }
 }
