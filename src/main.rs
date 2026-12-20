@@ -78,6 +78,11 @@ fn timeline_thumbnail_index(source_at: f64, duration: f64, frame_count: usize) -
     ((source_at.max(0.0) / duration * frame_count as f64).floor() as usize).min(frame_count - 1)
 }
 
+fn timeline_thumbnail_bucket(source_at: f64, duration: f64) -> i64 {
+    let at = source_at.clamp(0.0, (duration - 0.01).max(0.0));
+    (at / TIMELINE_THUMBNAIL_INTERVAL_SECS).floor() as i64
+}
+
 #[derive(Serialize, Deserialize)]
 struct ProjectDocument {
     version: u32,
@@ -116,6 +121,7 @@ enum AppEvent {
     Files(Vec<PathBuf>),
     Probed(PathBuf, Result<Media, String>),
     ThumbnailReady(u64, PathBuf, Result<Vec<Vec<u8>>, String>),
+    TimelineThumbnailReady(u64, PathBuf, i64, Result<Vec<u8>, String>),
     WaveformReady(u64, PathBuf, Result<Vec<u8>, String>),
     BrowserScanned(PathBuf, Vec<BrowserEntry>),
     ProjectsScanned(Vec<ProjectScanCard>),
@@ -130,6 +136,7 @@ enum AppEvent {
 enum BackgroundTask {
     Probe(u64, PathBuf),
     Thumbnail(u64, PathBuf, f64),
+    TimelineThumbnail(u64, PathBuf, f64, i64),
     Waveform(u64, PathBuf),
     ScanFolder(PathBuf),
     ScanProjects,
@@ -138,7 +145,8 @@ enum BackgroundTask {
 
 const THUMBNAIL_WIDTH: usize = 160;
 const THUMBNAIL_HEIGHT: usize = 90;
-const TIMELINE_THUMBNAIL_COUNT: usize = 6;
+const TIMELINE_THUMBNAIL_INTERVAL_SECS: f64 = 5.0;
+const MAX_TIMELINE_THUMBNAILS: usize = 180;
 const MAX_THUMBNAILS: usize = 180;
 
 #[derive(Clone, Copy)]
@@ -172,6 +180,10 @@ struct KadrixApp {
     pending_thumbnail_ids: HashSet<u64>,
     thumbnail_waiting: VecDeque<(u64, PathBuf, f64)>,
     thumbnail_order: VecDeque<u64>,
+    pending_timeline_thumbnail_keys: HashSet<(u64, i64)>,
+    failed_timeline_thumbnail_keys: HashSet<(u64, i64)>,
+    timeline_thumbnail_waiting: VecDeque<(u64, PathBuf, f64, i64)>,
+    timeline_thumbnail_order: VecDeque<(u64, i64)>,
     pending_waveform_ids: HashSet<u64>,
     waveform_waiting: VecDeque<(u64, PathBuf)>,
     browser_scan_in_flight: bool,
@@ -193,6 +205,7 @@ struct KadrixApp {
     timeline_texture: Option<egui::TextureHandle>,
     timeline_rgba: Option<Vec<u8>>,
     media_thumbnails: HashMap<u64, Vec<egui::TextureHandle>>,
+    timeline_thumbnails: HashMap<(u64, i64), egui::TextureHandle>,
     media_waveforms: HashMap<u64, egui::TextureHandle>,
     brand_icon: Option<egui::TextureHandle>,
     browser_path: PathBuf,
@@ -281,16 +294,20 @@ impl Default for KadrixApp {
                 let event = match task {
                     BackgroundTask::Probe(id, path) => AppEvent::Probed(path.clone(), media::probe(id, path)),
                     BackgroundTask::Thumbnail(id, path, duration) => {
-                        let result = (0..TIMELINE_THUMBNAIL_COUNT).map(|index| {
-                            let at = if duration > 0.01 {
-                                (duration * (index as f64 + 0.5) / TIMELINE_THUMBNAIL_COUNT as f64).min(duration - 0.01)
-                            } else { 0.0 };
-                            media::decode_frame(&path, at).and_then(|rgba| {
-                                let image = image::RgbaImage::from_raw(FRAME_WIDTH as u32, FRAME_HEIGHT as u32, rgba).ok_or_else(|| "неверный размер кадра миниатюры".to_owned())?;
-                                Ok(image::imageops::thumbnail(&image, THUMBNAIL_WIDTH as u32, THUMBNAIL_HEIGHT as u32).into_raw())
-                            })
-                        }).collect();
+                        let at = if duration > 0.01 { (duration * 0.08).min(duration - 0.01) } else { 0.0 };
+                        let result = media::decode_frame(&path, at).and_then(|rgba| {
+                            let image = image::RgbaImage::from_raw(FRAME_WIDTH as u32, FRAME_HEIGHT as u32, rgba).ok_or_else(|| "неверный размер кадра обложки".to_owned())?;
+                            Ok(vec![image::imageops::thumbnail(&image, THUMBNAIL_WIDTH as u32, THUMBNAIL_HEIGHT as u32).into_raw()])
+                        });
                         AppEvent::ThumbnailReady(id, path, result)
+                    }
+                    BackgroundTask::TimelineThumbnail(id, path, duration, bucket) => {
+                        let at = (bucket as f64 * TIMELINE_THUMBNAIL_INTERVAL_SECS + TIMELINE_THUMBNAIL_INTERVAL_SECS * 0.5).min((duration - 0.01).max(0.0));
+                        let result = media::decode_frame(&path, at).and_then(|rgba| {
+                            let image = image::RgbaImage::from_raw(FRAME_WIDTH as u32, FRAME_HEIGHT as u32, rgba).ok_or_else(|| "неверный размер кадра таймлайна".to_owned())?;
+                            Ok(image::imageops::thumbnail(&image, THUMBNAIL_WIDTH as u32, THUMBNAIL_HEIGHT as u32).into_raw())
+                        });
+                        AppEvent::TimelineThumbnailReady(id, path, bucket, result)
                     }
                     BackgroundTask::Waveform(id, path) => AppEvent::WaveformReady(id, path.clone(), media::decode_waveform(&path)),
                     BackgroundTask::ScanFolder(path) => AppEvent::BrowserScanned(path.clone(), scan_folder(&path)),
@@ -309,10 +326,10 @@ impl Default for KadrixApp {
         let browser_entries = Vec::new();
         let _ = background_tasks.try_send(BackgroundTask::ScanFolder(browser_path.clone()));
         Self {
-            events_tx, events_rx, background_tasks, wake_context, background_shutdown, probing_paths: HashSet::new(), pending_thumbnail_ids: HashSet::new(), thumbnail_waiting: VecDeque::new(), thumbnail_order: VecDeque::new(), pending_waveform_ids: HashSet::new(), waveform_waiting: VecDeque::new(), browser_scan_in_flight: true, project_scan_in_flight: false, frame_requests, frame_worker_started: false,
+            events_tx, events_rx, background_tasks, wake_context, background_shutdown, probing_paths: HashSet::new(), pending_thumbnail_ids: HashSet::new(), thumbnail_waiting: VecDeque::new(), thumbnail_order: VecDeque::new(), pending_timeline_thumbnail_keys: HashSet::new(), failed_timeline_thumbnail_keys: HashSet::new(), timeline_thumbnail_waiting: VecDeque::new(), timeline_thumbnail_order: VecDeque::new(), pending_waveform_ids: HashSet::new(), waveform_waiting: VecDeque::new(), browser_scan_in_flight: true, project_scan_in_flight: false, frame_requests, frame_worker_started: false,
             repaint_context: None, frame_tx, frame_rx,
             source_generation, timeline_generation, media: Vec::new(), clips: Vec::new(), markers: Vec::new(),
-            selected_media: None, selected_clip: None, transition_target: None, source_texture: None, timeline_texture: None, timeline_rgba: None, media_thumbnails: HashMap::new(), media_waveforms: HashMap::new(), brand_icon: None,
+            selected_media: None, selected_clip: None, transition_target: None, source_texture: None, timeline_texture: None, timeline_rgba: None, media_thumbnails: HashMap::new(), timeline_thumbnails: HashMap::new(), media_waveforms: HashMap::new(), brand_icon: None,
             browser_path, browser_entries, browser_tab: false, pending_browser_insert: HashMap::new(), pending_drag_path: None, pending_drop_positions: HashMap::new(), timeline_rect: None, pending_import_after_open: Vec::new(), missing_media: Vec::new(), relinking_media: None, source_playhead: 0.0, source_in: 0.0, source_out: 0.0, source_playing: false, source_stop: None, source_tick: Instant::now(), source_decode_elapsed: 0.0,
             next_id: 1, status: "Импортируйте видео или аудио из папки либо перетащите файл в окно.".into(),
             workspace: Workspace::Edit, active_preview: PreviewTarget::Timeline, playing: false, last_tick: Instant::now(), playhead: 0.0,
@@ -490,7 +507,7 @@ impl KadrixApp {
                     if !self.media.iter().any(|asset| asset.id == id && asset.path == path) { continue; }
                     self.pending_thumbnail_ids.remove(&id);
                     match result {
-                    Ok(frames) if frames.len() == TIMELINE_THUMBNAIL_COUNT && frames.iter().all(|rgba| rgba.len() == THUMBNAIL_WIDTH * THUMBNAIL_HEIGHT * 4) => {
+                    Ok(frames) if !frames.is_empty() && frames.iter().all(|rgba| rgba.len() == THUMBNAIL_WIDTH * THUMBNAIL_HEIGHT * 4) => {
                         let textures = frames.into_iter().enumerate().map(|(index, rgba)| {
                             let image = egui::ColorImage::from_rgba_unmultiplied([THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT], &rgba);
                             ctx.load_texture(format!("media-thumb-{id}-{index}"), image, egui::TextureOptions::LINEAR)
@@ -504,6 +521,24 @@ impl KadrixApp {
                     Err(error) => self.status = format!("Не удалось создать миниатюру: {error}"),
                 }
                     self.pump_thumbnail_tasks();
+                }
+                AppEvent::TimelineThumbnailReady(id, path, bucket, result) => {
+                    let key = (id, bucket);
+                    self.pending_timeline_thumbnail_keys.remove(&key);
+                    if self.media.iter().any(|asset| asset.id == id && asset.path == path) {
+                        match result {
+                            Ok(rgba) if rgba.len() == THUMBNAIL_WIDTH * THUMBNAIL_HEIGHT * 4 => {
+                                let image = egui::ColorImage::from_rgba_unmultiplied([THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT], &rgba);
+                                let texture = ctx.load_texture(format!("timeline-thumb-{id}-{bucket}"), image, egui::TextureOptions::LINEAR);
+                                if self.timeline_thumbnails.insert(key, texture).is_none() { self.timeline_thumbnail_order.push_back(key); }
+                                while self.timeline_thumbnail_order.len() > MAX_TIMELINE_THUMBNAILS {
+                                    if let Some(oldest) = self.timeline_thumbnail_order.pop_front() { self.timeline_thumbnails.remove(&oldest); }
+                                }
+                            }
+                            Ok(_) | Err(_) => { self.failed_timeline_thumbnail_keys.insert(key); }
+                        }
+                    }
+                    self.pump_timeline_thumbnail_tasks();
                 }
                 AppEvent::WaveformReady(id, path, result) => {
                     if !self.media.iter().any(|asset| asset.id == id && asset.path == path) { continue; }
@@ -549,6 +584,7 @@ impl KadrixApp {
                             self.video_tracks = project.video_tracks.clamp(1, 3);
                             self.audio_tracks = project.audio_tracks.clamp(1, 3);
                             self.media_thumbnails.clear();
+                            self.clear_timeline_thumbnail_cache(None);
                             self.thumbnail_order.clear();
                             self.pending_thumbnail_ids.clear();
                             self.thumbnail_waiting.clear();
@@ -591,6 +627,7 @@ impl KadrixApp {
                                 let has_audio = updated.has_audio;
                                 if let Some(asset) = self.media.iter_mut().find(|asset| asset.id == id) { *asset = updated; }
                                 self.media_thumbnails.remove(&id);
+                                self.clear_timeline_thumbnail_cache(Some(id));
                                 self.media_waveforms.remove(&id);
                                 if has_audio { self.request_waveform(id, new_path.clone()); }
                                 self.missing_media.retain(|(missing_id, _)| *missing_id != id);
@@ -1028,6 +1065,7 @@ impl KadrixApp {
                             self.project_dirty = true;
                             self.clips.retain(|clip| clip.media_id != id);
                             self.media_thumbnails.remove(&id);
+                            self.clear_timeline_thumbnail_cache(Some(id));
                             self.media_waveforms.remove(&id);
                             self.thumbnail_order.retain(|cached| *cached != id);
                             self.thumbnail_waiting.retain(|(queued, _, _)| *queued != id);
@@ -1139,6 +1177,43 @@ impl KadrixApp {
                 self.thumbnail_waiting.push_front((id, path, duration));
                 break;
             }
+        }
+    }
+
+    fn request_timeline_thumbnail(&mut self, id: u64, path: PathBuf, duration: f64, source_at: f64) {
+        let bucket = timeline_thumbnail_bucket(source_at, duration);
+        let key = (id, bucket);
+        if self.timeline_thumbnails.contains_key(&key)
+            || self.pending_timeline_thumbnail_keys.contains(&key)
+            || self.failed_timeline_thumbnail_keys.contains(&key) { return; }
+        if self.pending_timeline_thumbnail_keys.len() >= MAX_TIMELINE_THUMBNAILS { return; }
+        self.pending_timeline_thumbnail_keys.insert(key);
+        self.timeline_thumbnail_waiting.push_back((id, path, duration, bucket));
+        self.pump_timeline_thumbnail_tasks();
+    }
+
+    fn pump_timeline_thumbnail_tasks(&mut self) {
+        while let Some((id, path, duration, bucket)) = self.timeline_thumbnail_waiting.pop_front() {
+            if self.background_tasks.try_send(BackgroundTask::TimelineThumbnail(id, path.clone(), duration, bucket)).is_err() {
+                self.timeline_thumbnail_waiting.push_front((id, path, duration, bucket));
+                break;
+            }
+        }
+    }
+
+    fn clear_timeline_thumbnail_cache(&mut self, media_id: Option<u64>) {
+        if let Some(id) = media_id {
+            self.timeline_thumbnails.retain(|key, _| key.0 != id);
+            self.timeline_thumbnail_order.retain(|key| key.0 != id);
+            self.pending_timeline_thumbnail_keys.retain(|key| key.0 != id);
+            self.failed_timeline_thumbnail_keys.retain(|key| key.0 != id);
+            self.timeline_thumbnail_waiting.retain(|(queued_id, _, _, _)| *queued_id != id);
+        } else {
+            self.timeline_thumbnails.clear();
+            self.timeline_thumbnail_order.clear();
+            self.pending_timeline_thumbnail_keys.clear();
+            self.failed_timeline_thumbnail_keys.clear();
+            self.timeline_thumbnail_waiting.clear();
         }
     }
 
@@ -1616,6 +1691,7 @@ impl KadrixApp {
         let mut clip_action: Option<(u64, u8)> = None;
         let visible_end = self.timeline_offset + (rect.right() - left).max(0.0) as f64 / pps as f64;
         let clips_snapshot: Vec<Clip> = self.clips.iter().filter(|clip| clip.end() >= self.timeline_offset && clip.start <= visible_end && clip.track < track_count).cloned().collect();
+        let mut timeline_thumbnail_requests = Vec::new();
         for clip in &clips_snapshot {
             let track = clip.track.min(track_count - 1);
             let y = rect.top() + ruler_h + track as f32 * lane_h + 4.0;
@@ -1640,8 +1716,17 @@ impl KadrixApp {
                             let clip_offset = ((tile.center().x - clip_rect.left()) / pps).max(0.0) as f64;
                             let source_at = clip.source_in + clip_offset * clip.speed;
                             let frame_index = timeline_thumbnail_index(source_at, asset.duration, frames.len());
-                            if let Some(texture) = frames.get(frame_index) {
-                                image_painter.image(texture.id(), tile, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::from_white_alpha(190));
+                            let bucket = timeline_thumbnail_bucket(source_at, asset.duration);
+                            let key = (asset.id, bucket);
+                            if let Some(texture) = self.timeline_thumbnails.get(&key) {
+                                image_painter.image(texture.id(), tile, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::from_white_alpha(220));
+                            } else {
+                                if let Some(texture) = frames.get(frame_index) {
+                                    image_painter.image(texture.id(), tile, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::from_white_alpha(190));
+                                }
+                                if !self.pending_timeline_thumbnail_keys.contains(&key) && !self.failed_timeline_thumbnail_keys.contains(&key) {
+                                    timeline_thumbnail_requests.push((asset.id, asset.path.clone(), asset.duration, source_at));
+                                }
                             }
                             tile_x += tile_width;
                         }
@@ -1678,6 +1763,9 @@ impl KadrixApp {
                 if ui.button("⚡ Изменить скорость").clicked() { clip_action = Some((clip.id, 9)); ui.close_menu(); }
                 if ui.button("🗑 Удалить").clicked() { clip_action = Some((clip.id, 6)); ui.close_menu(); }
             });
+        }
+        for (media_id, path, duration, source_at) in timeline_thumbnail_requests {
+            self.request_timeline_thumbnail(media_id, path, duration, source_at);
         }
         let mut open_transition: Option<u64> = None;
         let mut adjacent_video_clips: Vec<&Clip> = self.clips.iter()
@@ -2076,7 +2164,7 @@ impl KadrixApp {
         self.project_name = "Новый проект".into();
         self.active_project_path = Some(unique_project_path(&self.project_name));
         self.media.clear(); self.clips.clear(); self.markers.clear(); self.next_id = 1;
-        self.media_thumbnails.clear(); self.thumbnail_order.clear(); self.thumbnail_waiting.clear(); self.pending_thumbnail_ids.clear();
+        self.media_thumbnails.clear(); self.clear_timeline_thumbnail_cache(None); self.thumbnail_order.clear(); self.thumbnail_waiting.clear(); self.pending_thumbnail_ids.clear();
         self.media_waveforms.clear(); self.waveform_waiting.clear(); self.pending_waveform_ids.clear();
         self.selected_media = None; self.selected_clip = None; self.active_preview = PreviewTarget::Timeline; self.timeline_texture = None; self.timeline_rgba = None;
         self.playhead = 0.0; self.timeline_offset = 0.0; self.video_tracks = 1; self.audio_tracks = 1;
@@ -2095,7 +2183,7 @@ impl KadrixApp {
         self.project_name = if name.is_empty() { "Новый проект".into() } else { name.to_owned() };
         self.width = width; self.height = height; self.fps = self.create_fps;
         self.media.clear(); self.clips.clear(); self.markers.clear(); self.next_id = 1;
-        self.media_thumbnails.clear(); self.thumbnail_order.clear(); self.thumbnail_waiting.clear(); self.pending_thumbnail_ids.clear();
+        self.media_thumbnails.clear(); self.clear_timeline_thumbnail_cache(None); self.thumbnail_order.clear(); self.thumbnail_waiting.clear(); self.pending_thumbnail_ids.clear();
         self.media_waveforms.clear(); self.waveform_waiting.clear(); self.pending_waveform_ids.clear();
         self.selected_media = None; self.selected_clip = None; self.active_preview = PreviewTarget::Timeline; self.timeline_texture = None; self.timeline_rgba = None;
         self.playhead = 0.0; self.timeline_offset = 0.0; self.video_tracks = 1; self.audio_tracks = 1;
@@ -2826,7 +2914,7 @@ fn main() -> eframe::Result<()> {
 
 #[cfg(test)]
 mod project_tests {
-    use super::{format_timecode, looks_like_project_file, next_marker_number, read_project_document, shift_audio_tracks_for_video_insertion, timeline_thumbnail_index, Clip, TimelineMarker};
+    use super::{format_timecode, looks_like_project_file, next_marker_number, read_project_document, shift_audio_tracks_for_video_insertion, timeline_thumbnail_bucket, timeline_thumbnail_index, Clip, TimelineMarker};
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -2881,6 +2969,9 @@ mod project_tests {
         assert_eq!(timeline_thumbnail_index(4.0, 10.0, 6), 2);
         assert_eq!(timeline_thumbnail_index(10.0, 10.0, 6), 5);
         assert_eq!(timeline_thumbnail_index(0.0, 0.0, 6), 0);
+        assert_eq!(timeline_thumbnail_bucket(4.9, 100.0), 0);
+        assert_eq!(timeline_thumbnail_bucket(5.0, 100.0), 1);
+        assert_eq!(timeline_thumbnail_bucket(100.0, 100.0), 19);
     }
 
     #[test]
