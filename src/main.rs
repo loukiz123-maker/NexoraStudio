@@ -145,7 +145,7 @@ impl Default for KadrixApp {
             next_id: 1, status: "Импортируйте видео или аудио из папки либо перетащите файл в окно.".into(),
             workspace: Workspace::Edit, playing: false, last_tick: Instant::now(), playhead: 0.0,
             playback_clip: None, playback_stop: None, audio_player: None, exporting: false,
- zoom: 1.0, timeline_offset: 0.0, video_tracks: 1, audio_tracks: 1, drag: None, media_drag: None, undo_stack: Vec::new(), redo_stack: Vec::new(),
+            snapping: true, zoom: 1.0, timeline_offset: 0.0, video_tracks: 1, audio_tracks: 1, drag: None, media_drag: None, undo_stack: Vec::new(), redo_stack: Vec::new(),
             project_name: "Новый проект".into(),
         }
     }
@@ -807,7 +807,7 @@ impl KadrixApp {
             let asset_name = self.media.iter().find(|asset| asset.id == clip.media_id).map(Media::name).unwrap_or_else(|| "Источник отсутствует".into());
             let tint = if track < self.video_tracks { Color32::from_rgb(48, 111, 132) } else { Color32::from_rgb(102, 82, 52) };
             painter.rect_filled(clip_rect, 3.0, tint);
-            painter.rect_stroke(clip_rect, 3.0, Stroke::new(if selected { 2.0 } else { 1.0 }, if selected { Color32::WHITE } else { tint.gamma_multiply(1.2) }), egui::StrokeKind::Inside);
+            painter.rect_stroke(clip_rect, 3.0, Stroke::new(if selected { 2.0_f32 } else { 1.0_f32 }, if selected { Color32::WHITE } else { tint.gamma_multiply(1.2_f32) }), egui::StrokeKind::Inside);
             painter.text(clip_rect.left_center() + Vec2::new(6.0, 0.0), Align2::LEFT_CENTER, asset_name, FontId::proportional(10.0), Color32::WHITE);
             let clip_response = ui.interact(clip_rect, ui.id().with(("clip-menu", clip.id)), Sense::click_and_drag());
             hit_rects.push((clip.id, clip_rect, clip_response.clone()));
