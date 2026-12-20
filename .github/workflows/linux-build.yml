@@ -34,7 +34,7 @@ jobs:
           import pathlib, re, sys
           lines = pathlib.Path(sys.argv[1]).read_text(errors="replace").splitlines()
           lines = [re.sub(r"\x1b\[[0-9;]*m", "", line) for line in lines]
-          marks = [i for i, line in enumerate(lines) if re.search(r"error\[E|error:|warning:", line, re.I)]
+          marks = [i for i, line in enumerate(lines) if re.search(r"error\[E|error:", line, re.I)]
           selected = sorted({j for i in marks for j in range(max(0, i - 4), min(len(lines), i + 7))})
           text = "\n".join(lines[j] for j in selected[-160:])
           encoded = text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
