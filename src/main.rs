@@ -4,7 +4,6 @@ use std::thread;
 use std::time::Instant;
 
 use eframe::egui::{self, Align, Align2, Color32, FontId, Layout, Pos2, Rect, Sense, Stroke, Vec2};
-use eframe::egui;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Page {
