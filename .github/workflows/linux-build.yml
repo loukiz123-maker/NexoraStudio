@@ -28,7 +28,7 @@ jobs:
           result=$?
           cat /tmp/kadrix-cargo-test.log
           if [ "$result" -ne 0 ]; then
-            tail -n 200 /tmp/kadrix-cargo-test.log | while IFS= read -r line; do echo "::error::$line"; done
+            python3 -c 'import pathlib,sys; text="\\n".join(pathlib.Path(sys.argv[1]).read_text(errors="replace").splitlines()[-200:]); print("::error title=Unit test diagnostics::" + text.replace("%","%25").replace("\\r","%0D").replace("\\n","%0A"))' /tmp/kadrix-cargo-test.log
           fi
           exit "$result"
       - name: Build release application
@@ -38,6 +38,6 @@ jobs:
           result=$?
           cat /tmp/kadrix-cargo-build.log
           if [ "$result" -ne 0 ]; then
-            tail -n 200 /tmp/kadrix-cargo-build.log | while IFS= read -r line; do echo "::error::$line"; done
+            python3 -c 'import pathlib,sys; text="\\n".join(pathlib.Path(sys.argv[1]).read_text(errors="replace").splitlines()[-200:]); print("::error title=Release build diagnostics::" + text.replace("%","%25").replace("\\r","%0D").replace("\\n","%0A"))' /tmp/kadrix-cargo-build.log
           fi
           exit "$result"
