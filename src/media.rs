@@ -502,7 +502,7 @@ pub fn render_mp4(clips: &[Clip], media: &[Media], width: u32, height: u32, fps:
                     match stderr.read(&mut buffer) {
                         Ok(0) | Err(_) => break,
                         Ok(count) => {
-                            let remaining = (64 * 1024).saturating_sub(kept.len());
+                            let remaining = (64_usize * 1024).saturating_sub(kept.len());
                             kept.extend_from_slice(&buffer[..count.min(remaining)]);
                         }
                     }
