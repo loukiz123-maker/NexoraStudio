@@ -7,10 +7,12 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
+
 pub const FRAME_WIDTH: usize = 640;
 pub const FRAME_HEIGHT: usize = 360;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Media {
     pub id: u64,
     pub path: PathBuf,
@@ -28,7 +30,7 @@ impl Media {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Clip {
     pub id: u64,
     pub media_id: u64,
@@ -41,6 +43,11 @@ pub struct Clip {
     pub brightness: f64,
     pub contrast: f64,
     pub saturation: f64,
+    pub lift: [f64; 3],
+    pub gamma: [f64; 3],
+    pub gain: [f64; 3],
+    pub title: String,
+    pub title_size: u32,
 }
 
 impl Clip {
@@ -55,11 +62,35 @@ pub enum PreviewTarget {
     Timeline,
 }
 
+#[derive(Clone, Copy, Default)]
+pub struct ColorGrade {
+    pub brightness: f32,
+    pub contrast: f32,
+    pub saturation: f32,
+    pub lift: [f32; 3],
+    pub gamma: [f32; 3],
+    pub gain: [f32; 3],
+}
+
+impl ColorGrade {
+    pub fn from_clip(clip: &Clip) -> Self {
+        Self {
+            brightness: clip.brightness as f32,
+            contrast: clip.contrast as f32,
+            saturation: clip.saturation as f32,
+            lift: clip.lift.map(|value| value as f32),
+            gamma: clip.gamma.map(|value| value as f32),
+            gain: clip.gain.map(|value| value as f32),
+        }
+    }
+}
+
 pub struct FrameRequest {
     pub target: PreviewTarget,
     pub path: PathBuf,
     pub at: f64,
     pub generation: u64,
+    pub grade: Option<ColorGrade>,
 }
 
 pub struct Frame {
@@ -134,7 +165,10 @@ pub fn start_frame_worker(
                 PreviewTarget::Timeline => timeline_generation.load(Ordering::Acquire),
             };
             if request.generation != active_generation { continue; }
-            let decoded = decode_frame(&request.path, request.at);
+            let decoded = decode_frame(&request.path, request.at).map(|mut rgba| {
+                if let Some(grade) = request.grade { apply_grade(&mut rgba, grade); }
+                rgba
+            });
             let latest_generation = match request.target {
                 PreviewTarget::Source => source_generation.load(Ordering::Acquire),
                 PreviewTarget::Timeline => timeline_generation.load(Ordering::Acquire),
@@ -173,6 +207,7 @@ pub fn start_playback_decoder(
     stopped: Arc<AtomicBool>,
     frames: SyncSender<Frame>,
     generation: u64,
+    grade: ColorGrade,
     wake: Arc<dyn Fn() + Send + Sync>,
 ) -> Result<(), String> {
     thread::Builder::new().name("kadrix-video-playback".into()).spawn(move || {
@@ -194,6 +229,7 @@ pub fn start_playback_decoder(
         while !stopped.load(Ordering::Acquire) {
             match stdout.read_exact(&mut rgba) {
                 Ok(()) => {
+                    apply_grade(&mut rgba, grade);
                     let _ = frames.try_send(Frame { target: PreviewTarget::Timeline, generation, rgba: rgba.clone() });
                     wake();
                 }
@@ -207,6 +243,30 @@ pub fn start_playback_decoder(
     Ok(())
 }
 
+fn apply_grade(rgba: &mut [u8], grade: ColorGrade) {
+    for pixel in rgba.chunks_exact_mut(4) {
+        let mut rgb = [pixel[0] as f32 / 255.0, pixel[1] as f32 / 255.0, pixel[2] as f32 / 255.0];
+        for value in &mut rgb { *value = ((*value - 0.5) * grade.contrast + 0.5 + grade.brightness).clamp(0.0, 1.0); }
+        let luma = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+        for value in &mut rgb { *value = (luma + (*value - luma) * grade.saturation).clamp(0.0, 1.0); }
+        let luma = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+        for channel in 0..3 {
+            let shadows = 1.0 - luma;
+            let highlights = luma;
+            let midtones = (1.0 - (2.0 * luma - 1.0).abs()).max(0.0);
+            rgb[channel] = (rgb[channel]
+                + grade.lift[channel] * shadows
+                + grade.gamma[channel] * midtones
+                + grade.gain[channel] * highlights).clamp(0.0, 1.0);
+            pixel[channel] = (rgb[channel] * 255.0).round() as u8;
+        }
+    }
+}
+
+fn escape_filter_path(path: &str) -> String {
+    path.replace('\\', "\\\\").replace('\'', "\\'").replace(':', "\\:").replace(',', "\\,")
+}
+
 pub fn render_mp4(clips: &[Clip], media: &[Media], destination: &Path) -> Result<String, String> {
     let mut video_clips: Vec<&Clip> = clips.iter()
         .filter(|clip| clip.track == 0 && media.iter().any(|asset| asset.id == clip.media_id && asset.has_video))
@@ -218,6 +278,7 @@ pub fn render_mp4(clips: &[Clip], media: &[Media], destination: &Path) -> Result
     let mut graph = String::new();
     let mut concat_pairs: Vec<String> = Vec::new();
     let mut input_count = 0_usize;
+    let mut title_files = Vec::<PathBuf>::new();
     let mut timeline_end = 0.0_f64;
     let mut segment_id = 0_usize;
 
@@ -248,8 +309,26 @@ pub fn render_mp4(clips: &[Clip], media: &[Media], destination: &Path) -> Result
         } else {
             format!("scale=trunc(iw*{:.4}/2)*2:trunc(ih*{:.4}/2)*2,pad=1920:1080:(ow-iw)/2:(oh-ih)/2", clip.scale, clip.scale)
         };
+        let balance = format!(
+            "colorbalance=rs={:.4}:gs={:.4}:bs={:.4}:rm={:.4}:gm={:.4}:bm={:.4}:rh={:.4}:gh={:.4}:bh={:.4}",
+            clip.lift[0], clip.lift[1], clip.lift[2], clip.gamma[0], clip.gamma[1], clip.gamma[2], clip.gain[0], clip.gain[1], clip.gain[2]
+        );
+        let title_filter = if clip.title.trim().is_empty() {
+            String::new()
+        } else {
+            let title_path = std::env::temp_dir().join(format!("kadrix-title-{}-{segment_id}.txt", std::process::id()));
+            std::fs::write(&title_path, clip.title.as_bytes()).map_err(|error| format!("не удалось создать файл титра: {error}"))?;
+            title_files.push(title_path.clone());
+            let path = escape_filter_path(&title_path.to_string_lossy());
+            let font = [
+                "/usr/share/fonts/TTF/DejaVuSans.ttf",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+            ].iter().find(|candidate| Path::new(candidate).exists()).map(|font| format!("fontfile='{font}':")).unwrap_or_default();
+            format!(",drawtext={font}textfile='{path}':fontcolor=white:fontsize={}:x=(w-text_w)/2:y=h*0.78:box=1:boxcolor=black@0.45:boxborderw=12:expansion=none", clip.title_size.clamp(12, 180))
+        };
         graph.push_str(&format!(
-            "[{input_id}:v:0]trim=start={:.4}:duration={:.4},setpts=PTS-STARTPTS,scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,{framing},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},fps=24,format=yuv420p[{video_label}];",
+            "[{input_id}:v:0]trim=start={:.4}:duration={:.4},setpts=PTS-STARTPTS,scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,{framing},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{title_filter},fps=24,format=yuv420p[{video_label}];",
             clip.source_in, clip.duration, clip.brightness, clip.contrast, clip.saturation
         ));
         if asset.has_audio {
@@ -284,7 +363,9 @@ pub fn render_mp4(clips: &[Clip], media: &[Media], destination: &Path) -> Result
         graph.push_str(&format!("[acat]{}amix=inputs={}:duration=first:dropout_transition=0:normalize=0[aout]", overlay_labels.concat(), overlay_labels.len() + 1));
     }
     args.extend(["-filter_complex".into(), graph, "-map".into(), "[vcat]".into(), "-map".into(), "[aout]".into(), "-c:v".into(), "libx264".into(), "-preset".into(), "medium".into(), "-crf".into(), "20".into(), "-c:a".into(), "aac".into(), "-b:a".into(), "192k".into(), "-movflags".into(), "+faststart".into(), destination.to_string_lossy().into_owned()]);
-    let output = Command::new("ffmpeg").args(args).output().map_err(|error| format!("не удалось запустить ffmpeg: {error}"))?;
+    let output_result = Command::new("ffmpeg").args(args).output();
+    for path in title_files { let _ = std::fs::remove_file(path); }
+    let output = output_result.map_err(|error| format!("не удалось запустить ffmpeg: {error}"))?;
     if !output.status.success() {
         return Err(format!("экспорт ffmpeg завершился с ошибкой: {}", String::from_utf8_lossy(&output.stderr).trim()));
     }
