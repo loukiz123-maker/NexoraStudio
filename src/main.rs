@@ -358,10 +358,10 @@ impl KadrixApp {
                     }
                     response.context_menu(|ui| {
                         if entry.is_dir {
-                            if ui.button("Открыть папку").clicked() { self.open_browser_folder(entry.path.clone()); ui.close(); }
+                            if ui.button("Открыть папку").clicked() { self.open_browser_folder(entry.path.clone()); ui.close_menu(); }
                         } else if is_media_path(&entry.path) {
-                            if ui.button("Импортировать в проект").clicked() { self.probe_paths(vec![entry.path.clone()]); ui.close(); }
-                            if ui.button("Показать в папке").clicked() { reveal_in_file_manager(&entry.path); ui.close(); }
+                            if ui.button("Импортировать в проект").clicked() { self.probe_paths(vec![entry.path.clone()]); ui.close_menu(); }
+                            if ui.button("Показать в папке").clicked() { reveal_in_file_manager(&entry.path); ui.close_menu(); }
                         }
                     });
                 }
@@ -401,21 +401,21 @@ impl KadrixApp {
                     if response.clicked() { self.select_source_media(id); }
                     if response.drag_started() { self.media_drag = Some(id); }
                     response.context_menu(|ui| {
-                        if ui.button("Открыть в мониторе источника").clicked() { self.select_source_media(id); ui.close(); }
-                        if ui.button("Добавить на V1 / A1").clicked() { self.add_media_to_timeline(id, 0, self.playhead); ui.close(); }
+                        if ui.button("Открыть в мониторе источника").clicked() { self.select_source_media(id); ui.close_menu(); }
+                        if ui.button("Добавить на V1 / A1").clicked() { self.add_media_to_timeline(id, 0, self.playhead); ui.close_menu(); }
                         if ui.button("Создать дорожку и добавить").clicked() {
                             if asset.has_video && self.video_tracks < 3 { self.video_tracks += 1; self.add_media_to_timeline(id, self.video_tracks - 1, self.playhead); }
                             else if !asset.has_video && self.audio_tracks < 3 { self.audio_tracks += 1; self.add_media_to_timeline(id, self.audio_tracks - 1, self.playhead); }
                             else { self.status = "Достигнут предел в три дорожки этого типа.".into(); }
-                            ui.close();
+                            ui.close_menu();
                         }
-                        if ui.button("Показать файл в папке").clicked() { reveal_in_file_manager(&asset.path); ui.close(); }
+                        if ui.button("Показать файл в папке").clicked() { reveal_in_file_manager(&asset.path); ui.close_menu(); }
                         if ui.button("Удалить из проекта").clicked() {
                             self.media.retain(|item| item.id != id);
                             self.clips.retain(|clip| clip.media_id != id);
                             self.media_thumbnails.remove(&id);
                             if self.selected_media == Some(id) { self.selected_media = None; self.source_texture = None; }
-                            ui.close();
+                            ui.close_menu();
                         }
                     });
                     if response.drag_stopped() && self.media_drag == Some(id) { /* таймлайн обработает отпускание */ }
@@ -812,13 +812,13 @@ impl KadrixApp {
             let clip_response = ui.interact(clip_rect, ui.id().with(("clip-menu", clip.id)), Sense::click_and_drag());
             hit_rects.push((clip.id, clip_rect, clip_response.clone()));
             clip_response.context_menu(|ui| {
-                if ui.button("Открыть в мониторе источника").clicked() { clip_action = Some((clip.id, 1)); ui.close(); }
-                if ui.button("Добавить аудиокопию на A1").clicked() { clip_action = Some((clip.id, 2)); ui.close(); }
-                if ui.button("Дублировать клип").clicked() { clip_action = Some((clip.id, 3)); ui.close(); }
-                if ui.button("Разрезать в позиции курсора").clicked() { clip_action = Some((clip.id, 4)); ui.close(); }
-                if ui.button("Удалить и сдвинуть остальные").clicked() { clip_action = Some((clip.id, 5)); ui.close(); }
-                if ui.button("Удалить клип").clicked() { clip_action = Some((clip.id, 6)); ui.close(); }
-                if ui.button("Показать исходник в папке").clicked() { clip_action = Some((clip.id, 7)); ui.close(); }
+                if ui.button("Открыть в мониторе источника").clicked() { clip_action = Some((clip.id, 1)); ui.close_menu(); }
+                if ui.button("Добавить аудиокопию на A1").clicked() { clip_action = Some((clip.id, 2)); ui.close_menu(); }
+                if ui.button("Дублировать клип").clicked() { clip_action = Some((clip.id, 3)); ui.close_menu(); }
+                if ui.button("Разрезать в позиции курсора").clicked() { clip_action = Some((clip.id, 4)); ui.close_menu(); }
+                if ui.button("Удалить и сдвинуть остальные").clicked() { clip_action = Some((clip.id, 5)); ui.close_menu(); }
+                if ui.button("Удалить клип").clicked() { clip_action = Some((clip.id, 6)); ui.close_menu(); }
+                if ui.button("Показать исходник в папке").clicked() { clip_action = Some((clip.id, 7)); ui.close_menu(); }
             });
         }
         if let Some((id, action)) = clip_action {
