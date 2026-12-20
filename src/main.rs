@@ -2263,7 +2263,10 @@ mod project_tests {
         std::fs::write(&path, b"{broken").unwrap();
         let result = read_project_document(&path);
         let _ = std::fs::remove_file(path);
-        assert!(result.unwrap_err().contains("неверный файл проекта"));
+        match result {
+            Err(error) => assert!(error.contains("неверный файл проекта")),
+            Ok(_) => panic!("повреждённый JSON не должен загружаться как проект"),
+        }
     }
 
     #[test]
