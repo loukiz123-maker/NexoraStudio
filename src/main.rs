@@ -1478,8 +1478,8 @@ impl KadrixApp {
         self.timeline_rect = Some(rect);
         let painter = ui.painter().with_clip_rect(rect);
         painter.rect_filled(rect, 3.0, Color32::from_rgb(22, 25, 29));
-        let label_width = 66.0;
-        let ruler_h = 22.0;
+        let label_width = 96.0;
+        let ruler_h = 28.0;
         let track_count = self.video_tracks + self.audio_tracks;
         let lane_h = ((rect.height() - ruler_h) / track_count as f32).max(24.0);
         let left = rect.left() + label_width;
@@ -1513,27 +1513,50 @@ impl KadrixApp {
             }
         }
         if ruler_response.drag_stopped() || ui.ctx().input(|input| input.pointer.any_released()) { self.timeline_scrubbing = false; }
-        let visible_seconds = ((rect.right() - left) / pps).ceil() as usize;
-        for second in (0..=visible_seconds).step_by(2) {
-            let x = left + second as f32 * pps;
-            painter.line_segment([Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())], Stroke::new(0.5_f32, Color32::from_gray(48)));
-            painter.text(Pos2::new(x + 3.0, rect.top() + 10.0), Align2::LEFT_CENTER, format!("{:.0}с", self.timeline_offset + second as f64), FontId::proportional(9.0), Color32::from_gray(145));
-        }
-        for marker in &self.markers {
-            let x = left + (marker.at - self.timeline_offset) as f32 * pps;
+        let major_step = [0.2_f64, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0]
+            .into_iter().find(|step| *step * pps >= 76.0).unwrap_or(600.0);
+        let minor_step = major_step / 5.0;
+        let ruler_visible_end = self.timeline_offset + (rect.right() - left) as f64 / pps as f64;
+        let first_tick = (self.timeline_offset / minor_step).floor() as i64;
+        let last_tick = (ruler_visible_end / minor_step).ceil() as i64;
+        for tick in first_tick..=last_tick {
+            let time = tick as f64 * minor_step;
+            let x = left + ((time - self.timeline_offset) as f32 * pps);
             if x < left || x > rect.right() { continue; }
-            let color = Color32::from_rgb(marker.color[0], marker.color[1], marker.color[2]);
-            painter.line_segment([Pos2::new(x, rect.top() + 2.0), Pos2::new(x, rect.bottom())], Stroke::new(1.4_f32, color));
-            painter.circle_filled(Pos2::new(x, rect.top() + 3.0), 4.0, color);
-            painter.text(Pos2::new(x + 5.0, rect.top() + 16.0), Align2::LEFT_CENTER, &marker.label, FontId::proportional(9.0), color);
+            let major = tick.rem_euclid(5) == 0;
+            let tick_height = if major { 8.0 } else { 4.0 };
+            painter.line_segment([Pos2::new(x, rect.top() + ruler_h - tick_height), Pos2::new(x, rect.top() + ruler_h)], Stroke::new(1.0_f32, if major { Color32::from_gray(150) } else { Color32::from_gray(95) }));
+            if major {
+                let label = if major_step < 1.0 { format!("{time:.1}s") } else if time < 60.0 { format!("{time:.0}s") } else { format!("{:02}:{:02}", (time / 60.0) as u64, time as u64 % 60) };
+                painter.text(Pos2::new(x + 4.0, rect.top() + 10.0), Align2::LEFT_CENTER, label, FontId::proportional(9.0), Color32::from_gray(175));
+            }
         }
+        painter.rect_filled(Rect::from_min_max(rect.min, Pos2::new(left, rect.top() + ruler_h)), 0.0, Color32::from_rgb(31, 35, 40));
+        painter.text(Pos2::new(rect.left() + 10.0, rect.top() + 10.0), Align2::LEFT_CENTER, "ВРЕМЯ", FontId::proportional(9.0), Color32::from_gray(145));
+        painter.line_segment([Pos2::new(left, rect.top()), Pos2::new(left, rect.bottom())], Stroke::new(1.0_f32, Color32::from_gray(62)));
         for track in 0..track_count {
             let y = rect.top() + ruler_h + track as f32 * lane_h;
             let lane = Rect::from_min_size(Pos2::new(rect.left(), y), Vec2::new(rect.width(), lane_h));
+            let header = Rect::from_min_size(Pos2::new(rect.left(), y), Vec2::new(label_width, lane_h));
             let is_video = track < self.video_tracks;
-            painter.rect_filled(lane, 0.0, if track % 2 == 0 { Color32::from_rgb(29, 33, 38) } else { Color32::from_rgb(26, 30, 34) });
+            let lane_fill = if track % 2 == 0 { Color32::from_rgb(29, 33, 38) } else { Color32::from_rgb(26, 30, 34) };
+            let accent = if is_video { Color32::from_rgb(62, 177, 205) } else { Color32::from_rgb(223, 165, 84) };
+            painter.rect_filled(lane, 0.0, lane_fill);
+            painter.rect_filled(header, 0.0, Color32::from_rgb(32, 36, 41));
+            painter.rect_filled(Rect::from_min_size(Pos2::new(rect.left() + 8.0, y + 10.0), Vec2::new(3.0, (lane_h - 20.0).max(6.0))), 2.0, accent);
             let label = if is_video { format!("V{}", track + 1) } else { format!("A{}", track - self.video_tracks + 1) };
-            painter.text(Pos2::new(rect.left() + 10.0, y + lane_h * 0.5), Align2::LEFT_CENTER, label, FontId::proportional(11.0), Color32::from_gray(170));
+            let kind = if is_video { "VIDEO" } else { "AUDIO" };
+            painter.text(Pos2::new(rect.left() + 18.0, y + lane_h * 0.5 - 6.0), Align2::LEFT_CENTER, label, FontId::proportional(12.0), Color32::WHITE);
+            painter.text(Pos2::new(rect.left() + 44.0, y + lane_h * 0.5 - 6.0), Align2::LEFT_CENTER, kind, FontId::proportional(8.0), Color32::from_gray(143));
+            painter.line_segment([Pos2::new(rect.left(), y + lane_h), Pos2::new(rect.right(), y + lane_h)], Stroke::new(1.0_f32, Color32::from_gray(45)));
+            painter.line_segment([Pos2::new(left, y), Pos2::new(left, y + lane_h)], Stroke::new(1.0_f32, Color32::from_gray(57)));
+        }
+        for tick in first_tick..=last_tick {
+            let time = tick as f64 * minor_step;
+            let x = left + ((time - self.timeline_offset) as f32 * pps);
+            if x < left || x > rect.right() { continue; }
+            let major = tick.rem_euclid(5) == 0;
+            painter.line_segment([Pos2::new(x, rect.top() + ruler_h), Pos2::new(x, rect.bottom())], Stroke::new(if major { 0.8_f32 } else { 0.5_f32 }, if major { Color32::from_gray(52) } else { Color32::from_gray(37) }));
         }
         let external_file_hovered = ui.ctx().input(|input| !input.raw.hovered_files.is_empty());
         let drag_pointer = ui.ctx().input(|input| input.pointer.hover_pos());
@@ -1628,8 +1651,20 @@ impl KadrixApp {
             } else if let Some(texture) = self.media.iter().find(|asset| asset.id == clip.media_id).and_then(|asset| self.media_waveforms.get(&asset.id)) {
                 painter.with_clip_rect(clip_rect).image(texture.id(), clip_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
             }
-            painter.rect_stroke(clip_rect, 3.0, Stroke::new(if selected { 2.0_f32 } else { 1.0_f32 }, if selected { Color32::WHITE } else { tint.gamma_multiply(1.2_f32) }), egui::StrokeKind::Inside);
-            painter.text(clip_rect.left_center() + Vec2::new(6.0, 0.0), Align2::LEFT_CENTER, asset_name, FontId::proportional(10.0), Color32::WHITE);
+            let label_height = clip_rect.height().min(16.0).max(10.0);
+            painter.rect_filled(Rect::from_min_size(clip_rect.min, Vec2::new(clip_rect.width(), label_height)), 2.0, Color32::from_black_alpha(150));
+            let clip_painter = painter.with_clip_rect(clip_rect);
+            clip_painter.text(clip_rect.left_center() + Vec2::new(6.0, -clip_rect.height() * 0.5 + label_height * 0.5), Align2::LEFT_CENTER, asset_name, FontId::proportional(9.0), Color32::WHITE);
+            if clip_rect.width() > 78.0 {
+                clip_painter.text(clip_rect.right_center() + Vec2::new(-5.0, -clip_rect.height() * 0.5 + label_height * 0.5), Align2::RIGHT_CENTER, format!("{:.1}s", clip.duration), FontId::proportional(8.0), Color32::from_gray(205));
+            }
+            painter.rect_stroke(clip_rect, 3.0, Stroke::new(if selected { 2.0_f32 } else { 1.0_f32 }, if selected { Color32::from_rgb(225, 245, 255) } else { tint.gamma_multiply(1.2_f32) }), egui::StrokeKind::Inside);
+            if selected && clip_rect.width() >= 12.0 {
+                for handle_x in [clip_rect.left() + 2.0, clip_rect.right() - 4.0] {
+                    let handle = Rect::from_min_size(Pos2::new(handle_x, clip_rect.center().y - 9.0), Vec2::new(2.0, 18.0_f32.min(clip_rect.height() - 8.0).max(6.0)));
+                    painter.rect_filled(handle, 1.0, Color32::WHITE);
+                }
+            }
             let clip_response = ui.interact(clip_rect, ui.id().with(("clip-menu", clip.id)), Sense::click_and_drag());
             hit_rects.push((clip.id, clip_rect, clip_response.clone()));
             if let Some(pointer) = ui.ctx().input(|input| input.pointer.hover_pos()).filter(|pointer| clip_rect.contains(*pointer)) {
@@ -1677,8 +1712,27 @@ impl KadrixApp {
                 _ => {}
             }
         }
+        for marker in &self.markers {
+            let x = left + (marker.at - self.timeline_offset) as f32 * pps;
+            if x < left || x > rect.right() { continue; }
+            let color = Color32::from_rgb(marker.color[0], marker.color[1], marker.color[2]);
+            painter.line_segment([Pos2::new(x, rect.top() + 2.0), Pos2::new(x, rect.bottom())], Stroke::new(1.4_f32, color));
+            painter.circle_filled(Pos2::new(x, rect.top() + 3.0), 4.0, color);
+            painter.text(Pos2::new(x + 5.0, rect.top() + 16.0), Align2::LEFT_CENTER, &marker.label, FontId::proportional(9.0), color);
+        }
         let play_x = left + (self.playhead - self.timeline_offset) as f32 * pps;
-        painter.line_segment([Pos2::new(play_x, rect.top()), Pos2::new(play_x, rect.bottom())], Stroke::new(1.5_f32, Color32::from_rgb(232, 91, 83)));
+        let playhead_color = Color32::from_rgb(245, 91, 84);
+        painter.line_segment([Pos2::new(play_x, rect.top()), Pos2::new(play_x, rect.bottom())], Stroke::new(1.5_f32, playhead_color));
+        if (left..=rect.right()).contains(&play_x) {
+            painter.add(egui::Shape::convex_polygon(
+                vec![Pos2::new(play_x - 6.0, rect.top()), Pos2::new(play_x + 6.0, rect.top()), Pos2::new(play_x, rect.top() + 9.0)],
+                playhead_color, Stroke::NONE,
+            ));
+            let badge_center_x = play_x.clamp(left + 43.0, rect.right() - 43.0);
+            let badge = Rect::from_center_size(Pos2::new(badge_center_x, rect.top() + ruler_h * 0.5), Vec2::new(82.0, 17.0));
+            painter.rect_filled(badge, 3.0, Color32::from_rgb(92, 42, 42));
+            painter.text(badge.center(), Align2::CENTER_CENTER, format_timecode(self.playhead, self.fps), FontId::monospace(9.0), Color32::WHITE);
+        }
         if let Some((clip_id, clip_rect, _)) = hit_rects.iter().find(|(_, _, clip_response)| clip_response.drag_started()) {
             if let Some(pointer) = ui.ctx().input(|input| input.pointer.interact_pos()) {
                 if clip_rect.contains(pointer) {
@@ -1748,7 +1802,7 @@ impl KadrixApp {
             }
         }
         if response.clicked() || hit_rects.iter().any(|(_, _, clip_response)| clip_response.clicked()) {
-            if let Some(pointer) = ui.ctx().input(|input| input.pointer.interact_pos()).filter(|pointer| pointer.y >= rect.top() + ruler_h) {
+            if let Some(pointer) = ui.ctx().input(|input| input.pointer.interact_pos()).filter(|pointer| pointer.y >= rect.top() + ruler_h && pointer.x >= left) {
                 self.playhead = (self.timeline_offset + ((pointer.x - left) / pps).max(0.0) as f64).max(0.0);
                 self.project_dirty = true;
                 if let Some((id, _, _)) = hit_rects.iter().find(|(_, clip_rect, _)| clip_rect.contains(pointer)) { self.selected_clip = Some(*id); }
@@ -1811,8 +1865,8 @@ impl KadrixApp {
 
     fn timeline_drop_target(&self, pointer: Pos2) -> Option<(usize, f64)> {
         let rect = self.timeline_rect?;
-        let label_width = 66.0;
-        let ruler_h = 22.0;
+        let label_width = 96.0;
+        let ruler_h = 28.0;
         let track_count = self.video_tracks + self.audio_tracks;
         if track_count == 0 || !rect.contains(pointer) || pointer.x < rect.left() + label_width || pointer.y < rect.top() + ruler_h { return None; }
         let lane_h = ((rect.height() - ruler_h) / track_count as f32).max(24.0);
