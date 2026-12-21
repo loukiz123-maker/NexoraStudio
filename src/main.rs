@@ -19,6 +19,25 @@ use media::{
 };
 use serde::{Deserialize, Serialize};
 
+/// Цветовые токены интерфейса (Stage 1). Все цвета виджетов и таймлайна
+/// должны браться отсюда, а не литералами `Color32::from_rgb` внутри виджетов.
+mod theme {
+    use eframe::egui::Color32;
+
+    pub const BG_APP: Color32 = Color32::from_rgb(18, 18, 20);
+    pub const BG_PANEL: Color32 = Color32::from_rgb(27, 27, 30);
+    pub const BG_RAISED: Color32 = Color32::from_rgb(36, 36, 41);
+    pub const BORDER: Color32 = Color32::from_rgb(48, 48, 54);
+    pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(232, 232, 236);
+    pub const TEXT_SECONDARY: Color32 = Color32::from_rgb(157, 157, 167);
+    pub const ACCENT: Color32 = Color32::from_rgb(76, 141, 255);
+    pub const PLAYHEAD: Color32 = Color32::from_rgb(255, 90, 95);
+    pub const CLIP_VIDEO: Color32 = Color32::from_rgb(62, 108, 158);
+    pub const CLIP_AUDIO: Color32 = Color32::from_rgb(46, 132, 102);
+    pub const WARNING: Color32 = Color32::from_rgb(229, 162, 58);
+    pub const ERROR: Color32 = Color32::from_rgb(229, 72, 77);
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Workspace {
     Media,
@@ -2741,10 +2760,10 @@ impl KadrixApp {
             ui.add_space(22.0);
             ui.horizontal(|ui| {
                 ui.label(
-                    egui::RichText::new("KS")
+                    egui::RichText::new("N")
                         .size(28.0)
                         .strong()
-                        .color(Color32::from_rgb(100, 195, 173)),
+                        .color(theme::ACCENT),
                 );
                 ui.vertical(|ui| {
                     ui.heading(format!("{} Мои проекты", icons::HOUSE));
@@ -3441,18 +3460,26 @@ impl KadrixApp {
             .exact_height(36.0)
             .frame(
                 egui::Frame::new()
-                    .fill(Color32::from_rgb(34, 38, 45))
+                    .fill(theme::BG_RAISED)
                     .inner_margin(egui::Margin::symmetric(10, 2)),
             )
             .show(ctx, |ui| {
                 ui.spacing_mut().button_padding = Vec2::new(9.0, 5.0);
                 ui.spacing_mut().item_spacing = Vec2::new(6.0, 0.0);
                 ui.horizontal_centered(|ui| {
+                    ui.label(
+                        egui::RichText::new("NexoraStudio")
+                            .size(13.5)
+                            .strong()
+                            .color(theme::TEXT_PRIMARY),
+                    )
+                    .on_hover_text("NexoraStudio · монтажный редактор");
+                    ui.separator();
                     ui.menu_button(
                         egui::RichText::new(format!("{}  Файл", icons::FILE))
                             .size(13.5)
                             .strong()
-                            .color(Color32::from_rgb(132, 190, 255)),
+                            .color(theme::TEXT_PRIMARY),
                         |ui| {
                             if ui.button(format!("{}  Проекты…", icons::FOLDER)).clicked()
                             {
@@ -3523,10 +3550,10 @@ impl KadrixApp {
                         },
                     );
                     ui.menu_button(
-                        egui::RichText::new("↶  Правка")
+                        egui::RichText::new(format!("{}  Правка", icons::ARROW_COUNTER_CLOCKWISE))
                             .size(13.5)
-                            .strong()
-                            .color(Color32::from_rgb(196, 166, 255)),
+                        .strong()
+                        .color(theme::TEXT_PRIMARY),
                         |ui| {
                             if ui.button("Отменить · Ctrl+Z").clicked() {
                                 self.undo();
@@ -3542,7 +3569,7 @@ impl KadrixApp {
                         egui::RichText::new(format!("{}  Монтаж", icons::SCISSORS))
                             .size(13.5)
                             .strong()
-                            .color(Color32::from_rgb(255, 190, 117)),
+                            .color(theme::TEXT_PRIMARY),
                         |ui| {
                             ui.menu_button("Инструменты таймлайна", |ui| {
                                 if ui.button("Разрезать выбранный клип · S").clicked()
@@ -3613,10 +3640,10 @@ impl KadrixApp {
                         },
                     );
                     ui.menu_button(
-                        egui::RichText::new("▦  Вид")
+                        egui::RichText::new(format!("{}  Вид", icons::SIDEBAR))
                             .size(13.5)
                             .strong()
-                            .color(Color32::from_rgb(111, 211, 184)),
+                            .color(theme::TEXT_PRIMARY),
                         |ui| {
                             let mut changed = false;
                             let mut media_visible = self.dock_state.as_ref().is_some_and(|state| {
@@ -3683,7 +3710,7 @@ impl KadrixApp {
                         egui::RichText::new(format!("{}  Настройки", icons::GEAR))
                             .size(13.5)
                             .strong()
-                            .color(Color32::from_rgb(203, 206, 215)),
+                            .color(theme::TEXT_PRIMARY),
                         |ui| {
                             if ui.button("Горячие клавиши…").clicked() {
                                 self.settings_window_open = true;
@@ -3702,16 +3729,28 @@ impl KadrixApp {
                         },
                     );
                     ui.menu_button(
-                        egui::RichText::new("ⓘ  Справка")
+                        egui::RichText::new(format!("{}  Справка", icons::INFO))
                             .size(13.5)
                             .strong()
-                            .color(Color32::from_rgb(180, 186, 198)),
+                            .color(theme::TEXT_PRIMARY),
                         |ui| {
                             ui.label("NexoraStudio · монтажный редактор");
                             ui.label("Горячие клавиши: Настройки → Горячие клавиши.");
                             ui.label("Fusion и Photo пока не реализованы.");
                         },
                     );
+                    ui.separator();
+                    let project_label = if self.project_dirty {
+                        format!("{}*", self.project_name)
+                    } else {
+                        self.project_name.clone()
+                    };
+                    ui.label(
+                        egui::RichText::new(project_label)
+                            .size(13.5)
+                            .color(theme::TEXT_SECONDARY),
+                    )
+                    .on_hover_text("Текущий проект");
                 });
             });
     }
@@ -6318,7 +6357,7 @@ impl KadrixApp {
         painter.rect_filled(
             Rect::from_min_max(rect.min, Pos2::new(left, rect.top() + ruler_h)),
             0.0,
-            Color32::from_rgb(31, 35, 40),
+            theme::BG_PANEL,
         );
         painter.text(
             Pos2::new(rect.left() + 10.0, rect.top() + 10.0),
@@ -6340,17 +6379,17 @@ impl KadrixApp {
                 Rect::from_min_size(Pos2::new(rect.left(), y), Vec2::new(label_width, lane_h));
             let is_video = track < self.video_tracks;
             let lane_fill = if track % 2 == 0 {
-                Color32::from_rgb(29, 33, 38)
+                theme::BG_PANEL
             } else {
-                Color32::from_rgb(26, 30, 34)
+                theme::BG_APP
             };
             let accent = if is_video {
-                Color32::from_rgb(62, 177, 205)
+                theme::CLIP_VIDEO
             } else {
-                Color32::from_rgb(223, 165, 84)
+                theme::CLIP_AUDIO
             };
             painter.rect_filled(lane, 0.0, lane_fill);
-            painter.rect_filled(header, 0.0, Color32::from_rgb(32, 36, 41));
+            painter.rect_filled(header, 0.0, theme::BG_RAISED);
             let control = media::control_for(&self.tracks, track);
             if control.locked {
                 painter.rect_filled(
@@ -6715,9 +6754,9 @@ impl KadrixApp {
                 .map(Media::name)
                 .unwrap_or_else(|| "Источник отсутствует".into());
             let tint = if track < self.video_tracks {
-                Color32::from_rgb(48, 111, 132)
+                theme::CLIP_VIDEO
             } else {
-                Color32::from_rgb(102, 82, 52)
+                theme::CLIP_AUDIO
             };
             let tint = if self.track_locked(track) {
                 tint.gamma_multiply(0.55)
@@ -7129,7 +7168,7 @@ impl KadrixApp {
             }
         }
         let play_x = left + (self.playhead - self.timeline_offset) as f32 * pps;
-        let playhead_color = Color32::from_rgb(245, 91, 84);
+        let playhead_color = theme::PLAYHEAD;
         painter.line_segment(
             [
                 Pos2::new(play_x, rect.top()),
@@ -9989,12 +10028,13 @@ fn main() -> eframe::Result<()> {
             cc.egui_ctx.set_fonts(fonts);
             egui_extras::install_image_loaders(&cc.egui_ctx);
             let mut visuals = egui::Visuals::dark();
-            visuals.panel_fill = Color32::from_rgb(29, 32, 37);
-            visuals.window_fill = Color32::from_rgb(29, 32, 37);
-            visuals.extreme_bg_color = Color32::from_rgb(18, 20, 23);
-            visuals.widgets.inactive.bg_fill = Color32::from_rgb(43, 47, 53);
-            visuals.widgets.hovered.bg_fill = Color32::from_rgb(56, 65, 71);
-            visuals.widgets.active.bg_fill = Color32::from_rgb(46, 112, 101);
+            visuals.panel_fill = theme::BG_PANEL;
+            visuals.window_fill = theme::BG_RAISED;
+            visuals.extreme_bg_color = theme::BG_APP;
+            visuals.selection.bg_fill = theme::ACCENT;
+            visuals.widgets.inactive.bg_fill = theme::BG_RAISED;
+            visuals.widgets.hovered.bg_fill = theme::BORDER;
+            visuals.widgets.active.bg_fill = theme::ACCENT;
             cc.egui_ctx.set_visuals(visuals);
             Ok(Box::new(KadrixApp::default()))
         }),
