@@ -2028,7 +2028,7 @@ fn shortcut_key(name: &str) -> Option<egui::Key> {
 
 impl eframe::App for KadrixApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        ctx.set_zoom_factor(self.editor_settings.ui_scale.clamp(0.8, 1.5));
+        ctx.set_zoom_factor(self.editor_settings.ui_scale.clamp(0.8, 2.0));
         self.repaint_context = Some(ctx.clone());
         if let Ok(mut wake) = self.wake_context.lock() {
             *wake = Some(ctx.clone());
@@ -3359,7 +3359,7 @@ impl KadrixApp {
                 ui.label(egui::RichText::new("Перетаскивайте вкладки, чтобы стыковать панели; вынесите вкладку за область редактора, чтобы сделать её плавающей. Компоновка сохраняется.").small().color(Color32::GRAY));
                 ui.horizontal(|ui| {
                     ui.label("Масштаб интерфейса");
-                    changed |= ui.add(egui::Slider::new(&mut self.editor_settings.ui_scale, 0.8..=1.5).show_value(true)).changed();
+                    changed |= ui.add(egui::Slider::new(&mut self.editor_settings.ui_scale, 0.8..=2.0).show_value(true)).changed();
                 });
                 if ui.button("Сбросить компоновку").on_hover_text("Вернуть исходное расположение и размеры док-панелей").clicked() {
                     self.reset_editor_layout();
@@ -10002,6 +10002,31 @@ fn format_timecode(seconds: f64, fps: u32) -> String {
     )
 }
 
+const NOTO_SANS: &[u8] = include_bytes!("../assets/fonts/NotoSans-Regular.ttf");
+
+/// Шрифты приложения: Noto Sans (OFL, кириллица) первым в пропорциональном
+/// семействе и фолбэком в моноширинном; иконки Phosphor остаются в списке
+/// фолбэком для своих PUA-глифов.
+fn bundled_font_definitions() -> egui::FontDefinitions {
+    let mut fonts = egui::FontDefinitions::default();
+    fonts.font_data.insert(
+        "NotoSans".to_owned(),
+        egui::FontData::from_static(NOTO_SANS).into(),
+    );
+    fonts
+        .families
+        .entry(egui::FontFamily::Proportional)
+        .or_default()
+        .insert(0, egui::FontFamily::Name("NotoSans".to_owned()));
+    fonts
+        .families
+        .entry(egui::FontFamily::Monospace)
+        .or_default()
+        .push(egui::FontFamily::Name("NotoSans".to_owned()));
+    egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
+    fonts
+}
+
 fn main() -> eframe::Result<()> {
     let mut options = eframe::NativeOptions::default();
     let mut viewport = options
@@ -10023,9 +10048,7 @@ fn main() -> eframe::Result<()> {
         "NexoraStudio",
         options,
         Box::new(|cc| {
-            let mut fonts = egui::FontDefinitions::default();
-            egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
-            cc.egui_ctx.set_fonts(fonts);
+            cc.egui_ctx.set_fonts(bundled_font_definitions());
             egui_extras::install_image_loaders(&cc.egui_ctx);
             let mut visuals = egui::Visuals::dark();
             visuals.panel_fill = theme::BG_PANEL;
@@ -11604,5 +11627,22 @@ mod project_tests {
             },
         ];
         assert_eq!(next_marker_number(&markers), 1);
+    }
+
+    #[test]
+    fn bundled_noto_sans_loads_and_is_first_proportional_font() {
+        let data = egui::FontData::from_static(super::NOTO_SANS);
+        assert!(data.load().is_ok(), "bundled Noto Sans must parse");
+        let fonts = super::bundled_font_definitions();
+        assert!(fonts.font_data.contains_key("NotoSans"));
+        let proportional = &fonts.families[&egui::FontFamily::Proportional];
+        assert!(
+            matches!(&proportional[0], egui::FontFamily::Name(name) if name == "NotoSans"),
+            "Noto Sans must be the first proportional font"
+        );
+        let monospace = &fonts.families[&egui::FontFamily::Monospace];
+        assert!(monospace
+            .iter()
+            .any(|f| matches!(f, egui::FontFamily::Name(name) if name == "NotoSans")));
     }
 }
