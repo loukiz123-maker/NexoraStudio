@@ -56,6 +56,8 @@ pub struct Media {
     pub fps: f64,
     pub has_video: bool,
     pub has_audio: bool,
+    #[serde(default)]
+    pub favorite: bool,
 }
 
 impl Media {
@@ -92,16 +94,18 @@ impl EffectPreset {
         }
     }
 
-    fn ffmpeg_filter(self) -> &'static str {
+    fn ffmpeg_filter(self, intensity: f64) -> String {
+        let amount = if intensity.is_finite() { intensity.clamp(0.0, 1.0) } else { 0.0 };
+        if amount <= 0.0001 { return String::new(); }
         match self {
-            Self::None => "",
-            Self::Monochrome => ",hue=s=0",
-            Self::WarmFilm => ",colorbalance=rs=0.08:gs=0.02:bs=-0.08:rm=0.05:gm=0.01:bm=-0.05",
-            Self::CoolTone => ",colorbalance=rs=-0.06:gs=0.01:bs=0.08:rm=-0.03:gm=0.01:bm=0.05",
-            Self::Vintage => ",curves=preset=vintage",
-            Self::Vignette => ",vignette=PI/5",
-            Self::Sharpen => ",unsharp=5:5:0.65:5:5:0.0",
-            Self::SoftFocus => ",gblur=sigma=1.1",
+            Self::None => String::new(),
+            Self::Monochrome => format!(",hue=s={:.3}", 1.0 - amount),
+            Self::WarmFilm => format!(",colorbalance=rs={:.4}:gs={:.4}:bs={:.4}:rm={:.4}:gm={:.4}:bm={:.4}", 0.08 * amount, 0.02 * amount, -0.08 * amount, 0.05 * amount, 0.01 * amount, -0.05 * amount),
+            Self::CoolTone => format!(",colorbalance=rs={:.4}:gs={:.4}:bs={:.4}:rm={:.4}:gm={:.4}:bm={:.4}", -0.06 * amount, 0.01 * amount, 0.08 * amount, -0.03 * amount, 0.01 * amount, 0.05 * amount),
+            Self::Vintage => format!(",eq=brightness={:.4}:contrast={:.4}:saturation={:.4}", 0.03 * amount, 1.0 + 0.18 * amount, 1.0 - 0.25 * amount),
+            Self::Vignette => format!(",vignette=angle={:.4}", std::f64::consts::PI * amount / 5.0),
+            Self::Sharpen => format!(",unsharp=5:5:{:.3}:5:5:0.0", 0.65 * amount),
+            Self::SoftFocus => format!(",gblur=sigma={:.3}", 1.1 * amount),
         }
     }
 }
@@ -129,6 +133,8 @@ pub struct Clip {
     pub saturation: f64,
     #[serde(default)]
     pub effect: EffectPreset,
+    #[serde(default = "default_effect_intensity")]
+    pub effect_intensity: f64,
     pub lift: [f64; 3],
     pub gamma: [f64; 3],
     pub gain: [f64; 3],
@@ -141,6 +147,19 @@ pub struct Clip {
 }
 
 fn default_transition_duration() -> f64 { 0.5 }
+fn default_effect_intensity() -> f64 { 1.0 }
+
+pub fn audio_transition_gain_filter(duration: f64, elapsed: f64, fade_in: f64, fade_out: f64) -> String {
+    let duration = if duration.is_finite() { duration.max(0.0) } else { 0.0 };
+    let elapsed = if elapsed.is_finite() { elapsed.max(0.0) } else { 0.0 };
+    let fade_in = if fade_in.is_finite() { fade_in.max(0.0) } else { 0.0 };
+    let fade_out = if fade_out.is_finite() { fade_out.max(0.0) } else { 0.0 };
+    if fade_in <= 0.0001 && fade_out <= 0.0001 { return String::new(); }
+    let mut gain = "1".to_owned();
+    if fade_in > 0.0001 { gain = format!("min({gain},({elapsed:.4}+t)/{fade_in:.4})"); }
+    if fade_out > 0.0001 { gain = format!("min({gain},({duration:.4}-{elapsed:.4}-t)/{fade_out:.4})"); }
+    format!(",volume='max(0,{gain})'")
+}
 
 fn default_speed() -> f64 { 1.0 }
 
@@ -299,7 +318,7 @@ pub fn probe(id: u64, path: PathBuf) -> Result<Media, String> {
     if !has_video && !has_audio {
         return Err("файл не содержит видео- или аудиопотока".to_owned());
     }
-    Ok(Media { id, path, duration, width, height, fps, has_video, has_audio })
+    Ok(Media { id, path, duration, width, height, fps, has_video, has_audio, favorite: false })
 }
 
 fn parse_rate(value: &str) -> f64 {
@@ -420,7 +439,7 @@ pub fn compose_preview_frame(layers: &[PreviewLayer]) -> Result<Vec<u8>, String>
             let gain = layer.transition_gain.clamp(0.0, 1.0);
             format!(",lutrgb=a='val*{gain:.4}'")
         } else { String::new() };
-        let effect_filter = layer.clip.effect.ffmpeg_filter();
+        let effect_filter = layer.clip.effect.ffmpeg_filter(layer.clip.effect_intensity);
         let title_filter = if layer.clip.title.trim().is_empty() {
             String::new()
         } else {
@@ -498,7 +517,7 @@ pub fn start_playback_decoder(
             if layer.fade_out > 0.0 {
                 transition_filter.push_str(&format!(",fade=t=out:st={:.4}:d={:.4}:alpha=1", layer.clip.duration - layer.fade_out - layer.elapsed, layer.fade_out));
             }
-            let effect_filter = layer.clip.effect.ffmpeg_filter();
+            let effect_filter = layer.clip.effect.ffmpeg_filter(layer.clip.effect_intensity);
             let title_filter = if layer.clip.title.trim().is_empty() {
                 String::new()
             } else {
@@ -602,7 +621,15 @@ fn select_overlay_video_clips<'a>(clips: &'a [Clip], media: &[Media], video_trac
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
-    use super::{apply_grade, escape_filter_path, select_overlay_video_clips, timeline_content_duration, Clip, ColorGrade, EffectPreset, FrameRequest, FrameRequestQueue, Media, PreviewTarget, RenderProfile, FRAME_HEIGHT, FRAME_WIDTH};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use super::{apply_grade, escape_filter_path, publish_export_file, select_overlay_video_clips, timeline_content_duration, Clip, ColorGrade, EffectPreset, FrameRequest, FrameRequestQueue, Media, PreviewTarget, RenderProfile, FRAME_HEIGHT, FRAME_WIDTH};
+
+    #[test]
+    fn legacy_media_defaults_favorite_to_false() {
+        let json = r#"{"id":1,"path":"clip.mp4","duration":2.0,"width":1920,"height":1080,"fps":24.0,"has_video":true,"has_audio":false}"#;
+        let media: Media = serde_json::from_str(json).unwrap();
+        assert!(!media.favorite);
+    }
 
     #[test]
     fn neutral_grade_preserves_rgba_pixels() {
@@ -634,14 +661,19 @@ mod tests {
         Clip {
             id, media_id, track, start, source_in: 0.0, duration: 2.0, speed: 1.0,
             volume: 1.0, scale: 1.0, transform_x: 0.0, transform_y: 0.0,
-            rotation: 0.0, brightness: 0.0, contrast: 1.0, saturation: 1.0, effect: EffectPreset::None,
+            rotation: 0.0, brightness: 0.0, contrast: 1.0, saturation: 1.0, effect: EffectPreset::None, effect_intensity: 1.0,
             lift: [0.0; 3], gamma: [0.0; 3], gain: [0.0; 3], title: String::new(), title_size: 64,
             transition_in: false, transition_duration: 0.5,
         }
     }
 
     fn test_media(id: u64, has_video: bool) -> Media {
-        Media { id, path: PathBuf::from(format!("sample-{id}.mp4")), duration: 8.0, width: 1920, height: 1080, fps: 30.0, has_video, has_audio: true }
+        Media { id, path: PathBuf::from(format!("sample-{id}.mp4")), duration: 8.0, width: 1920, height: 1080, fps: 30.0, has_video, has_audio: true, favorite: false }
+    }
+
+    fn temp_export_test_dir() -> PathBuf {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        std::env::temp_dir().join(format!("kadrix-export-test-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)))
     }
 
     #[test]
@@ -651,6 +683,26 @@ mod tests {
         assert!(!clip.transition_in);
         assert_eq!(clip.transition_duration, 0.5);
         assert_eq!(clip.effect, EffectPreset::None);
+        assert_eq!(clip.effect_intensity, 1.0);
+    }
+
+    #[test]
+    fn audio_transition_filter_applies_bounded_fades_and_ignores_invalid_durations() {
+        let filter = super::audio_transition_gain_filter(4.0, 0.0, 0.5, 0.75);
+        assert!(filter.contains("(0.0000+t)/0.5000"));
+        assert!(filter.contains("(4.0000-0.0000-t)/0.7500"));
+        assert!(filter.starts_with(",volume='max(0,"));
+        assert_eq!(super::audio_transition_gain_filter(3.0, 0.0, 0.0, 0.0), "");
+        assert_eq!(super::audio_transition_gain_filter(3.0, 0.0, f64::NAN, f64::INFINITY), "");
+    }
+
+    #[test]
+    fn effect_intensity_scales_filters_and_handles_invalid_values() {
+        assert_eq!(EffectPreset::Monochrome.ffmpeg_filter(0.0), "");
+        assert_eq!(EffectPreset::Monochrome.ffmpeg_filter(1.0), ",hue=s=0.000");
+        assert_eq!(EffectPreset::Monochrome.ffmpeg_filter(f64::NAN), "");
+        assert_eq!(EffectPreset::Monochrome.ffmpeg_filter(2.0), ",hue=s=0.000");
+        assert_eq!(EffectPreset::Monochrome.ffmpeg_filter(0.5), ",hue=s=0.500");
     }
 
     #[test]
@@ -664,6 +716,57 @@ mod tests {
     }
 
     #[test]
+    fn export_staging_path_is_a_unique_mp4_sibling() {
+        let destination = PathBuf::from("/tmp/final-render.mp4");
+        let first = super::export_staging_path(&destination);
+        let second = super::export_staging_path(&destination);
+        assert_ne!(first, destination);
+        assert_ne!(first, second);
+        assert_eq!(first.parent(), destination.parent());
+        assert_eq!(first.extension().and_then(|extension| extension.to_str()), Some("mp4"));
+    }
+
+    #[test]
+    fn staging_reservation_never_reuses_or_truncates_an_existing_file() {
+        let directory = temp_export_test_dir();
+        std::fs::create_dir_all(&directory).unwrap();
+        let destination = directory.join("final.mp4");
+        let first = super::reserve_export_staging_file(&destination).unwrap();
+        std::fs::write(&first, b"reserved by first job").unwrap();
+        let second = super::reserve_export_staging_file(&destination).unwrap();
+        assert_ne!(first, second);
+        assert_eq!(std::fs::read(&first).unwrap(), b"reserved by first job");
+        assert!(second.is_file());
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn failed_export_publication_preserves_existing_output() {
+        let directory = temp_export_test_dir();
+        std::fs::create_dir_all(&directory).unwrap();
+        let destination = directory.join("final.mp4");
+        let missing_stage = directory.join("missing.tmp.mp4");
+        std::fs::write(&destination, b"previous export").unwrap();
+        assert!(publish_export_file(&missing_stage, &destination).is_err());
+        assert_eq!(std::fs::read(&destination).unwrap(), b"previous export");
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn successful_export_publication_replaces_destination_atomically() {
+        let directory = temp_export_test_dir();
+        std::fs::create_dir_all(&directory).unwrap();
+        let destination = directory.join("final.mp4");
+        let staged = directory.join("staged.tmp.mp4");
+        std::fs::write(&destination, b"previous export").unwrap();
+        std::fs::write(&staged, b"new export").unwrap();
+        publish_export_file(&staged, &destination).unwrap();
+        assert_eq!(std::fs::read(&destination).unwrap(), b"new export");
+        assert!(!staged.exists());
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
     fn effect_presets_serialize_stably_and_have_safe_filters() {
         let effects = [EffectPreset::None, EffectPreset::Monochrome, EffectPreset::WarmFilm, EffectPreset::CoolTone, EffectPreset::Vintage, EffectPreset::Vignette, EffectPreset::Sharpen, EffectPreset::SoftFocus];
         for effect in effects {
@@ -671,7 +774,7 @@ mod tests {
             let decoded: EffectPreset = serde_json::from_str(&json).unwrap();
             assert_eq!(decoded, effect);
             assert!(!effect.label().is_empty());
-            assert!(!effect.ffmpeg_filter().contains(';'));
+            assert!(!effect.ffmpeg_filter(0.7).contains(';'));
         }
     }
 
@@ -711,6 +814,29 @@ impl Drop for TempFileCleanup {
     fn drop(&mut self) { for path in self.0.drain(..) { let _ = std::fs::remove_file(path); } }
 }
 
+fn export_staging_path(destination: &Path) -> PathBuf {
+    static NEXT_EXPORT_ID: AtomicU64 = AtomicU64::new(0);
+    let sequence = NEXT_EXPORT_ID.fetch_add(1, Ordering::Relaxed);
+    let staged_name = format!(".nexora-export-{}-{sequence}.tmp.mp4", std::process::id());
+    destination.parent().unwrap_or_else(|| Path::new(".")).join(staged_name)
+}
+
+fn reserve_export_staging_file(destination: &Path) -> std::io::Result<PathBuf> {
+    for _ in 0..100 {
+        let candidate = export_staging_path(destination);
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&candidate) {
+            Ok(_) => return Ok(candidate),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "не удалось зарезервировать уникальный временный файл экспорта"))
+}
+
+fn publish_export_file(staged: &Path, destination: &Path) -> std::io::Result<()> {
+    std::fs::rename(staged, destination)
+}
+
 pub fn render_mp4(clips: &[Clip], media: &[Media], width: u32, height: u32, fps: u32, video_tracks: usize, audio_tracks: usize, profile: RenderProfile, destination: &Path, process_slot: Arc<Mutex<Option<Child>>>, cancel: Arc<AtomicBool>) -> Result<String, String> {
     let width = width.clamp(320, 7680);
     let height = height.clamp(320, 4320);
@@ -726,7 +852,9 @@ pub fn render_mp4(clips: &[Clip], media: &[Media], width: u32, height: u32, fps:
     let mut graph = String::new();
     let mut concat_pairs: Vec<String> = Vec::new();
     let mut input_count = 0_usize;
-    let mut temp_files = TempFileCleanup(Vec::new());
+    let staged_destination = reserve_export_staging_file(destination)
+        .map_err(|error| format!("не удалось создать временный файл экспорта рядом с назначением: {error}"))?;
+    let mut temp_files = TempFileCleanup(vec![staged_destination.clone()]);
     let mut timeline_end = 0.0_f64;
     let mut segment_id = 0_usize;
 
@@ -766,7 +894,7 @@ pub fn render_mp4(clips: &[Clip], media: &[Media], width: u32, height: u32, fps:
             "colorbalance=rs={:.4}:gs={:.4}:bs={:.4}:rm={:.4}:gm={:.4}:bm={:.4}:rh={:.4}:gh={:.4}:bh={:.4}",
             clip.lift[0], clip.lift[1], clip.lift[2], clip.gamma[0], clip.gamma[1], clip.gamma[2], clip.gain[0], clip.gain[1], clip.gain[2]
         );
-        let effect_filter = clip.effect.ffmpeg_filter();
+        let effect_filter = clip.effect.ffmpeg_filter(clip.effect_intensity);
         let title_filter = if clip.title.trim().is_empty() {
             String::new()
         } else {
@@ -793,7 +921,8 @@ pub fn render_mp4(clips: &[Clip], media: &[Media], width: u32, height: u32, fps:
             clip.source_in, clip.duration * clip.speed, clip.speed, clip.brightness, clip.contrast, clip.saturation
         ));
         if asset.has_audio {
-            graph.push_str(&format!("[{input_id}:a:0]atrim=start={:.4}:duration={:.4},asetpts=PTS-STARTPTS,atempo={:.4},aresample=48000,apad,atrim=duration={:.4},volume={:.4}[{audio_label}];", clip.source_in, clip.duration * clip.speed, clip.speed.clamp(0.5, 2.0), clip.duration, clip.volume));
+            let audio_transition = if clip.track == 0 { audio_transition_gain_filter(clip.duration, 0.0, fade_in, fade_out) } else { String::new() };
+            graph.push_str(&format!("[{input_id}:a:0]atrim=start={:.4}:duration={:.4},asetpts=PTS-STARTPTS,atempo={:.4},aresample=48000,apad,atrim=duration={:.4},volume={:.4}{audio_transition}[{audio_label}];", clip.source_in, clip.duration * clip.speed, clip.speed.clamp(0.5, 2.0), clip.duration, clip.volume));
         } else {
             graph.push_str(&format!("anullsrc=r=48000:cl=stereo,atrim=duration={:.4}[{audio_label}];", clip.duration));
         }
@@ -847,7 +976,7 @@ pub fn render_mp4(clips: &[Clip], media: &[Media], width: u32, height: u32, fps:
             let offset_y = clip.transform_y * height as f64 / 100.0;
             format!(",pad={}:{}:{}:{}:color=black@0,rotate={:.5}*PI/180:ow={}:oh={}:c=black@0,crop={}:{}:{:.2}:{:.2}", width * 3, height * 3, width, height, clip.rotation, width * 3, height * 3, width, height, width as f64 - offset_x, height as f64 - offset_y)
         } else { String::new() };
-        let effect_filter = clip.effect.ffmpeg_filter();
+        let effect_filter = clip.effect.ffmpeg_filter(clip.effect_intensity);
         let title_filter = if clip.title.trim().is_empty() {
             String::new()
         } else {
@@ -888,7 +1017,7 @@ pub fn render_mp4(clips: &[Clip], media: &[Media], width: u32, height: u32, fps:
     } else {
         graph.push_str(&format!("[acat]{}amix=inputs={}:duration=first:dropout_transition=0:normalize=0[aout]", overlay_labels.concat(), overlay_labels.len() + 1));
     }
-    args.extend(["-filter_complex".into(), graph, "-map".into(), format!("[{video_output_label}]"), "-map".into(), "[aout]".into(), "-c:v".into(), "libx264".into(), "-preset".into(), profile.encoder_preset().into(), "-crf".into(), profile.crf().to_string(), "-c:a".into(), "aac".into(), "-b:a".into(), "192k".into(), "-movflags".into(), "+faststart".into(), destination.to_string_lossy().into_owned()]);
+    args.extend(["-filter_complex".into(), graph, "-map".into(), format!("[{video_output_label}]"), "-map".into(), "[aout]".into(), "-c:v".into(), "libx264".into(), "-preset".into(), profile.encoder_preset().into(), "-crf".into(), profile.crf().to_string(), "-c:a".into(), "aac".into(), "-b:a".into(), "192k".into(), "-movflags".into(), "+faststart".into(), staged_destination.to_string_lossy().into_owned()]);
     if cancel.load(Ordering::Acquire) { return Err("Рендер отменён.".into()); }
     let spawned = Command::new("ffmpeg").args(args).stdout(Stdio::null()).stderr(Stdio::piped()).spawn();
     let mut status = None;
@@ -942,11 +1071,12 @@ pub fn render_mp4(clips: &[Clip], media: &[Media], width: u32, height: u32, fps:
         }
         Err(error) => launch_error = Some(error.to_string()),
     }
-    if cancel.load(Ordering::Acquire) { let _ = std::fs::remove_file(destination); return Err("Рендер остановлен при закрытии приложения.".into()); }
+    if cancel.load(Ordering::Acquire) { return Err("Экспорт отменён; предыдущий файл не изменён.".into()); }
     if let Some(error) = launch_error { return Err(format!("не удалось выполнить ffmpeg: {error}")); }
     if !status.map(|exit| exit.success()).unwrap_or(false) {
-        let _ = std::fs::remove_file(destination);
         return Err(format!("экспорт ffmpeg завершился с ошибкой: {}", error_log.trim()));
     }
+    publish_export_file(&staged_destination, destination)
+        .map_err(|error| format!("экспорт создан, но не удалось безопасно заменить итоговый файл: {error}"))?;
     Ok(format!("Экспорт завершён: {} · {}×{} · {} FPS", destination.display(), width, height, fps))
 }

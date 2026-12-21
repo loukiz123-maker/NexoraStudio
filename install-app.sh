@@ -36,4 +36,4 @@ if command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database "$APP_DIR" || true
 fi
 
-printf 'KadrixStudio установлен как отдельное приложение.\nИсполняемый файл: %s/kadrix-studio\nЯрлык: %s\n' "$BIN_DIR" "$DESKTOP_FILE"
+printf 'NexoraStudio установлен как отдельное приложение.\nИсполняемый файл: %s/kadrix-studio\nЯрлык: %s\n' "$BIN_DIR" "$DESKTOP_FILE"

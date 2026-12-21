@@ -1,0 +1,362 @@
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShortcutBinding {
+    pub command: String,
+    pub key: String,
+    #[serde(default)]
+    pub ctrl: bool,
+    #[serde(default)]
+    pub shift: bool,
+    #[serde(default)]
+    pub alt: bool,
+}
+
+impl ShortcutBinding {
+    pub fn label(&self) -> String {
+        let mut parts = Vec::new();
+        if self.ctrl { parts.push("Ctrl".to_owned()); }
+        if self.alt { parts.push("Alt".to_owned()); }
+        if self.shift { parts.push("Shift".to_owned()); }
+        parts.push(display_key(&self.key));
+        parts.join("+")
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NamedShortcutPreset {
+    pub name: String,
+    pub bindings: Vec<ShortcutBinding>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct EditorSettings {
+    #[serde(default = "settings_version")]
+    pub version: u32,
+    #[serde(default = "default_media_panel")]
+    pub show_media_panel: bool,
+    #[serde(default = "default_inspector")]
+    pub show_inspector: bool,
+    #[serde(default)]
+    pub single_viewer: bool,
+    #[serde(default = "default_timeline_height")]
+    pub timeline_height: f32,
+    #[serde(default = "default_media_width")]
+    pub media_width: f32,
+    #[serde(default = "default_inspector_width")]
+    pub inspector_width: f32,
+    #[serde(default = "default_ui_scale")]
+    pub ui_scale: f32,
+    #[serde(default = "default_workspace")]
+    pub active_workspace: String,
+    #[serde(default = "default_preset_name")]
+    pub active_shortcut_preset: String,
+    #[serde(default = "nexora_shortcuts")]
+    pub shortcuts: Vec<ShortcutBinding>,
+    #[serde(default)]
+    pub custom_shortcut_presets: Vec<NamedShortcutPreset>,
+}
+
+impl Default for EditorSettings {
+    fn default() -> Self {
+        Self {
+            version: settings_version(),
+            show_media_panel: true,
+            show_inspector: true,
+            single_viewer: false,
+            timeline_height: default_timeline_height(),
+            media_width: default_media_width(),
+            inspector_width: default_inspector_width(),
+            ui_scale: default_ui_scale(),
+            active_workspace: default_workspace(),
+            active_shortcut_preset: default_preset_name(),
+            shortcuts: nexora_shortcuts(),
+            custom_shortcut_presets: Vec::new(),
+        }
+    }
+}
+
+impl EditorSettings {
+    pub fn reset_layout(&mut self) {
+        self.show_media_panel = true;
+        self.show_inspector = true;
+        self.single_viewer = false;
+        self.timeline_height = default_timeline_height();
+        self.media_width = default_media_width();
+        self.inspector_width = default_inspector_width();
+        self.ui_scale = default_ui_scale();
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct ShortcutCommand {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub category: &'static str,
+    pub context: &'static str,
+}
+
+pub const SHORTCUT_COMMANDS: &[ShortcutCommand] = &[
+    ShortcutCommand { id: "save_project", label: "Сохранить проект", category: "Проект", context: "Общее" },
+    ShortcutCommand { id: "import_media", label: "Импортировать медиа", category: "Медиа", context: "Общее" },
+    ShortcutCommand { id: "play_pause", label: "Воспроизведение / пауза", category: "Воспроизведение", context: "Общее" },
+    ShortcutCommand { id: "frame_back", label: "На кадр назад", category: "Воспроизведение", context: "Таймлайн" },
+    ShortcutCommand { id: "frame_forward", label: "На кадр вперёд", category: "Воспроизведение", context: "Таймлайн" },
+    ShortcutCommand { id: "timeline_start", label: "В начало таймлайна", category: "Воспроизведение", context: "Таймлайн" },
+    ShortcutCommand { id: "timeline_end", label: "В конец таймлайна", category: "Воспроизведение", context: "Таймлайн" },
+    ShortcutCommand { id: "split_clip", label: "Разрезать выбранный клип", category: "Таймлайн", context: "Таймлайн" },
+    ShortcutCommand { id: "delete_clip", label: "Удалить выбранный клип", category: "Таймлайн", context: "Таймлайн" },
+    ShortcutCommand { id: "ripple_delete", label: "Удалить со сдвигом (Ripple)", category: "Таймлайн", context: "Таймлайн" },
+    ShortcutCommand { id: "undo", label: "Отменить действие", category: "Правка", context: "Общее" },
+    ShortcutCommand { id: "redo", label: "Повторить действие", category: "Правка", context: "Общее" },
+    ShortcutCommand { id: "toggle_snap", label: "Включить / выключить привязку", category: "Таймлайн", context: "Таймлайн" },
+    ShortcutCommand { id: "add_marker", label: "Добавить маркер", category: "Таймлайн", context: "Таймлайн" },
+    ShortcutCommand { id: "trim_start", label: "Обрезать начало у курсора", category: "Таймлайн", context: "Таймлайн" },
+    ShortcutCommand { id: "trim_end", label: "Обрезать конец у курсора", category: "Таймлайн", context: "Таймлайн" },
+    ShortcutCommand { id: "zoom_in", label: "Увеличить таймлайн", category: "Вид", context: "Таймлайн" },
+    ShortcutCommand { id: "zoom_out", label: "Уменьшить таймлайн", category: "Вид", context: "Таймлайн" },
+    ShortcutCommand { id: "fit_timeline", label: "Вписать таймлайн в окно", category: "Вид", context: "Таймлайн" },
+    ShortcutCommand { id: "mark_in", label: "Установить In источника", category: "Медиа", context: "Источник" },
+    ShortcutCommand { id: "mark_out", label: "Установить Out источника", category: "Медиа", context: "Источник" },
+];
+
+pub fn command(id: &str) -> Option<&'static ShortcutCommand> {
+    SHORTCUT_COMMANDS.iter().find(|command| command.id == id)
+}
+
+pub fn dispatch_allowed(text_input_focused: bool, modal_open: bool) -> bool {
+    !text_input_focused && !modal_open
+}
+
+pub fn binding_matches(binding: &ShortcutBinding, key: &str, ctrl: bool, shift: bool, alt: bool) -> bool {
+    binding.key == key && binding.ctrl == ctrl && binding.shift == shift && binding.alt == alt
+}
+
+pub fn nexora_shortcuts() -> Vec<ShortcutBinding> {
+    bindings_from(&[
+        ("save_project", "S", true, false, false),
+        ("import_media", "I", true, false, false),
+        ("play_pause", "Space", false, false, false),
+        ("frame_back", "ArrowLeft", false, false, false),
+        ("frame_forward", "ArrowRight", false, false, false),
+        ("timeline_start", "Home", false, false, false),
+        ("timeline_end", "End", false, false, false),
+        ("split_clip", "S", false, false, false),
+        ("delete_clip", "Delete", false, false, false),
+        ("ripple_delete", "Delete", false, true, false),
+        ("undo", "Z", true, false, false),
+        ("redo", "Z", true, true, false),
+        ("toggle_snap", "N", false, false, false),
+        ("add_marker", "M", false, false, false),
+        ("trim_start", "Q", false, false, false),
+        ("trim_end", "W", false, false, false),
+        ("zoom_in", "Plus", false, false, false),
+        ("zoom_out", "Minus", false, false, false),
+        ("mark_in", "I", false, false, false),
+        ("mark_out", "O", false, false, false),
+        ("fit_timeline", "Z", false, true, false),
+    ])
+}
+
+pub fn davinci_inspired_shortcuts() -> Vec<ShortcutBinding> {
+    let mut bindings = nexora_shortcuts();
+    if let Some(binding) = bindings.iter_mut().find(|binding| binding.command == "split_clip") { binding.key = "B".into(); }
+    bindings
+}
+
+fn bindings_from(items: &[(&str, &str, bool, bool, bool)]) -> Vec<ShortcutBinding> {
+    items.iter().map(|(command, key, ctrl, shift, alt)| ShortcutBinding {
+        command: (*command).into(), key: (*key).into(), ctrl: *ctrl, shift: *shift, alt: *alt,
+    }).collect()
+}
+
+pub fn find_conflicts(bindings: &[ShortcutBinding], candidate: &ShortcutBinding, except_index: Option<usize>) -> Vec<usize> {
+    bindings.iter().enumerate().filter_map(|(index, existing)| {
+        if Some(index) == except_index || existing.command == candidate.command { return None; }
+        let same_key = existing.key == candidate.key && existing.ctrl == candidate.ctrl
+            && existing.shift == candidate.shift && existing.alt == candidate.alt;
+        let contexts_overlap = match (command(&existing.command).map(|item| item.context), command(&candidate.command).map(|item| item.context)) {
+            (Some("Общее"), _) | (_, Some("Общее")) => true,
+            (Some(left), Some(right)) => left == right,
+            _ => true,
+        };
+        (same_key && contexts_overlap).then_some(index)
+    }).collect()
+}
+
+pub fn display_key(key: &str) -> String {
+    match key {
+        "Space" => "Пробел".into(),
+        "ArrowLeft" => "←".into(),
+        "ArrowRight" => "→".into(),
+        "ArrowUp" => "↑".into(),
+        "ArrowDown" => "↓".into(),
+        "Plus" => "+".into(),
+        "Minus" => "−".into(),
+        "Equals" => "=".into(),
+        "Delete" => "Delete".into(),
+        "Backspace" => "Backspace".into(),
+        "Escape" => "Esc".into(),
+        key => key.into(),
+    }
+}
+
+pub fn settings_path() -> PathBuf {
+    let base = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+        .unwrap_or_else(|| PathBuf::from("."));
+    base.join("kadrix-studio").join("editor-settings.json")
+}
+
+pub fn load(path: &Path) -> Result<EditorSettings, String> {
+    match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| format!("неверный файл настроек NexoraStudio: {error}")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(EditorSettings::default()),
+        Err(error) => Err(format!("не удалось прочитать настройки NexoraStudio: {error}")),
+    }
+}
+
+pub fn save(path: &Path, settings: &EditorSettings) -> Result<(), String> {
+    static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| format!("не удалось создать папку настроек: {error}"))?;
+    }
+    let bytes = serde_json::to_vec_pretty(settings).map_err(|error| format!("не удалось сериализовать настройки: {error}"))?;
+    let temp = loop {
+        let id = NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed);
+        let name = format!(".nexora-settings-{}-{id}.tmp", std::process::id());
+        let candidate = path.parent().unwrap_or_else(|| Path::new(".")).join(name);
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&candidate) {
+            Ok(mut file) => {
+                use std::io::Write;
+                file.write_all(&bytes).map_err(|error| format!("не удалось записать временные настройки: {error}"))?;
+                file.sync_all().map_err(|error| format!("не удалось синхронизировать временные настройки: {error}"))?;
+                break candidate;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(format!("не удалось создать временный файл настроек: {error}")),
+        }
+    };
+    if let Err(error) = std::fs::rename(&temp, path) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(format!("не удалось безопасно сохранить настройки: {error}"));
+    }
+    Ok(())
+}
+
+fn settings_version() -> u32 { 1 }
+fn default_media_panel() -> bool { true }
+fn default_inspector() -> bool { true }
+fn default_timeline_height() -> f32 { 270.0 }
+fn default_media_width() -> f32 { 280.0 }
+fn default_inspector_width() -> f32 { 290.0 }
+fn default_ui_scale() -> f32 { 1.0 }
+fn default_workspace() -> String { "Edit".into() }
+fn default_preset_name() -> String { "NexoraStudio".into() }
+
+#[cfg(test)]
+mod tests {
+    use super::{binding_matches, davinci_inspired_shortcuts, dispatch_allowed, find_conflicts, load, save, EditorSettings, NamedShortcutPreset, ShortcutBinding};
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    fn temp_path() -> PathBuf {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        std::env::temp_dir().join(format!("nexora-settings-test-{}-{}.json", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)))
+    }
+
+    #[test]
+    fn inspired_preset_maps_blade_action_to_supported_split_command() {
+        let bindings = davinci_inspired_shortcuts();
+        let split = bindings.iter().find(|binding| binding.command == "split_clip").unwrap();
+        assert_eq!(split.key, "B");
+        assert!(bindings.iter().any(|binding| binding.command == "fit_timeline" && binding.shift && binding.key == "Z"));
+    }
+
+    #[test]
+    fn built_in_presets_have_no_conflicts_within_overlapping_contexts() {
+        for bindings in [super::nexora_shortcuts(), davinci_inspired_shortcuts()] {
+            for (index, binding) in bindings.iter().enumerate() {
+                assert!(find_conflicts(&bindings, binding, Some(index)).is_empty(), "conflict for {}", binding.command);
+            }
+        }
+    }
+
+    #[test]
+    fn conflict_detection_respects_context_and_global_scope() {
+        let source = ShortcutBinding { command: "mark_in".into(), key: "I".into(), ctrl: false, shift: false, alt: false };
+        let timeline = ShortcutBinding { command: "split_clip".into(), key: "I".into(), ctrl: false, shift: false, alt: false };
+        let save = ShortcutBinding { command: "save_project".into(), key: "I".into(), ctrl: false, shift: false, alt: false };
+        assert!(find_conflicts(std::slice::from_ref(&source), &timeline, None).is_empty());
+        assert_eq!(find_conflicts(std::slice::from_ref(&source), &save, None), vec![0]);
+    }
+
+    #[test]
+    fn partial_legacy_settings_keep_defaults_and_ignore_unknown_fields() {
+        let settings: EditorSettings = serde_json::from_str(r#"{"ui_scale":1.15,"unrelated_old_setting":true}"#).unwrap();
+        assert_eq!(settings.ui_scale, 1.15);
+        assert!(settings.show_media_panel);
+        assert!(settings.show_inspector);
+        assert_eq!(settings.version, 1);
+        assert!(!settings.shortcuts.is_empty());
+    }
+
+    #[test]
+    fn dispatch_is_blocked_by_text_focus_or_modal_dialog() {
+        assert!(dispatch_allowed(false, false));
+        assert!(!dispatch_allowed(true, false));
+        assert!(!dispatch_allowed(false, true));
+        assert!(!dispatch_allowed(true, true));
+    }
+
+    #[test]
+    fn binding_lookup_requires_exact_modifiers() {
+        let binding = ShortcutBinding { command: "save_project".into(), key: "S".into(), ctrl: true, shift: false, alt: false };
+        assert!(binding_matches(&binding, "S", true, false, false));
+        assert!(!binding_matches(&binding, "S", false, false, false));
+        assert!(!binding_matches(&binding, "S", true, true, false));
+    }
+
+    #[test]
+    fn resetting_layout_preserves_shortcuts_and_user_presets() {
+        let mut settings = EditorSettings::default();
+        settings.show_inspector = false;
+        settings.ui_scale = 1.3;
+        settings.shortcuts[0].key = "F".into();
+        settings.reset_layout();
+        assert!(settings.show_media_panel && settings.show_inspector);
+        assert_eq!(settings.ui_scale, 1.0);
+        assert_eq!(settings.shortcuts[0].key, "F");
+    }
+
+    #[test]
+    fn settings_and_named_presets_round_trip_without_touching_source_projects() {
+        let path = temp_path();
+        let mut settings = EditorSettings::default();
+        settings.ui_scale = 1.2;
+        settings.show_media_panel = false;
+        settings.single_viewer = true;
+        settings.timeline_height = 360.0;
+        settings.media_width = 340.0;
+        settings.inspector_width = 315.0;
+        settings.active_workspace = "Color".into();
+        settings.active_shortcut_preset = "Мой набор".into();
+        settings.custom_shortcut_presets.push(NamedShortcutPreset { name: "Мой набор".into(), bindings: davinci_inspired_shortcuts() });
+        save(&path, &settings).unwrap();
+        let loaded = load(&path).unwrap();
+        assert_eq!(loaded.ui_scale, 1.2);
+        assert!(!loaded.show_media_panel);
+        assert!(loaded.single_viewer);
+        assert_eq!(loaded.timeline_height, 360.0);
+        assert_eq!(loaded.media_width, 340.0);
+        assert_eq!(loaded.inspector_width, 315.0);
+        assert_eq!(loaded.active_workspace, "Color");
+        assert_eq!(loaded.active_shortcut_preset, "Мой набор");
+        assert_eq!(loaded.custom_shortcut_presets[0].name, "Мой набор");
+        assert_eq!(loaded.shortcuts, settings.shortcuts);
+        let _ = std::fs::remove_file(path);
+    }
+}

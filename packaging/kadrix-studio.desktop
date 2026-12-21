@@ -1,7 +1,7 @@
 [Desktop Entry]
 Version=1.0
 Type=Application
-Name=KadrixStudio
+Name=NexoraStudio
 GenericName=Видеоредактор
 Comment=Нативный видеоредактор для Linux
 Exec=kadrix-studio
