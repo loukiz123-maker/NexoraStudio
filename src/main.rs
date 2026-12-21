@@ -153,6 +153,19 @@ fn timeline_x_at_time(seconds: f64, origin_x: f32, offset_seconds: f64, pixels_p
     origin_x + ((seconds - offset_seconds) as f32 * pixels_per_second)
 }
 
+const TIMELINE_LABEL_WIDTH: f32 = 96.0;
+const TIMELINE_RULER_HEIGHT: f32 = 28.0;
+const TIMELINE_MIN_LANE_HEIGHT: f32 = 24.0;
+
+/// Высота одной дорожки таймлайна. `cap == 0` — «авто»: дорожки равномерно
+/// заполняют высоту панели. Положительный cap ограничивает высоту только
+/// сверху, поэтому большее число дорожек никогда не выходит за панель.
+fn timeline_lane_height(panel_height: f32, ruler_height: f32, track_count: usize, cap: f32) -> f32 {
+    if track_count == 0 { return TIMELINE_MIN_LANE_HEIGHT; }
+    let auto = ((panel_height - ruler_height) / track_count as f32).max(TIMELINE_MIN_LANE_HEIGHT);
+    if cap > 0.0 { auto.min(cap).max(TIMELINE_MIN_LANE_HEIGHT) } else { auto }
+}
+
 fn timeline_thumbnail_index(source_at: f64, duration: f64, frame_count: usize) -> usize {
     if frame_count <= 1 || duration <= 0.0 { return 0; }
     ((source_at.max(0.0) / duration * frame_count as f64).floor() as usize).min(frame_count - 1)
@@ -2091,12 +2104,12 @@ impl KadrixApp {
             ui.label(egui::RichText::new(format!("{} · {} клипов", self.project_name, self.clips.len())).strong());
             ui.separator();
             let transport = |ui: &mut egui::Ui, label: &str, hint: &str, width: f32| ui.add_sized([width, 34.0], egui::Button::new(label)).on_hover_text(hint);
-            if transport(ui, "⏮", "Перейти в начало", 42.0).clicked() { self.stop_playback(); self.playhead = 0.0; self.timeline_offset = 0.0; self.project_dirty = true; self.seek_timeline(); }
+            if transport(ui, icons::SKIP_BACK, "Перейти в начало", 42.0).clicked() { self.stop_playback(); self.playhead = 0.0; self.timeline_offset = 0.0; self.project_dirty = true; self.seek_timeline(); }
             if transport(ui, "−1 кадр", "На один кадр назад", 62.0).clicked() { self.stop_playback(); self.playhead = (self.playhead - 1.0 / self.fps.max(1) as f64).max(0.0); self.project_dirty = true; self.seek_timeline(); }
-            let play_label = if self.playing { "⏸" } else { "▶" };
+            let play_label = if self.playing { icons::PAUSE } else { icons::PLAY };
             if transport(ui, play_label, if self.playing { "Пауза монтажа" } else { "Воспроизвести монтаж" }, 42.0).clicked() { self.toggle_playback(); }
             if transport(ui, "+1 кадр", "На один кадр вперёд", 62.0).clicked() { self.stop_playback(); self.playhead += 1.0 / self.fps.max(1) as f64; self.project_dirty = true; self.seek_timeline(); }
-            if transport(ui, "⏭", "Перейти в конец таймлайна", 42.0).clicked() { self.stop_playback(); self.playhead = self.timeline_duration(); self.project_dirty = true; self.seek_timeline(); }
+            if transport(ui, icons::SKIP_FORWARD, "Перейти в конец таймлайна", 42.0).clicked() { self.stop_playback(); self.playhead = self.timeline_duration(); self.project_dirty = true; self.seek_timeline(); }
             ui.label(egui::RichText::new(format!("{} / {}", format_timecode(self.playhead, self.fps), format_timecode(self.timeline_duration(), self.fps))).monospace().strong())
                 .on_hover_text("Текущее время / длительность монтажа");
         });
@@ -2119,7 +2132,7 @@ impl KadrixApp {
             if self.active_preview == PreviewTarget::Source {
                 ui.separator();
                 if let Some(asset) = source_media.as_ref() {
-                    let play_button = if self.source_playing { "⏸" } else { "▶" };
+                    let play_button = if self.source_playing { icons::PAUSE } else { icons::PLAY };
                     if ui.add_sized([34.0, 28.0], egui::Button::new(play_button)).on_hover_text(if self.source_playing { "Остановить предпросмотр источника" } else { "Воспроизвести источник" }).clicked() {
                         if self.source_playing { self.stop_source_playback(); }
                         else if asset.has_audio || asset.has_video { self.play_source_media(asset.clone(), self.source_playhead, (self.source_out - self.source_playhead).max(0.1)); }
@@ -2135,7 +2148,7 @@ impl KadrixApp {
                     if ui.small_button("In").on_hover_text("Установить начало выделения на текущем кадре").clicked() { self.source_in = self.source_playhead; }
                     if ui.small_button("Out").on_hover_text("Установить конец выделения на текущем кадре").clicked() { self.source_out = self.source_playhead.max(self.source_in + 0.05).min(asset.duration); }
                     if ui.small_button("Сброс In/Out").on_hover_text("Выбрать весь источник").clicked() { self.source_in = 0.0; self.source_out = asset.duration; }
-                    if ui.small_button("＋ Вставить").on_hover_text("Вставить выбранный диапазон на таймлайн").clicked() {
+                    if ui.small_button("+ Вставить").on_hover_text("Вставить выбранный диапазон на таймлайн").clicked() {
                         self.add_media_to_timeline(asset.id, if asset.has_video { 0 } else { self.video_tracks }, self.playhead);
                     }
                 } else {
@@ -2241,10 +2254,10 @@ impl KadrixApp {
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new("ТАЙМЛАЙН").strong());
             ui.separator();
-            let add_video = ui.add_enabled(self.video_tracks < 3, egui::Button::new("＋ V"))
+            let add_video = ui.add_enabled(self.video_tracks < 3, egui::Button::new("+ V"))
                 .on_hover_text(if self.video_tracks < 3 { "Добавить видеодорожку" } else { "Уже добавлены V1–V3" });
             if add_video.clicked() { self.add_video_track(); }
-            let add_audio = ui.add_enabled(self.audio_tracks < 3, egui::Button::new("＋ A"))
+            let add_audio = ui.add_enabled(self.audio_tracks < 3, egui::Button::new("+ A"))
                 .on_hover_text(if self.audio_tracks < 3 { "Добавить аудиодорожку" } else { "Уже добавлены A1–A3" });
             if add_audio.clicked() { self.add_audio_track(); }
             ui.separator();
@@ -2256,6 +2269,29 @@ impl KadrixApp {
             let scroll_left = ui.add_enabled(self.timeline_offset > 0.0, egui::Button::new("←10с")).on_hover_text("Прокрутить таймлайн влево на 10 секунд");
             if scroll_left.clicked() { self.timeline_offset = (self.timeline_offset - 10.0).max(0.0); }
             if ui.small_button("10с→").on_hover_text("Прокрутить таймлайн вправо на 10 секунд").clicked() { self.timeline_offset += 10.0; }
+            ui.separator();
+            let track_height_label = match self.editor_settings.track_height {
+                48.0 => "Компактно · 48 px",
+                84.0 => "Крупно · 84 px",
+                _ => "Авто",
+            };
+            ui.menu_button(format!("Дорожки: {track_height_label}"), |ui| {
+                if ui.selectable_label(self.editor_settings.track_height == 0.0, "Авто — дорожки заполняют высоту таймлайна").clicked() {
+                    self.editor_settings.track_height = 0.0;
+                    self.mark_editor_settings_changed();
+                    ui.close_menu();
+                }
+                if ui.selectable_label(self.editor_settings.track_height == 48.0, "Компактно · 48 px").clicked() {
+                    self.editor_settings.track_height = 48.0;
+                    self.mark_editor_settings_changed();
+                    ui.close_menu();
+                }
+                if ui.selectable_label(self.editor_settings.track_height == 84.0, "Крупно · 84 px").clicked() {
+                    self.editor_settings.track_height = 84.0;
+                    self.mark_editor_settings_changed();
+                    ui.close_menu();
+                }
+            }).on_hover_text("Высота дорожек таймлайна");
         });
         ui.horizontal(|ui| {
             ui.label("Правка:");
@@ -2268,7 +2304,7 @@ impl KadrixApp {
             let delete = ui.add_enabled(has_selected_clip, egui::Button::new(format!("{} Удалить", icons::TRASH)))
                 .on_hover_text("Удалить выбранный клип");
             if delete.clicked() { self.delete_selected(); }
-            if ui.button("＋ Маркер").on_hover_text("Добавить маркер в позиции курсора · M").clicked() { self.add_marker(); }
+            if ui.button("+ Маркер").on_hover_text("Добавить маркер в позиции курсора · M").clicked() { self.add_marker(); }
             let snap = ui.selectable_label(self.snapping, format!("{} Привязка", icons::MAGNET)).on_hover_text("Привязка к сетке · N");
             if snap.clicked() { self.snapping = !self.snapping; }
         });
@@ -2276,10 +2312,10 @@ impl KadrixApp {
         self.timeline_rect = Some(rect);
         let painter = ui.painter().with_clip_rect(rect);
         painter.rect_filled(rect, 3.0, Color32::from_rgb(22, 25, 29));
-        let label_width = 96.0;
-        let ruler_h = 28.0;
+        let label_width = TIMELINE_LABEL_WIDTH;
+        let ruler_h = TIMELINE_RULER_HEIGHT;
         let track_count = self.video_tracks + self.audio_tracks;
-        let lane_h = ((rect.height() - ruler_h) / track_count as f32).max(24.0);
+        let lane_h = timeline_lane_height(rect.height(), ruler_h, track_count, self.editor_settings.track_height);
         let left = rect.left() + label_width;
         let mut pps = 9.0 * self.zoom;
         let ruler_rect = Rect::from_min_max(Pos2::new(left, rect.top()), Pos2::new(rect.right(), rect.top() + ruler_h));
@@ -2347,8 +2383,8 @@ impl KadrixApp {
             painter.rect_filled(Rect::from_min_size(Pos2::new(rect.left() + 8.0, y + 10.0), Vec2::new(3.0, (lane_h - 20.0).max(6.0))), 2.0, accent);
             let label = if is_video { format!("V{}", track + 1) } else { format!("A{}", track - self.video_tracks + 1) };
             let kind = if is_video { "VIDEO" } else { "AUDIO" };
-            painter.text(Pos2::new(rect.left() + 18.0, y + lane_h * 0.5 - 6.0), Align2::LEFT_CENTER, label, FontId::proportional(12.0), Color32::WHITE);
-            painter.text(Pos2::new(rect.left() + 44.0, y + lane_h * 0.5 - 6.0), Align2::LEFT_CENTER, kind, FontId::proportional(8.0), Color32::from_gray(143));
+            painter.text(Pos2::new(rect.left() + 18.0, y + lane_h * 0.5), Align2::LEFT_CENTER, label, FontId::proportional(12.0), Color32::WHITE);
+            painter.text(Pos2::new(rect.left() + 44.0, y + lane_h * 0.5), Align2::LEFT_CENTER, kind, FontId::proportional(8.0), Color32::from_gray(143));
             painter.line_segment([Pos2::new(rect.left(), y + lane_h), Pos2::new(rect.right(), y + lane_h)], Stroke::new(1.0_f32, Color32::from_gray(45)));
             painter.line_segment([Pos2::new(left, y), Pos2::new(left, y + lane_h)], Stroke::new(1.0_f32, Color32::from_gray(57)));
         }
@@ -2486,12 +2522,13 @@ impl KadrixApp {
                 if pointer.x <= clip_rect.left() + 8.0 || pointer.x >= clip_rect.right() - 8.0 { ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal); }
             }
             clip_response.context_menu(|ui| {
-                if ui.button("✂ Разрезать здесь").clicked() { clip_action = Some((clip.id, 4)); ui.close_menu(); }
-                if ui.button("⬅ Удалить со сдвигом (Ripple)").clicked() { clip_action = Some((clip.id, 5)); ui.close_menu(); }
-                if ui.button("📋 Дублировать").clicked() { clip_action = Some((clip.id, 3)); ui.close_menu(); }
-                if ui.button("🔇 Отключить/Включить звук").clicked() { clip_action = Some((clip.id, 8)); ui.close_menu(); }
-                if ui.button("⚡ Изменить скорость").clicked() { clip_action = Some((clip.id, 9)); ui.close_menu(); }
-                if ui.button("🗑 Удалить").clicked() { clip_action = Some((clip.id, 6)); ui.close_menu(); }
+                let muted = clip.volume <= 0.0;
+                if ui.button(format!("{} Разрезать здесь", icons::SCISSORS)).clicked() { clip_action = Some((clip.id, 4)); ui.close_menu(); }
+                if ui.button(format!("{} Удалить со сдвигом (Ripple)", icons::ARROW_FAT_DOWN)).clicked() { clip_action = Some((clip.id, 5)); ui.close_menu(); }
+                if ui.button(format!("{} Дублировать", icons::COPY)).clicked() { clip_action = Some((clip.id, 3)); ui.close_menu(); }
+                if ui.button(format!("{} {}", if muted { icons::SPEAKER_HIGH } else { icons::SPEAKER_X }, if muted { "Включить звук" } else { "Отключить звук" })).clicked() { clip_action = Some((clip.id, 8)); ui.close_menu(); }
+                if ui.button(format!("{} Изменить скорость", icons::GAUGE)).clicked() { clip_action = Some((clip.id, 9)); ui.close_menu(); }
+                if ui.button(format!("{} Удалить", icons::TRASH)).clicked() { clip_action = Some((clip.id, 6)); ui.close_menu(); }
             });
         }
         for (media_id, path, duration, source_at) in timeline_thumbnail_requests {
@@ -2509,7 +2546,7 @@ impl KadrixApp {
             if x < rect.left() || x > rect.right() { continue; }
             let y = rect.top() + ruler_h + lane_h * 0.5;
             let button_rect = Rect::from_center_size(Pos2::new(x, y), Vec2::splat(24.0));
-            let label = if right_clip.transition_in { "✦" } else { "+" };
+            let label = if right_clip.transition_in { icons::CHECK } else { "+" };
             let button = ui.put(button_rect, egui::Button::new(label))
                 .on_hover_text(if right_clip.transition_in { "Изменить переход" } else { "Добавить переход между клипами" });
             if button.clicked() { open_transition = Some(right_clip.id); }
@@ -2695,11 +2732,11 @@ impl KadrixApp {
 
     fn timeline_drop_target(&self, pointer: Pos2) -> Option<(usize, f64)> {
         let rect = self.timeline_rect?;
-        let label_width = 96.0;
-        let ruler_h = 28.0;
+        let label_width = TIMELINE_LABEL_WIDTH;
+        let ruler_h = TIMELINE_RULER_HEIGHT;
         let track_count = self.video_tracks + self.audio_tracks;
         if track_count == 0 || !rect.contains(pointer) || pointer.x < rect.left() + label_width || pointer.y < rect.top() + ruler_h { return None; }
-        let lane_h = ((rect.height() - ruler_h) / track_count as f32).max(24.0);
+        let lane_h = timeline_lane_height(rect.height(), ruler_h, track_count, self.editor_settings.track_height);
         let track = (((pointer.y - rect.top() - ruler_h) / lane_h).floor() as usize).min(track_count - 1);
         let pps = 9.0 * self.zoom;
         let start = timeline_time_at_x(pointer.x, rect.left() + label_width, self.timeline_offset, pps);
@@ -3809,7 +3846,7 @@ fn main() -> eframe::Result<()> {
 
 #[cfg(test)]
 mod project_tests {
-    use super::{collect_media_files, destination_must_be_confirmed, format_timecode, looks_like_project_file, next_marker_number, read_project_document, shift_audio_tracks_for_video_insertion, timeline_time_at_x, timeline_x_at_time, timeline_thumbnail_bucket, timeline_thumbnail_index, v1_clip_conflicts, Clip, Media, ProjectDocument, TimelineMarker, Workspace};
+    use super::{collect_media_files, destination_must_be_confirmed, format_timecode, looks_like_project_file, next_marker_number, read_project_document, shift_audio_tracks_for_video_insertion, timeline_lane_height, timeline_time_at_x, timeline_x_at_time, timeline_thumbnail_bucket, timeline_thumbnail_index, v1_clip_conflicts, Clip, Media, ProjectDocument, TimelineMarker, Workspace};
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -3975,6 +4012,21 @@ mod project_tests {
         let mut clips = vec![make_clip(1, 0), make_clip(2, 1), make_clip(3, 2), make_clip(4, 4)];
         shift_audio_tracks_for_video_insertion(&mut clips, 1, 2);
         assert_eq!(clips.iter().map(|clip| clip.track).collect::<Vec<_>>(), vec![0, 2, 3, 4]);
+    }
+
+    #[test]
+    fn timeline_lane_height_auto_fills_panel_and_caps_never_overflow() {
+        // «Авто»: свободная высота делится поровну между дорожками.
+        assert_eq!(timeline_lane_height(228.0, 28.0, 2, 0.0), 100.0);
+        assert_eq!(timeline_lane_height(228.0, 28.0, 4, 0.0), 50.0);
+        // Cap меньше автоматической высоты ограничивает дорожки...
+        assert_eq!(timeline_lane_height(228.0, 28.0, 2, 48.0), 48.0);
+        // ...но никогда не растягивает их сверх панели.
+        assert_eq!(timeline_lane_height(228.0, 28.0, 4, 84.0), 50.0);
+        // Минимум сохраняет заголовки читаемыми, в том числе без дорожек.
+        assert_eq!(timeline_lane_height(100.0, 28.0, 6, 0.0), 24.0);
+        assert_eq!(timeline_lane_height(228.0, 28.0, 2, 10.0), 24.0);
+        assert_eq!(timeline_lane_height(228.0, 28.0, 0, 48.0), 24.0);
     }
 
     #[test]

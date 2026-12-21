@@ -48,6 +48,9 @@ pub struct EditorSettings {
     pub dock_layout_json: Option<String>,
     #[serde(default = "default_timeline_height")]
     pub timeline_height: f32,
+    /// Cap for one timeline lane in pixels; 0 means "auto" (lanes fill the panel).
+    #[serde(default)]
+    pub track_height: f32,
     #[serde(default = "default_media_width")]
     pub media_width: f32,
     #[serde(default = "default_inspector_width")]
@@ -74,6 +77,7 @@ impl Default for EditorSettings {
             swap_side_panels: default_swap_side_panels(),
             dock_layout_json: None,
             timeline_height: default_timeline_height(),
+            track_height: 0.0,
             media_width: default_media_width(),
             inspector_width: default_inspector_width(),
             ui_scale: default_ui_scale(),
@@ -93,6 +97,7 @@ impl EditorSettings {
         self.swap_side_panels = default_swap_side_panels();
         self.dock_layout_json = None;
         self.timeline_height = default_timeline_height();
+        self.track_height = 0.0;
         self.media_width = default_media_width();
         self.inspector_width = default_inspector_width();
         self.ui_scale = default_ui_scale();
@@ -345,6 +350,7 @@ mod tests {
         settings.show_inspector = false;
         settings.swap_side_panels = true;
         settings.dock_layout_json = Some("{\"custom\":true}".into());
+        settings.track_height = 48.0;
         settings.ui_scale = 1.3;
         settings.active_workspace = "Color".into();
         settings.shortcuts[0].key = "F".into();
@@ -352,6 +358,7 @@ mod tests {
         assert!(settings.show_media_panel && settings.show_inspector);
         assert!(!settings.swap_side_panels);
         assert!(settings.dock_layout_json.is_none());
+        assert_eq!(settings.track_height, 0.0);
         assert_eq!(settings.ui_scale, 1.0);
         assert_eq!(settings.active_workspace, "Color");
         assert_eq!(settings.shortcuts[0].key, "F");
@@ -375,6 +382,24 @@ mod tests {
         assert_eq!(settings.shortcuts[0].key, "P");
         assert_eq!(settings.custom_shortcut_presets[0].name, "Mine");
         assert!(settings.dock_layout_json.is_none());
+    }
+
+    #[test]
+    fn track_height_defaults_to_auto_for_legacy_files_and_round_trips_when_set() {
+        let legacy_path = temp_path();
+        std::fs::write(&legacy_path, r#"{"version":1,"timeline_height":310.0}"#).unwrap();
+        let legacy = load(&legacy_path).unwrap();
+        let _ = std::fs::remove_file(&legacy_path);
+        assert_eq!(legacy.track_height, 0.0);
+        assert_eq!(legacy.timeline_height, 310.0);
+
+        let path = temp_path();
+        let mut settings = EditorSettings::default();
+        settings.track_height = 48.0;
+        save(&path, &settings).unwrap();
+        let loaded = load(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(loaded.track_height, 48.0);
     }
 
     #[test]
