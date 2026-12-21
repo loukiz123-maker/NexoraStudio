@@ -10017,12 +10017,12 @@ fn bundled_font_definitions() -> egui::FontDefinitions {
         .families
         .entry(egui::FontFamily::Proportional)
         .or_default()
-        .insert(0, egui::FontFamily::Name("NotoSans".to_owned()));
+        .insert(0, "NotoSans".to_owned());
     fonts
         .families
         .entry(egui::FontFamily::Monospace)
         .or_default()
-        .push(egui::FontFamily::Name("NotoSans".to_owned()));
+        .push("NotoSans".to_owned());
     egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
     fonts
 }
@@ -11636,13 +11636,11 @@ mod project_tests {
         let fonts = super::bundled_font_definitions();
         assert!(fonts.font_data.contains_key("NotoSans"));
         let proportional = &fonts.families[&egui::FontFamily::Proportional];
-        assert!(
-            matches!(&proportional[0], egui::FontFamily::Name(name) if name == "NotoSans"),
+        assert_eq!(
+            proportional[0], "NotoSans",
             "Noto Sans must be the first proportional font"
         );
         let monospace = &fonts.families[&egui::FontFamily::Monospace];
-        assert!(monospace
-            .iter()
-            .any(|f| matches!(f, egui::FontFamily::Name(name) if name == "NotoSans")));
+        assert!(monospace.iter().any(|f| f == "NotoSans"));
     }
 }
