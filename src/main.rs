@@ -643,6 +643,7 @@ struct KadrixApp {
     export_process: Arc<Mutex<Option<Child>>>,
     export_worker: Option<thread::JoinHandle<()>>,
     export_cancel: Arc<AtomicBool>,
+    export_progress: Arc<Mutex<f64>>,
     exporting: bool,
     export_choosing: bool,
     pending_export_path: Option<PathBuf>,
@@ -801,7 +802,7 @@ impl Default for KadrixApp {
             browser_path, browser_entries, browser_tab: false, material_category: MaterialCategory::Video, material_search: String::new(), pending_browser_insert: HashMap::new(), pending_drag_path: None, pending_drop_positions: HashMap::new(), timeline_rect: None, pending_import_after_open: Vec::new(), missing_media: Vec::new(), relinking_media: None, source_playhead: 0.0, source_in: 0.0, source_out: 0.0, source_playing: false, source_stop: None, source_decoder: Arc::new(Mutex::new(None)), source_tick: Instant::now(),
             next_id: 1, status: settings_status.unwrap_or_else(|| "Импортируйте видео или аудио из папки либо перетащите файл в окно.".into()),
             workspace: initial_workspace, active_preview: PreviewTarget::Timeline, playing: false, last_tick: Instant::now(), playhead: 0.0,
-            playback_clip_ids: Vec::new(), playback_audio_clip_ids: Vec::new(), playback_stop: None, playback_decoder: Arc::new(Mutex::new(None)), audio_players: HashMap::new(), export_process: Arc::new(Mutex::new(None)), export_worker: None, export_cancel: Arc::new(AtomicBool::new(false)), exporting: false, export_choosing: false, pending_export_path: None, last_export_path: None,
+            playback_clip_ids: Vec::new(), playback_audio_clip_ids: Vec::new(), playback_stop: None, playback_decoder: Arc::new(Mutex::new(None)), audio_players: HashMap::new(), export_process: Arc::new(Mutex::new(None)), export_worker: None, export_cancel: Arc::new(AtomicBool::new(false)), export_progress: Arc::new(Mutex::new(0.0)), exporting: false, export_choosing: false, pending_export_path: None, last_export_path: None,
             snapping: true, zoom: 1.0, timeline_offset: 0.0, video_tracks: 1, audio_tracks: 1, drag: None, timeline_scrubbing: false, media_drag: None, undo_stack: Vec::new(), redo_stack: Vec::new(), last_coalesced_edit: None,
             project_name: "Новый проект".into(), screen: AppScreen::Projects, active_project_path: None, last_autosave: Instant::now(), saving_project: false, project_save_worker: None, project_save_queued: false, next_project_save_id: 0, completed_project_save_id: 0, project_dirty: false,
             width: 1920, height: 1080, fps: 24, render_profile: media::RenderProfile::Fast, project_cards: Vec::new(), projects_loaded: false, project_search: String::new(), project_sort: ProjectSort::Date,
@@ -1185,9 +1186,14 @@ impl KadrixApp {
                         self.status = "Выбор места экспорта отменён.".into();
                     }
                 }
-                AppEvent::ExportStarted => { self.exporting = true; self.status = "Рендер MP4 выполняется в фоне; точный процент недоступен.".into(); }
+                AppEvent::ExportStarted => {
+                    self.exporting = true;
+                    if let Ok(mut progress) = self.export_progress.lock() { *progress = 0.0; }
+                    self.status = "Рендер MP4 выполняется в фоне…".into();
+                }
                 AppEvent::ExportFinished(result, output_path) => {
                     if let Some(worker) = self.export_worker.take() { let _ = worker.join(); }
+                    if let Ok(mut progress) = self.export_progress.lock() { *progress = 0.0; }
                     self.exporting = false;
                     self.export_cancel.store(false, Ordering::Release);
                     self.last_export_path = output_path;
@@ -2455,6 +2461,14 @@ impl KadrixApp {
             ui.add_space(8.0);
             if ui.add_enabled(!self.exporting && !self.export_choosing && self.pending_export_path.is_none() && has_video, egui::Button::new("Выбрать файл и начать рендер")).clicked() { self.choose_export(); }
             if self.export_choosing { ui.label("Выберите место сохранения в диалоге…"); }
+            if self.exporting {
+                let fraction = self.export_progress.lock().map(|progress| *progress).unwrap_or(0.0);
+                if fraction > 0.001 {
+                    ui.label(egui::RichText::new(format!("Рендер: {:.0}%", fraction * 100.0)).strong());
+                } else {
+                    ui.label("Рендер начался, прогресс появится после первых обработанных кадров…");
+                }
+            }
             if self.exporting && ui.button("Отменить экспорт").clicked() {
                 self.export_cancel.store(true, Ordering::Release);
                 self.status = "Останавливаем экспорт и удаляем только временный файл…".into();
@@ -3667,6 +3681,7 @@ impl KadrixApp {
         self.exporting = true;
         self.last_export_path = None;
         self.export_cancel.store(false, Ordering::Release);
+        if let Ok(mut progress) = self.export_progress.lock() { *progress = 0.0; }
         self.status = "Подготовка MP4-экспорта…".into();
         let clips = self.clips.clone();
         let assets = self.media.clone();
@@ -3678,10 +3693,15 @@ impl KadrixApp {
         let repaint = self.repaint_context.clone();
         let process_slot = self.export_process.clone();
         let cancel = self.export_cancel.clone();
+        let export_progress = self.export_progress.clone();
         let worker = thread::spawn(move || {
             let _ = tx.send(AppEvent::ExportStarted);
             wake_gui(&repaint);
-            let result = media::render_mp4(&clips, &assets, width, height, fps, video_tracks, audio_tracks, render_profile, &path, process_slot, cancel);
+            let progress_slot = export_progress.clone();
+            let progress_callback: Arc<dyn Fn(f64) + Send + Sync> = Arc::new(move |fraction: f64| {
+                if let Ok(mut exported) = progress_slot.lock() { *exported = fraction; }
+            });
+            let result = media::render_mp4(&clips, &assets, width, height, fps, video_tracks, audio_tracks, render_profile, &path, process_slot, cancel, progress_callback);
             let output_path = result.is_ok().then_some(path);
             let _ = tx.send(AppEvent::ExportFinished(result, output_path));
             wake_gui(&repaint);

@@ -662,7 +662,7 @@ fn select_overlay_video_clips<'a>(clips: &'a [Clip], media: &[Media], video_trac
 mod tests {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
-    use super::{apply_grade, escape_filter_path, publish_export_file, select_overlay_video_clips, timeline_content_duration, Clip, ColorGrade, EffectPreset, FrameRequest, FrameRequestQueue, Media, PreviewTarget, RenderProfile, FRAME_HEIGHT, FRAME_WIDTH};
+    use super::{apply_grade, escape_filter_path, export_progress_fraction, ffmpeg_progress_ms, publish_export_file, select_overlay_video_clips, timeline_content_duration, Clip, ColorGrade, EffectPreset, FrameRequest, FrameRequestQueue, Media, PreviewTarget, RenderProfile, FRAME_HEIGHT, FRAME_WIDTH};
 
     #[test]
     fn legacy_media_defaults_favorite_to_false() {
@@ -759,6 +759,20 @@ mod tests {
         let mut mixed = [0u8, 0, 0, 255].repeat(200 * 200);
         for px in mixed.chunks_exact_mut(4).skip(100 * 200) { px[0] = 255; px[1] = 255; px[2] = 255; }
         assert!(!super::frame_is_effectively_black(&mixed));
+    }
+
+    #[test]
+    fn ffmpeg_progress_parsing_and_fraction() {
+        assert_eq!(ffmpeg_progress_ms("out_time_ms=1500000"), Some(1_500_000));
+        assert_eq!(ffmpeg_progress_ms("  out_time_ms=42  "), Some(42));
+        assert_eq!(ffmpeg_progress_ms("out_time_ms=N/A"), None);
+        assert_eq!(ffmpeg_progress_ms("frame=42"), None);
+        assert_eq!(ffmpeg_progress_ms("progress=end"), None);
+        assert_eq!(export_progress_fraction(1_500_000, 3.0), 0.5);
+        assert_eq!(export_progress_fraction(9_000_000, 3.0), 1.0);
+        assert_eq!(export_progress_fraction(0, 3.0), 0.0);
+        assert_eq!(export_progress_fraction(100, 0.0), 0.0);
+        assert_eq!(export_progress_fraction(100, f64::NAN), 0.0);
     }
 
     fn test_clip(id: u64, track: usize, start: f64, media_id: u64) -> Clip {
@@ -981,7 +995,16 @@ fn publish_export_file(staged: &Path, destination: &Path) -> std::io::Result<()>
 /// mono-клип рядом со stereo-клипом ломает рендер.
 const EXPORT_STEREO_AUDIO: &str = "aformat=sample_rates=48000:channel_layouts=stereo";
 
-pub fn render_mp4(clips: &[Clip], media: &[Media], width: u32, height: u32, fps: u32, video_tracks: usize, audio_tracks: usize, profile: RenderProfile, destination: &Path, process_slot: Arc<Mutex<Option<Child>>>, cancel: Arc<AtomicBool>) -> Result<String, String> {
+/// Разбор строки ffmpeg `-progress` (`out_time_ms=1234567`, микросекунды).
+fn ffmpeg_progress_ms(line: &str) -> Option<u64> {
+    line.trim().strip_prefix("out_time_ms=")?.trim().parse().ok()
+}
+
+fn export_progress_fraction(out_time_ms: u64, duration: f64) -> f64 {
+    if duration > 0.0 && duration.is_finite() { (out_time_ms as f64 / 1_000_000.0 / duration).clamp(0.0, 1.0) } else { 0.0 }
+}
+
+pub fn render_mp4(clips: &[Clip], media: &[Media], width: u32, height: u32, fps: u32, video_tracks: usize, audio_tracks: usize, profile: RenderProfile, destination: &Path, process_slot: Arc<Mutex<Option<Child>>>, cancel: Arc<AtomicBool>, progress: Arc<dyn Fn(f64) + Send + Sync>) -> Result<String, String> {
     let width = width.clamp(320, 7680);
     let height = height.clamp(320, 4320);
     let fps = fps.clamp(1, 120);
@@ -992,7 +1015,7 @@ pub fn render_mp4(clips: &[Clip], media: &[Media], width: u32, height: u32, fps:
     let duration = timeline_content_duration(clips, media, video_tracks, audio_tracks);
     if duration <= 0.001 { return Err("На видеодорожках нет видеоклипов.".to_owned()); }
 
-    let mut args: Vec<String> = vec!["-hide_banner".into(), "-loglevel".into(), "error".into(), "-y".into()];
+    let mut args: Vec<String> = vec!["-hide_banner".into(), "-loglevel".into(), "error".into(), "-progress".into(), "pipe:2".into(), "-y".into()];
     let mut graph = String::new();
     let mut concat_pairs: Vec<String> = Vec::new();
     let mut input_count = 0_usize;
@@ -1170,21 +1193,36 @@ pub fn render_mp4(clips: &[Clip], media: &[Media], width: u32, height: u32, fps:
     match spawned {
         Ok(mut child) => {
             let stderr = child.stderr.take();
-            let stderr_reader = thread::spawn(move || {
-                let Some(mut stderr) = stderr else { return String::new(); };
-                let mut kept = Vec::with_capacity(64 * 1024);
-                let mut buffer = [0_u8; 4096];
-                loop {
-                    match stderr.read(&mut buffer) {
-                        Ok(0) | Err(_) => break,
-                        Ok(count) => {
-                            let remaining = (64_usize * 1024).saturating_sub(kept.len());
-                            kept.extend_from_slice(&buffer[..count.min(remaining)]);
+            let stderr_reader = {
+                let progress = progress.clone();
+                let progress_duration = duration;
+                thread::spawn(move || {
+                    let Some(mut stderr) = stderr else { return String::new(); };
+                    let mut kept = Vec::with_capacity(64 * 1024);
+                    let mut pending = String::new();
+                    let mut buffer = [0_u8; 4096];
+                    loop {
+                        match stderr.read(&mut buffer) {
+                            Ok(0) | Err(_) => break,
+                            Ok(count) => {
+                                let chunk = &buffer[..count];
+                                let remaining = (64_usize * 1024).saturating_sub(kept.len());
+                                kept.extend_from_slice(&chunk[..count.min(remaining)]);
+                                pending.push_str(&String::from_utf8_lossy(chunk));
+                                if let Some(last_nl) = pending.rfind('\n') {
+                                    for line in pending[..=last_nl].lines() {
+                                        if let Some(ms) = ffmpeg_progress_ms(line) {
+                                            progress(export_progress_fraction(ms, progress_duration));
+                                        }
+                                    }
+                                    pending.drain(..=last_nl);
+                                }
+                            }
                         }
                     }
-                }
-                String::from_utf8_lossy(&kept).into_owned()
-            });
+                    String::from_utf8_lossy(&kept).into_owned()
+                })
+            };
             let child_id = child.id();
             match process_slot.lock() {
                 Ok(mut active) => *active = Some(child),
