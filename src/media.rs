@@ -62,7 +62,11 @@ pub struct Media {
 
 impl Media {
     pub fn name(&self) -> String {
-        self.path.file_name().unwrap_or_default().to_string_lossy().into_owned()
+        self.path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned()
     }
 }
 
@@ -104,10 +108,17 @@ pub fn control_for(tracks: &[TrackControl], track: usize) -> TrackControl {
 /// Видимость видеодорожки в предпросмотре и экспорте: скрытая дорожка не
 /// видна; если у какой-либо видеодорожки включён solo — видны только solo.
 pub fn video_track_visible(tracks: &[TrackControl], track: usize, video_tracks: usize) -> bool {
-    if track >= video_tracks { return false; }
+    if track >= video_tracks {
+        return false;
+    }
     let control = control_for(tracks, track);
-    if control.hidden { return false; }
-    let any_video_solo = tracks.iter().enumerate().any(|(index, entry)| index < video_tracks && entry.solo);
+    if control.hidden {
+        return false;
+    }
+    let any_video_solo = tracks
+        .iter()
+        .enumerate()
+        .any(|(index, entry)| index < video_tracks && entry.solo);
     !any_video_solo || control.solo
 }
 
@@ -117,8 +128,13 @@ pub fn video_track_visible(tracks: &[TrackControl], track: usize, video_tracks: 
 /// видеодорожках на звук не влияет.
 pub fn track_audio_audible(tracks: &[TrackControl], track: usize, video_tracks: usize) -> bool {
     let control = control_for(tracks, track);
-    if control.muted { return false; }
-    let any_audio_solo = tracks.iter().enumerate().any(|(index, entry)| index >= video_tracks && entry.solo);
+    if control.muted {
+        return false;
+    }
+    let any_audio_solo = tracks
+        .iter()
+        .enumerate()
+        .any(|(index, entry)| index >= video_tracks && entry.solo);
     if track < video_tracks {
         !any_audio_solo
     } else {
@@ -155,14 +171,41 @@ impl EffectPreset {
     }
 
     fn ffmpeg_filter(self, intensity: f64) -> String {
-        let amount = if intensity.is_finite() { intensity.clamp(0.0, 1.0) } else { 0.0 };
-        if amount <= 0.0001 { return String::new(); }
+        let amount = if intensity.is_finite() {
+            intensity.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if amount <= 0.0001 {
+            return String::new();
+        }
         match self {
             Self::None => String::new(),
             Self::Monochrome => format!(",hue=s={:.3}", 1.0 - amount),
-            Self::WarmFilm => format!(",colorbalance=rs={:.4}:gs={:.4}:bs={:.4}:rm={:.4}:gm={:.4}:bm={:.4}", 0.08 * amount, 0.02 * amount, -0.08 * amount, 0.05 * amount, 0.01 * amount, -0.05 * amount),
-            Self::CoolTone => format!(",colorbalance=rs={:.4}:gs={:.4}:bs={:.4}:rm={:.4}:gm={:.4}:bm={:.4}", -0.06 * amount, 0.01 * amount, 0.08 * amount, -0.03 * amount, 0.01 * amount, 0.05 * amount),
-            Self::Vintage => format!(",eq=brightness={:.4}:contrast={:.4}:saturation={:.4}", 0.03 * amount, 1.0 + 0.18 * amount, 1.0 - 0.25 * amount),
+            Self::WarmFilm => format!(
+                ",colorbalance=rs={:.4}:gs={:.4}:bs={:.4}:rm={:.4}:gm={:.4}:bm={:.4}",
+                0.08 * amount,
+                0.02 * amount,
+                -0.08 * amount,
+                0.05 * amount,
+                0.01 * amount,
+                -0.05 * amount
+            ),
+            Self::CoolTone => format!(
+                ",colorbalance=rs={:.4}:gs={:.4}:bs={:.4}:rm={:.4}:gm={:.4}:bm={:.4}",
+                -0.06 * amount,
+                0.01 * amount,
+                0.08 * amount,
+                -0.03 * amount,
+                0.01 * amount,
+                0.05 * amount
+            ),
+            Self::Vintage => format!(
+                ",eq=brightness={:.4}:contrast={:.4}:saturation={:.4}",
+                0.03 * amount,
+                1.0 + 0.18 * amount,
+                1.0 - 0.25 * amount
+            ),
             Self::Vignette => format!(",vignette=angle={:.4}", std::f64::consts::PI * amount / 5.0),
             Self::Sharpen => format!(",unsharp=5:5:{:.3}:5:5:0.0", 0.65 * amount),
             Self::SoftFocus => format!(",gblur=sigma={:.3}", 1.1 * amount),
@@ -212,22 +255,55 @@ pub struct Clip {
     pub link_group: Option<u64>,
 }
 
-fn default_transition_duration() -> f64 { 0.5 }
-fn default_effect_intensity() -> f64 { 1.0 }
+fn default_transition_duration() -> f64 {
+    0.5
+}
+fn default_effect_intensity() -> f64 {
+    1.0
+}
 
-pub fn audio_transition_gain_filter(duration: f64, elapsed: f64, fade_in: f64, fade_out: f64) -> String {
-    let duration = if duration.is_finite() { duration.max(0.0) } else { 0.0 };
-    let elapsed = if elapsed.is_finite() { elapsed.max(0.0) } else { 0.0 };
-    let fade_in = if fade_in.is_finite() { fade_in.max(0.0) } else { 0.0 };
-    let fade_out = if fade_out.is_finite() { fade_out.max(0.0) } else { 0.0 };
-    if fade_in <= 0.0001 && fade_out <= 0.0001 { return String::new(); }
+pub fn audio_transition_gain_filter(
+    duration: f64,
+    elapsed: f64,
+    fade_in: f64,
+    fade_out: f64,
+) -> String {
+    let duration = if duration.is_finite() {
+        duration.max(0.0)
+    } else {
+        0.0
+    };
+    let elapsed = if elapsed.is_finite() {
+        elapsed.max(0.0)
+    } else {
+        0.0
+    };
+    let fade_in = if fade_in.is_finite() {
+        fade_in.max(0.0)
+    } else {
+        0.0
+    };
+    let fade_out = if fade_out.is_finite() {
+        fade_out.max(0.0)
+    } else {
+        0.0
+    };
+    if fade_in <= 0.0001 && fade_out <= 0.0001 {
+        return String::new();
+    }
     let mut gain = "1".to_owned();
-    if fade_in > 0.0001 { gain = format!("min({gain},({elapsed:.4}+t)/{fade_in:.4})"); }
-    if fade_out > 0.0001 { gain = format!("min({gain},({duration:.4}-{elapsed:.4}-t)/{fade_out:.4})"); }
+    if fade_in > 0.0001 {
+        gain = format!("min({gain},({elapsed:.4}+t)/{fade_in:.4})");
+    }
+    if fade_out > 0.0001 {
+        gain = format!("min({gain},({duration:.4}-{elapsed:.4}-t)/{fade_out:.4})");
+    }
     format!(",volume='max(0,{gain})'")
 }
 
-fn default_speed() -> f64 { 1.0 }
+fn default_speed() -> f64 {
+    1.0
+}
 
 impl Clip {
     pub fn end(&self) -> f64 {
@@ -253,7 +329,14 @@ pub struct ColorGrade {
 
 impl Default for ColorGrade {
     fn default() -> Self {
-        Self { brightness: 0.0, contrast: 1.0, saturation: 1.0, lift: [0.0; 3], gamma: [0.0; 3], gain: [0.0; 3] }
+        Self {
+            brightness: 0.0,
+            contrast: 1.0,
+            saturation: 1.0,
+            lift: [0.0; 3],
+            gamma: [0.0; 3],
+            gain: [0.0; 3],
+        }
     }
 }
 
@@ -302,13 +385,24 @@ pub struct FrameRequestQueue {
 
 impl FrameRequestQueue {
     pub fn new() -> Self {
-        Self { state: Arc::new((Mutex::new(FrameRequestState { source: None, timeline: None, closed: false }), Condvar::new())) }
+        Self {
+            state: Arc::new((
+                Mutex::new(FrameRequestState {
+                    source: None,
+                    timeline: None,
+                    closed: false,
+                }),
+                Condvar::new(),
+            )),
+        }
     }
 
     pub fn push(&self, request: FrameRequest) {
         let (lock, wake) = &*self.state;
         let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if state.closed { return; }
+        if state.closed {
+            return;
+        }
         match request.target {
             PreviewTarget::Source => state.source = Some(request),
             PreviewTarget::Timeline => state.timeline = Some(request),
@@ -320,9 +414,15 @@ impl FrameRequestQueue {
         let (lock, wake) = &*self.state;
         let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         loop {
-            if let Some(request) = state.timeline.take().or_else(|| state.source.take()) { return Some(request); }
-            if state.closed { return None; }
-            state = wake.wait(state).unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(request) = state.timeline.take().or_else(|| state.source.take()) {
+                return Some(request);
+            }
+            if state.closed {
+                return None;
+            }
+            state = wake
+                .wait(state)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
         }
     }
 
@@ -345,12 +445,22 @@ pub struct Frame {
 
 pub fn probe(id: u64, path: PathBuf) -> Result<Media, String> {
     let output = Command::new("ffprobe")
-        .args(["-v", "error", "-show_entries", "format=duration:stream=codec_type,width,height,r_frame_rate", "-of", "json"])
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration:stream=codec_type,width,height,r_frame_rate",
+            "-of",
+            "json",
+        ])
         .arg(&path)
         .output()
         .map_err(|error| format!("не удалось запустить ffprobe: {error}"))?;
     if !output.status.success() {
-        return Err(format!("ffprobe: {}", String::from_utf8_lossy(&output.stderr).trim()));
+        return Err(format!(
+            "ffprobe: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
     }
     let data: serde_json::Value = serde_json::from_slice(&output.stdout)
         .map_err(|error| format!("не удалось разобрать метаданные: {error}"))?;
@@ -358,7 +468,12 @@ pub fn probe(id: u64, path: PathBuf) -> Result<Media, String> {
 }
 
 fn parse_f64_value(value: Option<&serde_json::Value>) -> Option<f64> {
-    value.and_then(|value| value.as_f64().or_else(|| value.as_str().and_then(|text| text.parse::<f64>().ok())))
+    value
+        .and_then(|value| {
+            value
+                .as_f64()
+                .or_else(|| value.as_str().and_then(|text| text.parse::<f64>().ok()))
+        })
         .filter(|value| value.is_finite() && *value > 0.0)
 }
 
@@ -366,7 +481,10 @@ fn parse_f64_value(value: Option<&serde_json::Value>) -> Option<f64> {
 /// видеопотоком, размеры/FPS берутся из первого настоящего видео,
 /// длительность при отсутствии format.duration — из потоков.
 fn parse_probe_json(id: u64, path: &Path, data: &serde_json::Value) -> Result<Media, String> {
-    let streams = data.get("streams").and_then(|value| value.as_array()).ok_or("ffprobe не вернул потоки")?;
+    let streams = data
+        .get("streams")
+        .and_then(|value| value.as_array())
+        .ok_or("ffprobe не вернул потоки")?;
     let mut has_video = false;
     let mut has_audio = false;
     let mut width = 0;
@@ -374,19 +492,41 @@ fn parse_probe_json(id: u64, path: &Path, data: &serde_json::Value) -> Result<Me
     let mut fps = 0.0;
     let mut stream_duration = 0.0_f64;
     for stream in streams {
-        if let Some(duration) = parse_f64_value(stream.get("duration")) { stream_duration = stream_duration.max(duration); }
-        let attached_pic = stream.get("disposition").and_then(|disposition| disposition.get("attached_pic"))
-            .and_then(|value| value.as_i64()).unwrap_or(0) != 0;
-        if attached_pic { continue; }
+        if let Some(duration) = parse_f64_value(stream.get("duration")) {
+            stream_duration = stream_duration.max(duration);
+        }
+        let attached_pic = stream
+            .get("disposition")
+            .and_then(|disposition| disposition.get("attached_pic"))
+            .and_then(|value| value.as_i64())
+            .unwrap_or(0)
+            != 0;
+        if attached_pic {
+            continue;
+        }
         match stream.get("codec_type").and_then(|value| value.as_str()) {
             Some("video") => {
                 has_video = true;
                 if width == 0 {
-                    width = stream.get("width").and_then(|value| value.as_u64()).unwrap_or(0) as u32;
-                    height = stream.get("height").and_then(|value| value.as_u64()).unwrap_or(0) as u32;
-                    fps = stream.get("r_frame_rate").and_then(|value| value.as_str()).map(parse_rate).unwrap_or(0.0);
+                    width = stream
+                        .get("width")
+                        .and_then(|value| value.as_u64())
+                        .unwrap_or(0) as u32;
+                    height = stream
+                        .get("height")
+                        .and_then(|value| value.as_u64())
+                        .unwrap_or(0) as u32;
+                    fps = stream
+                        .get("r_frame_rate")
+                        .and_then(|value| value.as_str())
+                        .map(parse_rate)
+                        .unwrap_or(0.0);
                     if fps <= 0.0 {
-                        fps = stream.get("avg_frame_rate").and_then(|value| value.as_str()).map(parse_rate).unwrap_or(0.0);
+                        fps = stream
+                            .get("avg_frame_rate")
+                            .and_then(|value| value.as_str())
+                            .map(parse_rate)
+                            .unwrap_or(0.0);
                     }
                 }
             }
@@ -402,14 +542,34 @@ fn parse_probe_json(id: u64, path: &Path, data: &serde_json::Value) -> Result<Me
     if !has_video && !has_audio {
         return Err("файл не содержит видео- или аудиопотока".to_owned());
     }
-    Ok(Media { id, path: path.to_path_buf(), duration, width, height, fps, has_video, has_audio, favorite: false })
+    Ok(Media {
+        id,
+        path: path.to_path_buf(),
+        duration,
+        width,
+        height,
+        fps,
+        has_video,
+        has_audio,
+        favorite: false,
+    })
 }
 
 fn parse_rate(value: &str) -> f64 {
     let mut parts = value.split('/');
-    let numerator = parts.next().and_then(|part| part.parse::<f64>().ok()).unwrap_or(0.0);
-    let denominator = parts.next().and_then(|part| part.parse::<f64>().ok()).unwrap_or(1.0);
-    if denominator == 0.0 { 0.0 } else { numerator / denominator }
+    let numerator = parts
+        .next()
+        .and_then(|part| part.parse::<f64>().ok())
+        .unwrap_or(0.0);
+    let denominator = parts
+        .next()
+        .and_then(|part| part.parse::<f64>().ok())
+        .unwrap_or(1.0);
+    if denominator == 0.0 {
+        0.0
+    } else {
+        numerator / denominator
+    }
 }
 
 pub fn start_frame_worker(
@@ -419,34 +579,53 @@ pub fn start_frame_worker(
     timeline_generation: Arc<AtomicU64>,
     wake: Arc<dyn Fn() + Send + Sync>,
 ) {
-    thread::Builder::new().name("kadrix-frame-seek".into()).spawn(move || {
-        while let Some(request) = requests.take() {
-            let active_generation = match request.target {
-                PreviewTarget::Source => source_generation.load(Ordering::Acquire),
-                PreviewTarget::Timeline => timeline_generation.load(Ordering::Acquire),
-            };
-            if request.generation != active_generation { continue; }
-            let decoded = if request.layers.is_empty() {
-                decode_frame(&request.path, request.at).map(|mut rgba| {
-                    if let Some(grade) = request.grade { apply_grade(&mut rgba, grade); }
-                    rgba
-                })
-            } else {
-                compose_preview_frame(&request.layers)
-            };
-            let latest_generation = match request.target {
-                PreviewTarget::Source => source_generation.load(Ordering::Acquire),
-                PreviewTarget::Timeline => timeline_generation.load(Ordering::Acquire),
-            };
-            if request.generation != latest_generation { continue; }
-            let frame = match decoded {
-                Ok(rgba) => Frame { target: request.target, generation: request.generation, rgba, error: None },
-                Err(error) => Frame { target: request.target, generation: request.generation, rgba: Vec::new(), error: Some(error) },
-            };
-            let _ = frames.try_send(frame);
-            wake();
-        }
-    }).expect("failed to start preview worker");
+    thread::Builder::new()
+        .name("kadrix-frame-seek".into())
+        .spawn(move || {
+            while let Some(request) = requests.take() {
+                let active_generation = match request.target {
+                    PreviewTarget::Source => source_generation.load(Ordering::Acquire),
+                    PreviewTarget::Timeline => timeline_generation.load(Ordering::Acquire),
+                };
+                if request.generation != active_generation {
+                    continue;
+                }
+                let decoded = if request.layers.is_empty() {
+                    decode_frame(&request.path, request.at).map(|mut rgba| {
+                        if let Some(grade) = request.grade {
+                            apply_grade(&mut rgba, grade);
+                        }
+                        rgba
+                    })
+                } else {
+                    compose_preview_frame(&request.layers)
+                };
+                let latest_generation = match request.target {
+                    PreviewTarget::Source => source_generation.load(Ordering::Acquire),
+                    PreviewTarget::Timeline => timeline_generation.load(Ordering::Acquire),
+                };
+                if request.generation != latest_generation {
+                    continue;
+                }
+                let frame = match decoded {
+                    Ok(rgba) => Frame {
+                        target: request.target,
+                        generation: request.generation,
+                        rgba,
+                        error: None,
+                    },
+                    Err(error) => Frame {
+                        target: request.target,
+                        generation: request.generation,
+                        rgba: Vec::new(),
+                        error: Some(error),
+                    },
+                };
+                let _ = frames.try_send(frame);
+                wake();
+            }
+        })
+        .expect("failed to start preview worker");
 }
 
 pub const WAVEFORM_WIDTH: usize = 640;
@@ -456,7 +635,8 @@ pub const WAVEFORM_HEIGHT: usize = 96;
 /// ~/.cache/kadrix-studio/proxies. Прокси никогда не пишутся рядом с
 /// исходниками и не заменяют их.
 pub fn proxy_cache_root() -> PathBuf {
-    let base = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from)
+    let base = std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
         .filter(|path| !path.as_os_str().is_empty())
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
         .unwrap_or_else(|| PathBuf::from(".cache"));
@@ -476,7 +656,10 @@ fn fnv1a64(bytes: &[u8]) -> u64 {
 /// (FNV-1a от строки пути; зависит только от пути, поэтому переживает
 /// перезапуск и не требует хранения в проекте).
 pub fn proxy_path_for_root(root: &Path, source: &Path) -> PathBuf {
-    root.join(format!("{:016x}.mp4", fnv1a64(source.to_string_lossy().as_bytes())))
+    root.join(format!(
+        "{:016x}.mp4",
+        fnv1a64(source.to_string_lossy().as_bytes())
+    ))
 }
 
 pub fn proxy_path(source: &Path) -> PathBuf {
@@ -488,7 +671,9 @@ pub fn proxy_path(source: &Path) -> PathBuf {
 pub fn effective_preview_path_in(asset: &Media, use_proxies: bool, proxy_root: &Path) -> PathBuf {
     if use_proxies && asset.has_video {
         let candidate = proxy_path_for_root(proxy_root, &asset.path);
-        if candidate.is_file() { return candidate; }
+        if candidate.is_file() {
+            return candidate;
+        }
     }
     asset.path.clone()
 }
@@ -502,25 +687,62 @@ pub fn effective_preview_path(asset: &Media, use_proxies: bool) -> PathBuf {
 /// с назначением и публикацией rename только после успеха. Отмена убивает
 /// процесс и удаляет только временный файл; исходник никогда не меняется.
 /// Прогресс — из `-progress pipe:2` (out_time_ms / длительность источника).
-pub fn generate_proxy(source: &Path, source_duration: f64, destination: &Path, cancel: &Arc<AtomicBool>, progress: &Arc<dyn Fn(f64) + Send + Sync>) -> Result<PathBuf, String> {
-    let cancelled = || "Генерация прокси отменена; временный файл удалён, исходник не изменён.".to_owned();
-    if cancel.load(Ordering::Acquire) { return Err(cancelled()); }
-    if !source.is_file() { return Err(format!("исходный файл не найден: {}", source.display())); }
+pub fn generate_proxy(
+    source: &Path,
+    source_duration: f64,
+    destination: &Path,
+    cancel: &Arc<AtomicBool>,
+    progress: &Arc<dyn Fn(f64) + Send + Sync>,
+) -> Result<PathBuf, String> {
+    let cancelled =
+        || "Генерация прокси отменена; временный файл удалён, исходник не изменён.".to_owned();
+    if cancel.load(Ordering::Acquire) {
+        return Err(cancelled());
+    }
+    if !source.is_file() {
+        return Err(format!("исходный файл не найден: {}", source.display()));
+    }
     if let Some(parent) = destination.parent() {
-        std::fs::create_dir_all(parent).map_err(|error| format!("не удалось создать папку кэша прокси: {error}"))?;
+        std::fs::create_dir_all(parent)
+            .map_err(|error| format!("не удалось создать папку кэша прокси: {error}"))?;
     }
     let staged = destination.with_extension(format!("tmp-{}.mp4", std::process::id()));
     let _ = std::fs::remove_file(&staged);
     let source_arg = source.to_string_lossy().into_owned();
     let staged_arg = staged.to_string_lossy().into_owned();
     let args = [
-        "-hide_banner", "-loglevel", "error", "-progress", "pipe:2", "-y",
-        "-i", source_arg.as_str(),
-        "-map", "0:v:0", "-vf", "scale='min(854,iw)':-2", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "28", "-pix_fmt", "yuv420p",
-        "-map", "0:a:0?", "-c:a", "copy",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-progress",
+        "pipe:2",
+        "-y",
+        "-i",
+        source_arg.as_str(),
+        "-map",
+        "0:v:0",
+        "-vf",
+        "scale='min(854,iw)':-2",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-crf",
+        "28",
+        "-pix_fmt",
+        "yuv420p",
+        "-map",
+        "0:a:0?",
+        "-c:a",
+        "copy",
         staged_arg.as_str(),
     ];
-    let mut child = match Command::new("ffmpeg").args(args).stdout(Stdio::null()).stderr(Stdio::piped()).spawn() {
+    let mut child = match Command::new("ffmpeg")
+        .args(args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+    {
         Ok(child) => child,
         Err(error) => return Err(format!("не удалось запустить ffmpeg для прокси: {error}")),
     };
@@ -528,7 +750,9 @@ pub fn generate_proxy(source: &Path, source_duration: f64, destination: &Path, c
         let progress = progress.clone();
         let mut stderr = child.stderr.take();
         thread::spawn(move || {
-            let Some(stderr) = stderr.as_mut() else { return String::new(); };
+            let Some(stderr) = stderr.as_mut() else {
+                return String::new();
+            };
             let mut pending = String::new();
             let mut buffer = [0_u8; 4096];
             loop {
@@ -577,7 +801,10 @@ pub fn generate_proxy(source: &Path, source_duration: f64, destination: &Path, c
     }
     if !status.success() {
         let _ = std::fs::remove_file(&staged);
-        return Err(format!("ffmpeg завершился с ошибкой при создании прокси для {}", source.display()));
+        return Err(format!(
+            "ffmpeg завершился с ошибкой при создании прокси для {}",
+            source.display()
+        ));
     }
     std::fs::rename(&staged, destination)
         .map_err(|error| format!("прокси создан, но не удалось поместить его в кэш: {error}"))?;
@@ -589,12 +816,34 @@ pub fn decode_waveform(path: &Path) -> Result<Vec<u8>, String> {
     let output = Command::new("ffmpeg")
         .args(["-hide_banner", "-loglevel", "error", "-i"])
         .arg(path)
-        .args(["-filter_complex", &graph, "-map", "[wave]", "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"])
+        .args([
+            "-filter_complex",
+            &graph,
+            "-map",
+            "[wave]",
+            "-frames:v",
+            "1",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgba",
+            "pipe:1",
+        ])
         .output()
         .map_err(|error| format!("не удалось запустить FFmpeg для звуковой волны: {error}"))?;
-    if !output.status.success() { return Err(format!("не удалось создать звуковую волну: {}", String::from_utf8_lossy(&output.stderr).trim())); }
+    if !output.status.success() {
+        return Err(format!(
+            "не удалось создать звуковую волну: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
     let expected = WAVEFORM_WIDTH * WAVEFORM_HEIGHT * 4;
-    if output.stdout.len() != expected { return Err(format!("FFmpeg вернул звуковую волну неверного размера: {} байт", output.stdout.len())); }
+    if output.stdout.len() != expected {
+        return Err(format!(
+            "FFmpeg вернул звуковую волну неверного размера: {} байт",
+            output.stdout.len()
+        ));
+    }
     Ok(output.stdout)
 }
 
@@ -604,15 +853,31 @@ pub fn decode_frame(path: &Path, at: f64) -> Result<Vec<u8>, String> {
     let output = Command::new("ffmpeg")
         .args(["-hide_banner", "-loglevel", "error", "-ss", &seek, "-i"])
         .arg(path)
-        .args(["-frames:v", "1", "-vf", &filter, "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"])
+        .args([
+            "-frames:v",
+            "1",
+            "-vf",
+            &filter,
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgba",
+            "pipe:1",
+        ])
         .output()
         .map_err(|error| format!("не удалось запустить ffmpeg: {error}"))?;
     if !output.status.success() {
-        return Err(format!("ffmpeg: {}", String::from_utf8_lossy(&output.stderr).trim()));
+        return Err(format!(
+            "ffmpeg: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
     }
     let expected = FRAME_WIDTH * FRAME_HEIGHT * 4;
     if output.stdout.len() != expected {
-        return Err(format!("декодирован неверный размер кадра: {} байт", output.stdout.len()));
+        return Err(format!(
+            "декодирован неверный размер кадра: {} байт",
+            output.stdout.len()
+        ));
     }
     Ok(output.stdout)
 }
@@ -620,11 +885,20 @@ pub fn decode_frame(path: &Path, at: f64) -> Result<Vec<u8>, String> {
 pub fn compose_preview_frame(layers: &[PreviewLayer]) -> Result<Vec<u8>, String> {
     if layers.is_empty() {
         let mut black = vec![0; FRAME_WIDTH * FRAME_HEIGHT * 4];
-        for pixel in black.chunks_exact_mut(4) { pixel[3] = 255; }
+        for pixel in black.chunks_exact_mut(4) {
+            pixel[3] = 255;
+        }
         return Ok(black);
     }
-    let mut args = vec!["-hide_banner".to_owned(), "-loglevel".into(), "error".into(), "-y".into()];
-    let mut graph = format!("color=c=black:s={FRAME_WIDTH}x{FRAME_HEIGHT}:r=24:d=1,format=rgba[preview_base0];");
+    let mut args = vec![
+        "-hide_banner".to_owned(),
+        "-loglevel".into(),
+        "error".into(),
+        "-y".into(),
+    ];
+    let mut graph = format!(
+        "color=c=black:s={FRAME_WIDTH}x{FRAME_HEIGHT}:r=24:d=1,format=rgba[preview_base0];"
+    );
     let mut output_label = "preview_base0".to_owned();
     let mut temp_files = TempFileCleanup(Vec::new());
     for (index, layer) in layers.iter().enumerate() {
@@ -642,11 +916,16 @@ pub fn compose_preview_frame(layers: &[PreviewLayer]) -> Result<Vec<u8>, String>
         } else {
             format!("scale={scaled_width}:{scaled_height}:force_original_aspect_ratio=decrease,pad={FRAME_WIDTH}:{FRAME_HEIGHT}:(ow-iw)/2:(oh-ih)/2:color=black@0")
         };
-        let rotation = if layer.clip.rotation.abs() > 0.01 || layer.clip.transform_x.abs() > 0.01 || layer.clip.transform_y.abs() > 0.01 {
+        let rotation = if layer.clip.rotation.abs() > 0.01
+            || layer.clip.transform_x.abs() > 0.01
+            || layer.clip.transform_y.abs() > 0.01
+        {
             let offset_x = layer.clip.transform_x * FRAME_WIDTH as f64 / 100.0;
             let offset_y = layer.clip.transform_y * FRAME_HEIGHT as f64 / 100.0;
             format!(",pad={}:{}:{}:{}:color=black@0,rotate={:.5}*PI/180:ow={}:oh={}:c=black@0,crop={FRAME_WIDTH}:{FRAME_HEIGHT}:{:.2}:{:.2}", FRAME_WIDTH * 3, FRAME_HEIGHT * 3, FRAME_WIDTH, FRAME_HEIGHT, layer.clip.rotation, FRAME_WIDTH * 3, FRAME_HEIGHT * 3, FRAME_WIDTH as f64 - offset_x, FRAME_HEIGHT as f64 - offset_y)
-        } else { String::new() };
+        } else {
+            String::new()
+        };
         let balance = format!(
             "colorbalance=rs={:.4}:gs={:.4}:bs={:.4}:rm={:.4}:gm={:.4}:bm={:.4}:rh={:.4}:gh={:.4}:bh={:.4}",
             layer.clip.lift[0], layer.clip.lift[1], layer.clip.lift[2], layer.clip.gamma[0], layer.clip.gamma[1], layer.clip.gamma[2], layer.clip.gain[0], layer.clip.gain[1], layer.clip.gain[2]
@@ -654,17 +933,30 @@ pub fn compose_preview_frame(layers: &[PreviewLayer]) -> Result<Vec<u8>, String>
         let transition_filter = if layer.transition_gain < 0.9999 {
             let gain = layer.transition_gain.clamp(0.0, 1.0);
             format!(",lutrgb=a='val*{gain:.4}'")
-        } else { String::new() };
+        } else {
+            String::new()
+        };
         let effect_filter = layer.clip.effect.ffmpeg_filter(layer.clip.effect_intensity);
         let title_filter = if layer.clip.title.trim().is_empty() {
             String::new()
         } else {
-            let title_path = std::env::temp_dir().join(format!("kadrix-preview-title-{}-{index}.txt", std::process::id()));
-            std::fs::write(&title_path, layer.clip.title.as_bytes()).map_err(|error| format!("не удалось создать файл титра предпросмотра: {error}"))?;
+            let title_path = std::env::temp_dir().join(format!(
+                "kadrix-preview-title-{}-{index}.txt",
+                std::process::id()
+            ));
+            std::fs::write(&title_path, layer.clip.title.as_bytes())
+                .map_err(|error| format!("не удалось создать файл титра предпросмотра: {error}"))?;
             temp_files.0.push(title_path.clone());
             let path = escape_filter_path(&title_path.to_string_lossy());
-            let font = ["/usr/share/fonts/TTF/DejaVuSans.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/noto/NotoSans-Regular.ttf"]
-                .iter().find(|candidate| Path::new(candidate).exists()).map(|font| format!("fontfile='{font}':")).unwrap_or_default();
+            let font = [
+                "/usr/share/fonts/TTF/DejaVuSans.ttf",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+            ]
+            .iter()
+            .find(|candidate| Path::new(candidate).exists())
+            .map(|font| format!("fontfile='{font}':"))
+            .unwrap_or_default();
             format!(",drawtext={font}textfile='{path}':fontcolor=white:fontsize={}:x=(w-text_w)/2:y=h*0.78:box=1:boxcolor=black@0.45:boxborderw=12:expansion=none", layer.clip.title_size.clamp(12, 180))
         };
         let layer_label = format!("preview_layer{index}");
@@ -675,18 +967,47 @@ pub fn compose_preview_frame(layers: &[PreviewLayer]) -> Result<Vec<u8>, String>
         ));
         output_label = composite_label;
     }
-    args.extend(["-filter_complex".into(), graph, "-map".into(), format!("[{output_label}]"), "-frames:v".into(), "1".into(), "-f".into(), "rawvideo".into(), "-pix_fmt".into(), "rgba".into(), "pipe:1".into()]);
-    let output = Command::new("ffmpeg").args(args).output().map_err(|error| format!("не удалось запустить FFmpeg для композиции предпросмотра: {error}"))?;
-    if !output.status.success() { return Err(format!("FFmpeg предпросмотра: {}", String::from_utf8_lossy(&output.stderr).trim())); }
+    args.extend([
+        "-filter_complex".into(),
+        graph,
+        "-map".into(),
+        format!("[{output_label}]"),
+        "-frames:v".into(),
+        "1".into(),
+        "-f".into(),
+        "rawvideo".into(),
+        "-pix_fmt".into(),
+        "rgba".into(),
+        "pipe:1".into(),
+    ]);
+    let output = Command::new("ffmpeg")
+        .args(args)
+        .output()
+        .map_err(|error| {
+            format!("не удалось запустить FFmpeg для композиции предпросмотра: {error}")
+        })?;
+    if !output.status.success() {
+        return Err(format!(
+            "FFmpeg предпросмотра: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
     let expected = FRAME_WIDTH * FRAME_HEIGHT * 4;
-    if output.stdout.len() != expected { return Err(format!("неверный размер кадра композиции: {} байт", output.stdout.len())); }
+    if output.stdout.len() != expected {
+        return Err(format!(
+            "неверный размер кадра композиции: {} байт",
+            output.stdout.len()
+        ));
+    }
     Ok(output.stdout)
 }
 
 /// Кадр практически чёрный: выборочная средняя люминесценция RGB < 8/255.
 /// Пустой или неверного размера буфер чёрным не считается (неизвестно).
 pub fn frame_is_effectively_black(rgba: &[u8]) -> bool {
-    if rgba.is_empty() || rgba.len() % 4 != 0 { return false; }
+    if rgba.is_empty() || rgba.len() % 4 != 0 {
+        return false;
+    }
     let stride = 4 * 97;
     let mut sum = 0u64;
     let mut count = 0u64;
@@ -810,10 +1131,18 @@ pub fn start_playback_decoder(
 
 fn apply_grade(rgba: &mut [u8], grade: ColorGrade) {
     for pixel in rgba.chunks_exact_mut(4) {
-        let mut rgb = [pixel[0] as f32 / 255.0, pixel[1] as f32 / 255.0, pixel[2] as f32 / 255.0];
-        for value in &mut rgb { *value = ((*value - 0.5) * grade.contrast + 0.5 + grade.brightness).clamp(0.0, 1.0); }
+        let mut rgb = [
+            pixel[0] as f32 / 255.0,
+            pixel[1] as f32 / 255.0,
+            pixel[2] as f32 / 255.0,
+        ];
+        for value in &mut rgb {
+            *value = ((*value - 0.5) * grade.contrast + 0.5 + grade.brightness).clamp(0.0, 1.0);
+        }
         let luma = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
-        for value in &mut rgb { *value = (luma + (*value - luma) * grade.saturation).clamp(0.0, 1.0); }
+        for value in &mut rgb {
+            *value = (luma + (*value - luma) * grade.saturation).clamp(0.0, 1.0);
+        }
         let luma = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
         for channel in 0..3 {
             let shadows = 1.0 - luma;
@@ -822,39 +1151,80 @@ fn apply_grade(rgba: &mut [u8], grade: ColorGrade) {
             rgb[channel] = (rgb[channel]
                 + grade.lift[channel] * shadows
                 + grade.gamma[channel] * midtones
-                + grade.gain[channel] * highlights).clamp(0.0, 1.0);
+                + grade.gain[channel] * highlights)
+                .clamp(0.0, 1.0);
             pixel[channel] = (rgb[channel] * 255.0).round() as u8;
         }
     }
 }
 
 fn escape_filter_path(path: &str) -> String {
-    path.replace('\\', "\\\\").replace('\'', "\\'").replace(':', "\\:").replace(',', "\\,")
+    path.replace('\\', "\\\\")
+        .replace('\'', "\\'")
+        .replace(':', "\\:")
+        .replace(',', "\\,")
 }
 
-fn timeline_content_duration(clips: &[Clip], media: &[Media], video_tracks: usize, audio_tracks: usize) -> f64 {
-    clips.iter()
-        .filter(|clip| media.iter().any(|asset| {
-            (clip.track < video_tracks && asset.id == clip.media_id && asset.has_video)
-                || (clip.track >= video_tracks && clip.track < video_tracks + audio_tracks && asset.id == clip.media_id && asset.has_audio)
-        }))
+fn timeline_content_duration(
+    clips: &[Clip],
+    media: &[Media],
+    video_tracks: usize,
+    audio_tracks: usize,
+) -> f64 {
+    clips
+        .iter()
+        .filter(|clip| {
+            media.iter().any(|asset| {
+                (clip.track < video_tracks && asset.id == clip.media_id && asset.has_video)
+                    || (clip.track >= video_tracks
+                        && clip.track < video_tracks + audio_tracks
+                        && asset.id == clip.media_id
+                        && asset.has_audio)
+            })
+        })
         .map(Clip::end)
         .fold(0.0_f64, f64::max)
 }
 
-fn select_overlay_video_clips<'a>(clips: &'a [Clip], media: &[Media], video_tracks: usize, duration: f64, tracks: &[TrackControl]) -> Vec<&'a Clip> {
-    let mut overlays: Vec<&Clip> = clips.iter()
-        .filter(|clip| clip.track > 0 && clip.track < video_tracks && clip.start < duration && video_track_visible(tracks, clip.track, video_tracks) && media.iter().any(|asset| asset.id == clip.media_id && asset.has_video))
+fn select_overlay_video_clips<'a>(
+    clips: &'a [Clip],
+    media: &[Media],
+    video_tracks: usize,
+    duration: f64,
+    tracks: &[TrackControl],
+) -> Vec<&'a Clip> {
+    let mut overlays: Vec<&Clip> = clips
+        .iter()
+        .filter(|clip| {
+            clip.track > 0
+                && clip.track < video_tracks
+                && clip.start < duration
+                && video_track_visible(tracks, clip.track, video_tracks)
+                && media
+                    .iter()
+                    .any(|asset| asset.id == clip.media_id && asset.has_video)
+        })
         .collect();
-    overlays.sort_by(|a, b| a.track.cmp(&b.track).then_with(|| a.start.total_cmp(&b.start)));
+    overlays.sort_by(|a, b| {
+        a.track
+            .cmp(&b.track)
+            .then_with(|| a.start.total_cmp(&b.start))
+    });
     overlays
 }
 
 #[cfg(test)]
 mod tests {
+    use super::{
+        apply_grade, effective_preview_path_in, escape_filter_path, export_progress_fraction,
+        ffmpeg_progress_ms, generate_proxy, normalize_track_controls, proxy_path_for_root,
+        publish_export_file, select_overlay_video_clips, timeline_content_duration,
+        track_audio_audible, video_track_visible, Clip, ColorGrade, EffectPreset, FrameRequest,
+        FrameRequestQueue, Media, PreviewTarget, RenderProfile, TrackControl, FRAME_HEIGHT,
+        FRAME_WIDTH,
+    };
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
-    use super::{apply_grade, effective_preview_path_in, escape_filter_path, export_progress_fraction, ffmpeg_progress_ms, generate_proxy, normalize_track_controls, proxy_path_for_root, publish_export_file, select_overlay_video_clips, timeline_content_duration, track_audio_audible, video_track_visible, Clip, ColorGrade, EffectPreset, FrameRequest, FrameRequestQueue, Media, PreviewTarget, RenderProfile, TrackControl, FRAME_HEIGHT, FRAME_WIDTH};
 
     #[test]
     fn legacy_media_defaults_favorite_to_false() {
@@ -873,7 +1243,14 @@ mod tests {
     #[test]
     fn frame_request_queue_coalesces_each_monitor_and_closes_cleanly() {
         let queue = FrameRequestQueue::new();
-        let request = |target, at| FrameRequest { target, path: PathBuf::from("sample.mp4"), at, generation: at as u64, grade: None, layers: Vec::new() };
+        let request = |target, at| FrameRequest {
+            target,
+            path: PathBuf::from("sample.mp4"),
+            at,
+            generation: at as u64,
+            grade: None,
+            layers: Vec::new(),
+        };
         queue.push(request(PreviewTarget::Source, 1.0));
         queue.push(request(PreviewTarget::Source, 2.0));
         queue.push(request(PreviewTarget::Timeline, 3.0));
@@ -886,7 +1263,10 @@ mod tests {
 
     #[test]
     fn filter_path_escapes_filter_separators() {
-        assert_eq!(escape_filter_path("/tmp/a:b,c\\d'e.txt"), "/tmp/a\\:b\\,c\\\\d\\'e.txt");
+        assert_eq!(
+            escape_filter_path("/tmp/a:b,c\\d'e.txt"),
+            "/tmp/a\\:b\\,c\\\\d\\'e.txt"
+        );
     }
 
     #[test]
@@ -949,7 +1329,11 @@ mod tests {
         assert!(!super::frame_is_effectively_black(&[]));
         assert!(!super::frame_is_effectively_black(&[0, 0, 0]));
         let mut mixed = [0u8, 0, 0, 255].repeat(200 * 200);
-        for px in mixed.chunks_exact_mut(4).skip(100 * 200) { px[0] = 255; px[1] = 255; px[2] = 255; }
+        for px in mixed.chunks_exact_mut(4).skip(100 * 200) {
+            px[0] = 255;
+            px[1] = 255;
+            px[2] = 255;
+        }
         assert!(!super::frame_is_effectively_black(&mixed));
     }
 
@@ -969,21 +1353,55 @@ mod tests {
 
     fn test_clip(id: u64, track: usize, start: f64, media_id: u64) -> Clip {
         Clip {
-            id, media_id, track, start, source_in: 0.0, duration: 2.0, speed: 1.0,
-            volume: 1.0, scale: 1.0, transform_x: 0.0, transform_y: 0.0,
-            rotation: 0.0, brightness: 0.0, contrast: 1.0, saturation: 1.0, effect: EffectPreset::None, effect_intensity: 1.0,
-            lift: [0.0; 3], gamma: [0.0; 3], gain: [0.0; 3], title: String::new(), title_size: 64,
-            transition_in: false, transition_duration: 0.5, link_group: None,
+            id,
+            media_id,
+            track,
+            start,
+            source_in: 0.0,
+            duration: 2.0,
+            speed: 1.0,
+            volume: 1.0,
+            scale: 1.0,
+            transform_x: 0.0,
+            transform_y: 0.0,
+            rotation: 0.0,
+            brightness: 0.0,
+            contrast: 1.0,
+            saturation: 1.0,
+            effect: EffectPreset::None,
+            effect_intensity: 1.0,
+            lift: [0.0; 3],
+            gamma: [0.0; 3],
+            gain: [0.0; 3],
+            title: String::new(),
+            title_size: 64,
+            transition_in: false,
+            transition_duration: 0.5,
+            link_group: None,
         }
     }
 
     fn test_media(id: u64, has_video: bool) -> Media {
-        Media { id, path: PathBuf::from(format!("sample-{id}.mp4")), duration: 8.0, width: 1920, height: 1080, fps: 30.0, has_video, has_audio: true, favorite: false }
+        Media {
+            id,
+            path: PathBuf::from(format!("sample-{id}.mp4")),
+            duration: 8.0,
+            width: 1920,
+            height: 1080,
+            fps: 30.0,
+            has_video,
+            has_audio: true,
+            favorite: false,
+        }
     }
 
     fn temp_export_test_dir() -> PathBuf {
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        std::env::temp_dir().join(format!("kadrix-export-test-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)))
+        std::env::temp_dir().join(format!(
+            "kadrix-export-test-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ))
     }
 
     #[test]
@@ -1004,7 +1422,10 @@ mod tests {
         assert!(filter.contains("(4.0000-0.0000-t)/0.7500"));
         assert!(filter.starts_with(",volume='max(0,"));
         assert_eq!(super::audio_transition_gain_filter(3.0, 0.0, 0.0, 0.0), "");
-        assert_eq!(super::audio_transition_gain_filter(3.0, 0.0, f64::NAN, f64::INFINITY), "");
+        assert_eq!(
+            super::audio_transition_gain_filter(3.0, 0.0, f64::NAN, f64::INFINITY),
+            ""
+        );
     }
 
     #[test]
@@ -1034,7 +1455,10 @@ mod tests {
         assert_ne!(first, destination);
         assert_ne!(first, second);
         assert_eq!(first.parent(), destination.parent());
-        assert_eq!(first.extension().and_then(|extension| extension.to_str()), Some("mp4"));
+        assert_eq!(
+            first.extension().and_then(|extension| extension.to_str()),
+            Some("mp4")
+        );
     }
 
     #[test]
@@ -1079,7 +1503,16 @@ mod tests {
 
     #[test]
     fn effect_presets_serialize_stably_and_have_safe_filters() {
-        let effects = [EffectPreset::None, EffectPreset::Monochrome, EffectPreset::WarmFilm, EffectPreset::CoolTone, EffectPreset::Vintage, EffectPreset::Vignette, EffectPreset::Sharpen, EffectPreset::SoftFocus];
+        let effects = [
+            EffectPreset::None,
+            EffectPreset::Monochrome,
+            EffectPreset::WarmFilm,
+            EffectPreset::CoolTone,
+            EffectPreset::Vintage,
+            EffectPreset::Vignette,
+            EffectPreset::Sharpen,
+            EffectPreset::SoftFocus,
+        ];
         for effect in effects {
             let json = serde_json::to_string(&effect).unwrap();
             let decoded: EffectPreset = serde_json::from_str(&json).unwrap();
@@ -1098,14 +1531,22 @@ mod tests {
 
     #[test]
     fn video_duration_includes_all_video_tracks_but_not_audio_clips() {
-        let clips = [test_clip(1, 0, 0.0, 1), test_clip(2, 2, 6.0, 1), test_clip(3, 1, 20.0, 2)];
+        let clips = [
+            test_clip(1, 0, 0.0, 1),
+            test_clip(2, 2, 6.0, 1),
+            test_clip(3, 1, 20.0, 2),
+        ];
         let media = [test_media(1, true), test_media(2, false)];
         assert_eq!(timeline_content_duration(&clips, &media, 3, 1), 8.0);
     }
 
     #[test]
     fn content_duration_includes_audio_only_tracks() {
-        let clips = [test_clip(1, 0, 0.0, 1), test_clip(2, 2, 6.0, 2), test_clip(3, 3, 20.0, 2)];
+        let clips = [
+            test_clip(1, 0, 0.0, 1),
+            test_clip(2, 2, 6.0, 2),
+            test_clip(3, 3, 20.0, 2),
+        ];
         let media = [test_media(1, true), test_media(2, false)];
         assert_eq!(timeline_content_duration(&clips, &media, 2, 2), 22.0);
     }
@@ -1133,15 +1574,20 @@ mod tests {
 
     #[test]
     fn probe_rejects_missing_streams_and_zero_duration() {
-        let no_streams: serde_json::Value = serde_json::from_str(r#"{"format":{"duration":"3.0"}}"#).unwrap();
+        let no_streams: serde_json::Value =
+            serde_json::from_str(r#"{"format":{"duration":"3.0"}}"#).unwrap();
         assert!(super::parse_probe_json(1, &PathBuf::from("x.mp4"), &no_streams).is_err());
-        let zero_duration: serde_json::Value = serde_json::from_str(r#"{"streams":[{"codec_type":"audio","duration":"0"}]}"#).unwrap();
+        let zero_duration: serde_json::Value =
+            serde_json::from_str(r#"{"streams":[{"codec_type":"audio","duration":"0"}]}"#).unwrap();
         assert!(super::parse_probe_json(1, &PathBuf::from("x.mp3"), &zero_duration).is_err());
     }
 
     #[test]
     fn export_audio_format_forces_stereo_48000() {
-        assert_eq!(super::EXPORT_STEREO_AUDIO, "aformat=sample_rates=48000:channel_layouts=stereo");
+        assert_eq!(
+            super::EXPORT_STEREO_AUDIO,
+            "aformat=sample_rates=48000:channel_layouts=stereo"
+        );
     }
 
     #[test]
@@ -1177,7 +1623,13 @@ mod tests {
         assert!(video_track_visible(&[], 0, 1));
         assert!(track_audio_audible(&[], 5, 1));
         // Нормализация: паддинг и обрезка без изменения сохранённых флагов.
-        let padded = normalize_track_controls(vec![TrackControl { locked: true, ..Default::default() }], 3);
+        let padded = normalize_track_controls(
+            vec![TrackControl {
+                locked: true,
+                ..Default::default()
+            }],
+            3,
+        );
         assert_eq!(padded.len(), 3);
         assert!(padded[0].locked && !padded[1].locked && !padded[2].muted);
         let trimmed = normalize_track_controls(vec![TrackControl::default(); 5], 2);
@@ -1196,8 +1648,21 @@ mod tests {
         let second = proxy_path_for_root(&root, &source);
         assert_eq!(first, second);
         assert_eq!(first.parent(), Some(root.as_path()));
-        assert_ne!(first, proxy_path_for_root(&root, &PathBuf::from("/media/original/other.mp4")));
-        let asset = Media { id: 3, path: source.clone(), duration: 10.0, width: 1920, height: 1080, fps: 25.0, has_video: true, has_audio: true, favorite: false };
+        assert_ne!(
+            first,
+            proxy_path_for_root(&root, &PathBuf::from("/media/original/other.mp4"))
+        );
+        let asset = Media {
+            id: 3,
+            path: source.clone(),
+            duration: 10.0,
+            width: 1920,
+            height: 1080,
+            fps: 25.0,
+            has_video: true,
+            has_audio: true,
+            favorite: false,
+        };
         // Прокси ещё нет — fallback на оригинал, даже при включённом тогле.
         assert_eq!(effective_preview_path_in(&asset, true, &root), source);
         std::fs::create_dir_all(&root).unwrap();
@@ -1222,43 +1687,71 @@ mod tests {
         assert!(error.contains("отменена"), "{error}");
         assert!(!destination.exists());
         assert_eq!(std::fs::read(&source).unwrap(), b"original bytes");
-        let cache_entries = std::fs::read_dir(destination.parent().unwrap()).map(|entries| entries.count()).unwrap_or(0);
-        assert_eq!(cache_entries, 0, "после отмены не должно остаться временных файлов");
+        let cache_entries = std::fs::read_dir(destination.parent().unwrap())
+            .map(|entries| entries.count())
+            .unwrap_or(0);
+        assert_eq!(
+            cache_entries, 0,
+            "после отмены не должно остаться временных файлов"
+        );
         let _ = std::fs::remove_dir_all(directory);
     }
 
     #[test]
     fn overlay_clips_are_sorted_by_track_then_time_and_invalid_tracks_are_skipped() {
-        let clips = [test_clip(1, 2, 4.0, 1), test_clip(2, 1, 5.0, 1), test_clip(3, 1, 1.0, 1), test_clip(4, 3, 0.0, 1), test_clip(5, 1, 0.0, 2)];
+        let clips = [
+            test_clip(1, 2, 4.0, 1),
+            test_clip(2, 1, 5.0, 1),
+            test_clip(3, 1, 1.0, 1),
+            test_clip(4, 3, 0.0, 1),
+            test_clip(5, 1, 0.0, 2),
+        ];
         let media = [test_media(1, true), test_media(2, false)];
         let overlays = select_overlay_video_clips(&clips, &media, 3, 10.0, &[]);
-        assert_eq!(overlays.iter().map(|clip| clip.id).collect::<Vec<_>>(), vec![3, 2, 1]);
+        assert_eq!(
+            overlays.iter().map(|clip| clip.id).collect::<Vec<_>>(),
+            vec![3, 2, 1]
+        );
     }
 }
 
 struct TempFileCleanup(Vec<PathBuf>);
 
 impl Drop for TempFileCleanup {
-    fn drop(&mut self) { for path in self.0.drain(..) { let _ = std::fs::remove_file(path); } }
+    fn drop(&mut self) {
+        for path in self.0.drain(..) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
 }
 
 fn export_staging_path(destination: &Path) -> PathBuf {
     static NEXT_EXPORT_ID: AtomicU64 = AtomicU64::new(0);
     let sequence = NEXT_EXPORT_ID.fetch_add(1, Ordering::Relaxed);
     let staged_name = format!(".nexora-export-{}-{sequence}.tmp.mp4", std::process::id());
-    destination.parent().unwrap_or_else(|| Path::new(".")).join(staged_name)
+    destination
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(staged_name)
 }
 
 fn reserve_export_staging_file(destination: &Path) -> std::io::Result<PathBuf> {
     for _ in 0..100 {
         let candidate = export_staging_path(destination);
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&candidate) {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
             Ok(_) => return Ok(candidate),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(error),
         }
     }
-    Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "не удалось зарезервировать уникальный временный файл экспорта"))
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "не удалось зарезервировать уникальный временный файл экспорта",
+    ))
 }
 
 fn publish_export_file(staged: &Path, destination: &Path) -> std::io::Result<()> {
@@ -1272,30 +1765,68 @@ const EXPORT_STEREO_AUDIO: &str = "aformat=sample_rates=48000:channel_layouts=st
 
 /// Разбор строки ffmpeg `-progress` (`out_time_ms=1234567`, микросекунды).
 fn ffmpeg_progress_ms(line: &str) -> Option<u64> {
-    line.trim().strip_prefix("out_time_ms=")?.trim().parse().ok()
+    line.trim()
+        .strip_prefix("out_time_ms=")?
+        .trim()
+        .parse()
+        .ok()
 }
 
 fn export_progress_fraction(out_time_ms: u64, duration: f64) -> f64 {
-    if duration > 0.0 && duration.is_finite() { (out_time_ms as f64 / 1_000_000.0 / duration).clamp(0.0, 1.0) } else { 0.0 }
+    if duration > 0.0 && duration.is_finite() {
+        (out_time_ms as f64 / 1_000_000.0 / duration).clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
 }
 
-pub fn render_mp4(clips: &[Clip], media: &[Media], width: u32, height: u32, fps: u32, video_tracks: usize, audio_tracks: usize, tracks: &[TrackControl], profile: RenderProfile, destination: &Path, process_slot: Arc<Mutex<Option<Child>>>, cancel: Arc<AtomicBool>, progress: Arc<dyn Fn(f64) + Send + Sync>) -> Result<String, String> {
+pub fn render_mp4(
+    clips: &[Clip],
+    media: &[Media],
+    width: u32,
+    height: u32,
+    fps: u32,
+    video_tracks: usize,
+    audio_tracks: usize,
+    tracks: &[TrackControl],
+    profile: RenderProfile,
+    destination: &Path,
+    process_slot: Arc<Mutex<Option<Child>>>,
+    cancel: Arc<AtomicBool>,
+    progress: Arc<dyn Fn(f64) + Send + Sync>,
+) -> Result<String, String> {
     let width = width.clamp(320, 7680);
     let height = height.clamp(320, 4320);
     let fps = fps.clamp(1, 120);
-    let mut video_clips: Vec<&Clip> = clips.iter()
-        .filter(|clip| clip.track == 0 && media.iter().any(|asset| asset.id == clip.media_id && asset.has_video))
+    let mut video_clips: Vec<&Clip> = clips
+        .iter()
+        .filter(|clip| {
+            clip.track == 0
+                && media
+                    .iter()
+                    .any(|asset| asset.id == clip.media_id && asset.has_video)
+        })
         .collect();
     video_clips.sort_by(|a, b| a.start.total_cmp(&b.start));
     let duration = timeline_content_duration(clips, media, video_tracks, audio_tracks);
-    if duration <= 0.001 { return Err("На видеодорожках нет видеоклипов.".to_owned()); }
+    if duration <= 0.001 {
+        return Err("На видеодорожках нет видеоклипов.".to_owned());
+    }
 
-    let mut args: Vec<String> = vec!["-hide_banner".into(), "-loglevel".into(), "error".into(), "-progress".into(), "pipe:2".into(), "-y".into()];
+    let mut args: Vec<String> = vec![
+        "-hide_banner".into(),
+        "-loglevel".into(),
+        "error".into(),
+        "-progress".into(),
+        "pipe:2".into(),
+        "-y".into(),
+    ];
     let mut graph = String::new();
     let mut concat_pairs: Vec<String> = Vec::new();
     let mut input_count = 0_usize;
-    let staged_destination = reserve_export_staging_file(destination)
-        .map_err(|error| format!("не удалось создать временный файл экспорта рядом с назначением: {error}"))?;
+    let staged_destination = reserve_export_staging_file(destination).map_err(|error| {
+        format!("не удалось создать временный файл экспорта рядом с назначением: {error}")
+    })?;
     let mut temp_files = TempFileCleanup(vec![staged_destination.clone()]);
     let mut timeline_end = 0.0_f64;
     let mut segment_id = 0_usize;
@@ -1314,23 +1845,38 @@ pub fn render_mp4(clips: &[Clip], media: &[Media], width: u32, height: u32, fps:
             segment_id += 1;
         }
 
-        let asset = media.iter().find(|asset| asset.id == clip.media_id).ok_or("Источник клипа не найден.")?;
-        if !asset.has_video { continue; }
+        let asset = media
+            .iter()
+            .find(|asset| asset.id == clip.media_id)
+            .ok_or("Источник клипа не найден.")?;
+        if !asset.has_video {
+            continue;
+        }
         // Скрытая V1: картинка — чёрный сегмент той же длительности, звук
         // клипа сохраняется (если дорожка не muted и нет чужого audio-соло).
         if !video_track_visible(tracks, clip.track, video_tracks) {
             let v = format!("gapv{segment_id}");
             let a = format!("gapa{segment_id}");
-            graph.push_str(&format!("color=c=black:s={width}x{height}:r={fps}:d={:.4},format=yuv420p[{v}];", clip.duration));
+            graph.push_str(&format!(
+                "color=c=black:s={width}x{height}:r={fps}:d={:.4},format=yuv420p[{v}];",
+                clip.duration
+            ));
             if asset.has_audio {
                 let hidden_input = input_count;
                 input_count += 1;
                 args.push("-i".into());
                 args.push(asset.path.to_string_lossy().into_owned());
-                let effective_volume = if track_audio_audible(tracks, clip.track, video_tracks) { clip.volume } else { 0.0 };
+                let effective_volume = if track_audio_audible(tracks, clip.track, video_tracks) {
+                    clip.volume
+                } else {
+                    0.0
+                };
                 graph.push_str(&format!("[{hidden_input}:a:0]atrim=start={:.4}:duration={:.4},asetpts=PTS-STARTPTS,atempo={:.4},aresample=48000,{EXPORT_STEREO_AUDIO},apad,atrim=duration={:.4},volume={:.4}[{a}];", clip.source_in, clip.duration * clip.speed, clip.speed.clamp(0.5, 2.0), clip.duration, effective_volume));
             } else {
-                graph.push_str(&format!("anullsrc=r=48000:cl=stereo,atrim=duration={:.4}[{a}];", clip.duration));
+                graph.push_str(&format!(
+                    "anullsrc=r=48000:cl=stereo,atrim=duration={:.4}[{a}];",
+                    clip.duration
+                ));
             }
             concat_pairs.push(format!("[{v}][{a}]"));
             timeline_end = clip.end();
@@ -1348,11 +1894,16 @@ pub fn render_mp4(clips: &[Clip], media: &[Media], width: u32, height: u32, fps:
         } else {
             format!("scale=trunc(iw*{:.4}/2)*2:trunc(ih*{:.4}/2)*2,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2", clip.scale, clip.scale)
         };
-        let rotation = if clip.rotation.abs() > 0.01 || clip.transform_x.abs() > 0.01 || clip.transform_y.abs() > 0.01 {
+        let rotation = if clip.rotation.abs() > 0.01
+            || clip.transform_x.abs() > 0.01
+            || clip.transform_y.abs() > 0.01
+        {
             let offset_x = clip.transform_x * width as f64 / 100.0;
             let offset_y = clip.transform_y * height as f64 / 100.0;
             format!(",pad={}:{}:{}:{}:black,rotate={:.5}*PI/180:ow={}:oh={}:c=black@0,crop={}:{}:{:.2}:{:.2}", width * 3, height * 3, width, height, clip.rotation, width * 3, height * 3, width, height, width as f64 - offset_x, height as f64 - offset_y)
-        } else { String::new() };
+        } else {
+            String::new()
+        };
         let balance = format!(
             "colorbalance=rs={:.4}:gs={:.4}:bs={:.4}:rm={:.4}:gm={:.4}:bm={:.4}:rh={:.4}:gh={:.4}:bh={:.4}",
             clip.lift[0], clip.lift[1], clip.lift[2], clip.gamma[0], clip.gamma[1], clip.gamma[2], clip.gain[0], clip.gain[1], clip.gain[2]
@@ -1361,34 +1912,69 @@ pub fn render_mp4(clips: &[Clip], media: &[Media], width: u32, height: u32, fps:
         let title_filter = if clip.title.trim().is_empty() {
             String::new()
         } else {
-            let title_path = std::env::temp_dir().join(format!("kadrix-title-{}-{segment_id}.txt", std::process::id()));
-            std::fs::write(&title_path, clip.title.as_bytes()).map_err(|error| format!("не удалось создать файл титра: {error}"))?;
+            let title_path = std::env::temp_dir().join(format!(
+                "kadrix-title-{}-{segment_id}.txt",
+                std::process::id()
+            ));
+            std::fs::write(&title_path, clip.title.as_bytes())
+                .map_err(|error| format!("не удалось создать файл титра: {error}"))?;
             temp_files.0.push(title_path.clone());
             let path = escape_filter_path(&title_path.to_string_lossy());
             let font = [
                 "/usr/share/fonts/TTF/DejaVuSans.ttf",
                 "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
                 "/usr/share/fonts/noto/NotoSans-Regular.ttf",
-            ].iter().find(|candidate| Path::new(candidate).exists()).map(|font| format!("fontfile='{font}':")).unwrap_or_default();
+            ]
+            .iter()
+            .find(|candidate| Path::new(candidate).exists())
+            .map(|font| format!("fontfile='{font}':"))
+            .unwrap_or_default();
             format!(",drawtext={font}textfile='{path}':fontcolor=white:fontsize={}:x=(w-text_w)/2:y=h*0.78:box=1:boxcolor=black@0.45:boxborderw=12:expansion=none", clip.title_size.clamp(12, 180))
         };
-        let has_previous = video_clips.iter().any(|previous| previous.id != clip.id && (previous.end() - clip.start).abs() <= 0.02);
-        let fade_in = if clip.transition_in && has_previous { clip.transition_duration.min(clip.duration * 0.5).max(0.01) } else { 0.0 };
-        let fade_out = video_clips.iter().find(|next| next.transition_in && (next.start - clip.end()).abs() <= 0.02)
-            .map(|next| next.transition_duration.min(clip.duration * 0.5).max(0.01)).unwrap_or(0.0);
+        let has_previous = video_clips
+            .iter()
+            .any(|previous| previous.id != clip.id && (previous.end() - clip.start).abs() <= 0.02);
+        let fade_in = if clip.transition_in && has_previous {
+            clip.transition_duration.min(clip.duration * 0.5).max(0.01)
+        } else {
+            0.0
+        };
+        let fade_out = video_clips
+            .iter()
+            .find(|next| next.transition_in && (next.start - clip.end()).abs() <= 0.02)
+            .map(|next| next.transition_duration.min(clip.duration * 0.5).max(0.01))
+            .unwrap_or(0.0);
         let mut transition_filter = String::new();
-        if fade_in > 0.0 { transition_filter.push_str(&format!(",fade=t=in:st=0:d={fade_in:.4}:color=black")); }
-        if fade_out > 0.0 { transition_filter.push_str(&format!(",fade=t=out:st={:.4}:d={fade_out:.4}:color=black", (clip.duration - fade_out).max(0.0))); }
+        if fade_in > 0.0 {
+            transition_filter.push_str(&format!(",fade=t=in:st=0:d={fade_in:.4}:color=black"));
+        }
+        if fade_out > 0.0 {
+            transition_filter.push_str(&format!(
+                ",fade=t=out:st={:.4}:d={fade_out:.4}:color=black",
+                (clip.duration - fade_out).max(0.0)
+            ));
+        }
         graph.push_str(&format!(
             "[{input_id}:v:0]trim=start={:.4}:duration={:.4},setpts=(PTS-STARTPTS)/{:.4},scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,{framing}{rotation},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{effect_filter}{transition_filter}{title_filter},fps={fps},format=yuv420p[{video_label}];",
             clip.source_in, clip.duration * clip.speed, clip.speed, clip.brightness, clip.contrast, clip.saturation
         ));
         if asset.has_audio {
-            let audio_transition = if clip.track == 0 { audio_transition_gain_filter(clip.duration, 0.0, fade_in, fade_out) } else { String::new() };
-            let effective_volume = if track_audio_audible(tracks, clip.track, video_tracks) { clip.volume } else { 0.0 };
+            let audio_transition = if clip.track == 0 {
+                audio_transition_gain_filter(clip.duration, 0.0, fade_in, fade_out)
+            } else {
+                String::new()
+            };
+            let effective_volume = if track_audio_audible(tracks, clip.track, video_tracks) {
+                clip.volume
+            } else {
+                0.0
+            };
             graph.push_str(&format!("[{input_id}:a:0]atrim=start={:.4}:duration={:.4},asetpts=PTS-STARTPTS,atempo={:.4},aresample=48000,{EXPORT_STEREO_AUDIO},apad,atrim=duration={:.4},volume={:.4}{audio_transition}[{audio_label}];", clip.source_in, clip.duration * clip.speed, clip.speed.clamp(0.5, 2.0), clip.duration, effective_volume));
         } else {
-            graph.push_str(&format!("anullsrc=r=48000:cl=stereo,atrim=duration={:.4}[{audio_label}];", clip.duration));
+            graph.push_str(&format!(
+                "anullsrc=r=48000:cl=stereo,atrim=duration={:.4}[{audio_label}];",
+                clip.duration
+            ));
         }
         concat_pairs.push(format!("[{video_label}][{audio_label}]"));
         timeline_end = clip.end();
@@ -1405,16 +1991,26 @@ pub fn render_mp4(clips: &[Clip], media: &[Media], width: u32, height: u32, fps:
             graph.push_str(&format!("color=c=black:s={width}x{height}:r={fps}:d={tail:.4},format=yuv420p[{v}];anullsrc=r=48000:cl=stereo,atrim=duration={tail:.4}[{a}];"));
             concat_pairs.push(format!("[{v}][{a}]"));
         }
-        graph.push_str(&format!("{}concat=n={}:v=1:a=1[vcat][acat];", concat_pairs.concat(), concat_pairs.len()));
+        graph.push_str(&format!(
+            "{}concat=n={}:v=1:a=1[vcat][acat];",
+            concat_pairs.concat(),
+            concat_pairs.len()
+        ));
     }
-    let overlay_video_clips = select_overlay_video_clips(clips, media, video_tracks, duration, tracks);
+    let overlay_video_clips =
+        select_overlay_video_clips(clips, media, video_tracks, duration, tracks);
     let mut video_output_label = "vcat".to_owned();
     for (n, clip) in overlay_video_clips.iter().enumerate() {
-        let asset = media.iter().find(|asset| asset.id == clip.media_id && asset.has_video).ok_or("Видеофайл на верхней дорожке не найден.")?;
+        let asset = media
+            .iter()
+            .find(|asset| asset.id == clip.media_id && asset.has_video)
+            .ok_or("Видеофайл на верхней дорожке не найден.")?;
         let visible_start = clip.start.max(0.0);
         let visible_end = clip.end().min(duration);
         let visible_duration = (visible_end - visible_start).max(0.0);
-        if visible_duration <= 0.001 { continue; }
+        if visible_duration <= 0.001 {
+            continue;
+        }
         let speed = clip.speed.clamp(0.25, 4.0);
         let source_start = clip.source_in + (visible_start - clip.start).max(0.0) * speed;
         let source_duration = visible_duration * speed;
@@ -1435,21 +2031,37 @@ pub fn render_mp4(clips: &[Clip], media: &[Media], width: u32, height: u32, fps:
             "colorbalance=rs={:.4}:gs={:.4}:bs={:.4}:rm={:.4}:gm={:.4}:bm={:.4}:rh={:.4}:gh={:.4}:bh={:.4}",
             clip.lift[0], clip.lift[1], clip.lift[2], clip.gamma[0], clip.gamma[1], clip.gamma[2], clip.gain[0], clip.gain[1], clip.gain[2]
         );
-        let rotation = if clip.rotation.abs() > 0.01 || clip.transform_x.abs() > 0.01 || clip.transform_y.abs() > 0.01 {
+        let rotation = if clip.rotation.abs() > 0.01
+            || clip.transform_x.abs() > 0.01
+            || clip.transform_y.abs() > 0.01
+        {
             let offset_x = clip.transform_x * width as f64 / 100.0;
             let offset_y = clip.transform_y * height as f64 / 100.0;
             format!(",pad={}:{}:{}:{}:color=black@0,rotate={:.5}*PI/180:ow={}:oh={}:c=black@0,crop={}:{}:{:.2}:{:.2}", width * 3, height * 3, width, height, clip.rotation, width * 3, height * 3, width, height, width as f64 - offset_x, height as f64 - offset_y)
-        } else { String::new() };
+        } else {
+            String::new()
+        };
         let effect_filter = clip.effect.ffmpeg_filter(clip.effect_intensity);
         let title_filter = if clip.title.trim().is_empty() {
             String::new()
         } else {
-            let title_path = std::env::temp_dir().join(format!("kadrix-title-overlay-{}-{n}.txt", std::process::id()));
-            std::fs::write(&title_path, clip.title.as_bytes()).map_err(|error| format!("не удалось создать файл титра: {error}"))?;
+            let title_path = std::env::temp_dir().join(format!(
+                "kadrix-title-overlay-{}-{n}.txt",
+                std::process::id()
+            ));
+            std::fs::write(&title_path, clip.title.as_bytes())
+                .map_err(|error| format!("не удалось создать файл титра: {error}"))?;
             temp_files.0.push(title_path.clone());
             let path = escape_filter_path(&title_path.to_string_lossy());
-            let font = ["/usr/share/fonts/TTF/DejaVuSans.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/noto/NotoSans-Regular.ttf"]
-                .iter().find(|candidate| Path::new(candidate).exists()).map(|font| format!("fontfile='{font}':")).unwrap_or_default();
+            let font = [
+                "/usr/share/fonts/TTF/DejaVuSans.ttf",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+            ]
+            .iter()
+            .find(|candidate| Path::new(candidate).exists())
+            .map(|font| format!("fontfile='{font}':"))
+            .unwrap_or_default();
             format!(",drawtext={font}textfile='{path}':fontcolor=white:fontsize={}:x=(w-text_w)/2:y=h*0.78:box=1:boxcolor=black@0.45:boxborderw=12:expansion=none", clip.title_size.clamp(12, 180))
         };
         let overlay_label = format!("video_overlay{n}");
@@ -1461,10 +2073,23 @@ pub fn render_mp4(clips: &[Clip], media: &[Media], width: u32, height: u32, fps:
         video_output_label = next_video_label;
     }
 
-    let overlay_clips: Vec<&Clip> = clips.iter().filter(|clip| clip.track > 0 && clip.start < duration && track_audio_audible(tracks, clip.track, video_tracks) && media.iter().any(|asset| asset.id == clip.media_id && asset.has_audio)).collect();
+    let overlay_clips: Vec<&Clip> = clips
+        .iter()
+        .filter(|clip| {
+            clip.track > 0
+                && clip.start < duration
+                && track_audio_audible(tracks, clip.track, video_tracks)
+                && media
+                    .iter()
+                    .any(|asset| asset.id == clip.media_id && asset.has_audio)
+        })
+        .collect();
     let mut overlay_labels = Vec::new();
     for (n, clip) in overlay_clips.iter().enumerate() {
-        let asset = media.iter().find(|asset| asset.id == clip.media_id && asset.has_audio).ok_or("Аудиоисточник не найден.")?;
+        let asset = media
+            .iter()
+            .find(|asset| asset.id == clip.media_id && asset.has_audio)
+            .ok_or("Аудиоисточник не найден.")?;
         let input_id = input_count;
         input_count += 1;
         args.push("-i".into());
@@ -1479,11 +2104,41 @@ pub fn render_mp4(clips: &[Clip], media: &[Media], width: u32, height: u32, fps:
     if overlay_labels.is_empty() {
         graph.push_str("[acat]anull[aout]");
     } else {
-        graph.push_str(&format!("[acat]{}amix=inputs={}:duration=first:dropout_transition=0:normalize=0[aout]", overlay_labels.concat(), overlay_labels.len() + 1));
+        graph.push_str(&format!(
+            "[acat]{}amix=inputs={}:duration=first:dropout_transition=0:normalize=0[aout]",
+            overlay_labels.concat(),
+            overlay_labels.len() + 1
+        ));
     }
-    args.extend(["-filter_complex".into(), graph, "-map".into(), format!("[{video_output_label}]"), "-map".into(), "[aout]".into(), "-c:v".into(), "libx264".into(), "-preset".into(), profile.encoder_preset().into(), "-crf".into(), profile.crf().to_string(), "-c:a".into(), "aac".into(), "-b:a".into(), "192k".into(), "-movflags".into(), "+faststart".into(), staged_destination.to_string_lossy().into_owned()]);
-    if cancel.load(Ordering::Acquire) { return Err("Рендер отменён.".into()); }
-    let spawned = Command::new("ffmpeg").args(args).stdout(Stdio::null()).stderr(Stdio::piped()).spawn();
+    args.extend([
+        "-filter_complex".into(),
+        graph,
+        "-map".into(),
+        format!("[{video_output_label}]"),
+        "-map".into(),
+        "[aout]".into(),
+        "-c:v".into(),
+        "libx264".into(),
+        "-preset".into(),
+        profile.encoder_preset().into(),
+        "-crf".into(),
+        profile.crf().to_string(),
+        "-c:a".into(),
+        "aac".into(),
+        "-b:a".into(),
+        "192k".into(),
+        "-movflags".into(),
+        "+faststart".into(),
+        staged_destination.to_string_lossy().into_owned(),
+    ]);
+    if cancel.load(Ordering::Acquire) {
+        return Err("Рендер отменён.".into());
+    }
+    let spawned = Command::new("ffmpeg")
+        .args(args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn();
     let mut status = None;
     let mut launch_error = None;
     let mut error_log = String::new();
@@ -1494,7 +2149,9 @@ pub fn render_mp4(clips: &[Clip], media: &[Media], width: u32, height: u32, fps:
                 let progress = progress.clone();
                 let progress_duration = duration;
                 thread::spawn(move || {
-                    let Some(mut stderr) = stderr else { return String::new(); };
+                    let Some(mut stderr) = stderr else {
+                        return String::new();
+                    };
                     let mut kept = Vec::with_capacity(64 * 1024);
                     let mut pending = String::new();
                     let mut buffer = [0_u8; 4096];
@@ -1509,7 +2166,10 @@ pub fn render_mp4(clips: &[Clip], media: &[Media], width: u32, height: u32, fps:
                                 if let Some(last_nl) = pending.rfind('\n') {
                                     for line in pending[..=last_nl].lines() {
                                         if let Some(ms) = ffmpeg_progress_ms(line) {
-                                            progress(export_progress_fraction(ms, progress_duration));
+                                            progress(export_progress_fraction(
+                                                ms,
+                                                progress_duration,
+                                            ));
                                         }
                                     }
                                     pending.drain(..=last_nl);
@@ -1523,39 +2183,88 @@ pub fn render_mp4(clips: &[Clip], media: &[Media], width: u32, height: u32, fps:
             let child_id = child.id();
             match process_slot.lock() {
                 Ok(mut active) => *active = Some(child),
-                Err(_) => { let mut child = child; let _ = child.kill(); let _ = child.wait(); launch_error = Some("не удалось сохранить дескриптор процесса рендера".into()); }
+                Err(_) => {
+                    let mut child = child;
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    launch_error = Some("не удалось сохранить дескриптор процесса рендера".into());
+                }
             }
-            if launch_error.is_none() { loop {
-                if cancel.load(Ordering::Acquire) {
-                    if let Ok(mut active) = process_slot.lock() {
-                        if let Some(mut child) = active.take() { let _ = child.kill(); let _ = child.wait(); }
+            if launch_error.is_none() {
+                loop {
+                    if cancel.load(Ordering::Acquire) {
+                        if let Ok(mut active) = process_slot.lock() {
+                            if let Some(mut child) = active.take() {
+                                let _ = child.kill();
+                                let _ = child.wait();
+                            }
+                        }
+                        break;
                     }
-                    break;
+                    let result = if let Ok(mut active) = process_slot.lock() {
+                        match active.as_mut() {
+                            Some(child) => child.try_wait(),
+                            None => Ok(None),
+                        }
+                    } else {
+                        Err(std::io::Error::other(
+                            "не удалось проверить процесс рендера",
+                        ))
+                    };
+                    match result {
+                        Ok(Some(exit)) => {
+                            status = Some(exit);
+                            if let Ok(mut active) = process_slot.lock() {
+                                active.take();
+                            }
+                            break;
+                        }
+                        Ok(None) => thread::sleep(Duration::from_millis(80)),
+                        Err(error) => {
+                            launch_error = Some(error.to_string());
+                            if let Ok(mut active) = process_slot.lock() {
+                                if let Some(mut child) = active.take() {
+                                    let _ = child.kill();
+                                    let _ = child.wait();
+                                }
+                            }
+                            break;
+                        }
+                    }
                 }
-                let result = if let Ok(mut active) = process_slot.lock() {
-                    match active.as_mut() { Some(child) => child.try_wait(), None => Ok(None) }
-                } else { Err(std::io::Error::other("не удалось проверить процесс рендера")) };
-                match result {
-                    Ok(Some(exit)) => { status = Some(exit); if let Ok(mut active) = process_slot.lock() { active.take(); } break; }
-                    Ok(None) => thread::sleep(Duration::from_millis(80)),
-                    Err(error) => { launch_error = Some(error.to_string()); if let Ok(mut active) = process_slot.lock() { if let Some(mut child) = active.take() { let _ = child.kill(); let _ = child.wait(); } } break; }
-                }
-            }}
+            }
             error_log = stderr_reader.join().unwrap_or_default();
             if let Ok(mut active) = process_slot.lock() {
                 if active.as_ref().map(Child::id) == Some(child_id) {
-                    if let Some(mut child) = active.take() { let _ = child.kill(); let _ = child.wait(); }
+                    if let Some(mut child) = active.take() {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                    }
                 }
             }
         }
         Err(error) => launch_error = Some(error.to_string()),
     }
-    if cancel.load(Ordering::Acquire) { return Err("Экспорт отменён; предыдущий файл не изменён.".into()); }
-    if let Some(error) = launch_error { return Err(format!("не удалось выполнить ffmpeg: {error}")); }
-    if !status.map(|exit| exit.success()).unwrap_or(false) {
-        return Err(format!("экспорт ffmpeg завершился с ошибкой: {}", error_log.trim()));
+    if cancel.load(Ordering::Acquire) {
+        return Err("Экспорт отменён; предыдущий файл не изменён.".into());
     }
-    publish_export_file(&staged_destination, destination)
-        .map_err(|error| format!("экспорт создан, но не удалось безопасно заменить итоговый файл: {error}"))?;
-    Ok(format!("Экспорт завершён: {} · {}×{} · {} FPS", destination.display(), width, height, fps))
+    if let Some(error) = launch_error {
+        return Err(format!("не удалось выполнить ffmpeg: {error}"));
+    }
+    if !status.map(|exit| exit.success()).unwrap_or(false) {
+        return Err(format!(
+            "экспорт ffmpeg завершился с ошибкой: {}",
+            error_log.trim()
+        ));
+    }
+    publish_export_file(&staged_destination, destination).map_err(|error| {
+        format!("экспорт создан, но не удалось безопасно заменить итоговый файл: {error}")
+    })?;
+    Ok(format!(
+        "Экспорт завершён: {} · {}×{} · {} FPS",
+        destination.display(),
+        width,
+        height,
+        fps
+    ))
 }

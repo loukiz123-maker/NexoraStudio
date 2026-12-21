@@ -10,23 +10,49 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Instant;
 
-use serde::{Deserialize, Serialize};
 use eframe::egui::{self, Align, Align2, Color32, FontId, Layout, Pos2, Rect, Sense, Stroke, Vec2};
-use egui_phosphor::regular as icons;
 use egui_dock::{DockArea, DockState, NodeIndex, Style as DockStyle, TabViewer};
-use media::{Clip, ColorGrade, Frame, FrameRequest, FrameRequestQueue, Media, PreviewLayer, PreviewTarget, TrackControl, FRAME_HEIGHT, FRAME_WIDTH, WAVEFORM_HEIGHT, WAVEFORM_WIDTH};
+use egui_phosphor::regular as icons;
+use media::{
+    Clip, ColorGrade, Frame, FrameRequest, FrameRequestQueue, Media, PreviewLayer, PreviewTarget,
+    TrackControl, FRAME_HEIGHT, FRAME_WIDTH, WAVEFORM_HEIGHT, WAVEFORM_WIDTH,
+};
+use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Workspace { Media, Cut, Edit, Fusion, Color, Fairlight, Deliver, Photo }
+enum Workspace {
+    Media,
+    Cut,
+    Edit,
+    Fusion,
+    Color,
+    Fairlight,
+    Deliver,
+    Photo,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum AppScreen { Projects, Editor }
+enum AppScreen {
+    Projects,
+    Editor,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ProjectSort { Date, Name }
+enum ProjectSort {
+    Date,
+    Name,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum MaterialCategory { Video, Audio, Graphics, Titles, TransitionsEffects, ColorLut, Favorites }
+enum MaterialCategory {
+    Video,
+    Audio,
+    Graphics,
+    Titles,
+    TransitionsEffects,
+    ColorLut,
+    Favorites,
+}
 
 impl MaterialCategory {
     const ALL: [(Self, &'static str); 7] = [
@@ -40,7 +66,11 @@ impl MaterialCategory {
     ];
 
     fn label(self) -> &'static str {
-        Self::ALL.iter().find(|(category, _)| *category == self).map(|(_, label)| *label).unwrap_or("Материалы")
+        Self::ALL
+            .iter()
+            .find(|(category, _)| *category == self)
+            .map(|(_, label)| *label)
+            .unwrap_or("Материалы")
     }
 }
 
@@ -61,16 +91,27 @@ struct ProjectCard {
 impl Workspace {
     fn settings_key(self) -> &'static str {
         match self {
-            Self::Media => "Media", Self::Cut => "Cut", Self::Edit => "Edit", Self::Fusion => "Fusion",
-            Self::Color => "Color", Self::Fairlight => "Fairlight", Self::Deliver => "Deliver", Self::Photo => "Photo",
+            Self::Media => "Media",
+            Self::Cut => "Cut",
+            Self::Edit => "Edit",
+            Self::Fusion => "Fusion",
+            Self::Color => "Color",
+            Self::Fairlight => "Fairlight",
+            Self::Deliver => "Deliver",
+            Self::Photo => "Photo",
         }
     }
 
     fn from_settings_key(key: &str) -> Self {
         match key {
-            "Media" => Self::Media, "Cut" => Self::Cut, "Fusion" => Self::Fusion,
-            "Color" => Self::Color, "Fairlight" => Self::Fairlight, "Deliver" => Self::Deliver,
-            "Photo" => Self::Photo, _ => Self::Edit,
+            "Media" => Self::Media,
+            "Cut" => Self::Cut,
+            "Fusion" => Self::Fusion,
+            "Color" => Self::Color,
+            "Fairlight" => Self::Fairlight,
+            "Deliver" => Self::Deliver,
+            "Photo" => Self::Photo,
+            _ => Self::Edit,
         }
     }
 
@@ -86,9 +127,13 @@ impl Workspace {
     ];
 }
 
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-enum EditorDockTab { Media, Viewer, Timeline, Inspector }
+enum EditorDockTab {
+    Media,
+    Viewer,
+    Timeline,
+    Inspector,
+}
 
 fn default_editor_dock_state(settings: &user_settings::EditorSettings) -> DockState<EditorDockTab> {
     // Approximate the legacy pixel widths/heights on a 1280×720 logical canvas.
@@ -103,18 +148,37 @@ fn default_editor_dock_state(settings: &user_settings::EditorSettings) -> DockSt
     let center_fraction = ((remaining_width - inspector_width) / remaining_width).clamp(0.50, 0.90);
     let viewer_fraction = (1.0 - timeline_height / canvas_height).clamp(0.35, 0.78);
     let mut state = DockState::new(vec![EditorDockTab::Viewer]);
-    let left_tab = if settings.swap_side_panels { EditorDockTab::Inspector } else { EditorDockTab::Media };
-    let right_tab = if settings.swap_side_panels { EditorDockTab::Media } else { EditorDockTab::Inspector };
-    let [main, _left] = state.main_surface_mut().split_left(NodeIndex::root(), left_fraction, vec![left_tab]);
-    let [main, _right] = state.main_surface_mut().split_right(main, center_fraction, vec![right_tab]);
-    let _ = state.main_surface_mut().split_below(main, viewer_fraction, vec![EditorDockTab::Timeline]);
+    let left_tab = if settings.swap_side_panels {
+        EditorDockTab::Inspector
+    } else {
+        EditorDockTab::Media
+    };
+    let right_tab = if settings.swap_side_panels {
+        EditorDockTab::Media
+    } else {
+        EditorDockTab::Inspector
+    };
+    let [main, _left] =
+        state
+            .main_surface_mut()
+            .split_left(NodeIndex::root(), left_fraction, vec![left_tab]);
+    let [main, _right] =
+        state
+            .main_surface_mut()
+            .split_right(main, center_fraction, vec![right_tab]);
+    let _ =
+        state
+            .main_surface_mut()
+            .split_below(main, viewer_fraction, vec![EditorDockTab::Timeline]);
     state
 }
 
 fn set_dock_tab_visible(state: &mut DockState<EditorDockTab>, tab: EditorDockTab, visible: bool) {
     match (visible, state.find_tab(&tab)) {
         (true, None) => state.push_to_focused_leaf(tab),
-        (false, Some(location)) => { state.remove_tab(location); }
+        (false, Some(location)) => {
+            state.remove_tab(location);
+        }
         _ => {}
     }
 }
@@ -134,22 +198,46 @@ struct TimelineMarker {
 }
 
 fn next_marker_number(markers: &[TimelineMarker]) -> usize {
-    (1..).find(|number| !markers.iter().any(|marker| marker.label == format!("M{number}"))).unwrap_or(markers.len() + 1)
+    (1..)
+        .find(|number| {
+            !markers
+                .iter()
+                .any(|marker| marker.label == format!("M{number}"))
+        })
+        .unwrap_or(markers.len() + 1)
 }
 
-fn shift_audio_tracks_for_video_insertion(clips: &mut [Clip], video_tracks: usize, audio_tracks: usize) {
+fn shift_audio_tracks_for_video_insertion(
+    clips: &mut [Clip],
+    video_tracks: usize,
+    audio_tracks: usize,
+) {
     let audio_end = video_tracks.saturating_add(audio_tracks);
     for clip in clips {
-        if (video_tracks..audio_end).contains(&clip.track) { clip.track += 1; }
+        if (video_tracks..audio_end).contains(&clip.track) {
+            clip.track += 1;
+        }
     }
 }
 
-fn timeline_time_at_x(pointer_x: f32, origin_x: f32, offset_seconds: f64, pixels_per_second: f32) -> f64 {
-    if !pixels_per_second.is_finite() || pixels_per_second <= 0.0 { return offset_seconds.max(0.0); }
+fn timeline_time_at_x(
+    pointer_x: f32,
+    origin_x: f32,
+    offset_seconds: f64,
+    pixels_per_second: f32,
+) -> f64 {
+    if !pixels_per_second.is_finite() || pixels_per_second <= 0.0 {
+        return offset_seconds.max(0.0);
+    }
     (offset_seconds + ((pointer_x - origin_x) / pixels_per_second).max(0.0) as f64).max(0.0)
 }
 
-fn timeline_x_at_time(seconds: f64, origin_x: f32, offset_seconds: f64, pixels_per_second: f32) -> f32 {
+fn timeline_x_at_time(
+    seconds: f64,
+    origin_x: f32,
+    offset_seconds: f64,
+    pixels_per_second: f32,
+) -> f32 {
     origin_x + ((seconds - offset_seconds) as f32 * pixels_per_second)
 }
 
@@ -161,13 +249,23 @@ const TIMELINE_MIN_LANE_HEIGHT: f32 = 24.0;
 /// заполняют высоту панели. Положительный cap ограничивает высоту только
 /// сверху, поэтому большее число дорожек никогда не выходит за панель.
 fn timeline_lane_height(panel_height: f32, ruler_height: f32, track_count: usize, cap: f32) -> f32 {
-    if track_count == 0 { return TIMELINE_MIN_LANE_HEIGHT; }
+    if track_count == 0 {
+        return TIMELINE_MIN_LANE_HEIGHT;
+    }
     let auto = ((panel_height - ruler_height) / track_count as f32).max(TIMELINE_MIN_LANE_HEIGHT);
-    if cap > 0.0 { auto.min(cap).max(TIMELINE_MIN_LANE_HEIGHT) } else { auto }
+    if cap > 0.0 {
+        auto.min(cap).max(TIMELINE_MIN_LANE_HEIGHT)
+    } else {
+        auto
+    }
 }
 
 fn clip_speed_or_one(speed: f64) -> f64 {
-    if speed.is_finite() && speed > 0.0 { speed } else { 1.0 }
+    if speed.is_finite() && speed > 0.0 {
+        speed
+    } else {
+        1.0
+    }
 }
 
 /// Разрезание клипа в таймлайн-моменте `at`: правая часть начинается
@@ -175,7 +273,9 @@ fn clip_speed_or_one(speed: f64) -> f64 {
 /// исходные секунды, и при скорости ≠ 1 правая половина уезжала).
 fn split_clip_at(clip: &Clip, at: f64, new_id: u64) -> Option<(Clip, Clip)> {
     let local = at - clip.start;
-    if local < 0.05 || local > clip.duration - 0.05 { return None; }
+    if local < 0.05 || local > clip.duration - 0.05 {
+        return None;
+    }
     let speed = clip_speed_or_one(clip.speed);
     let mut left = clip.clone();
     left.duration = local;
@@ -191,7 +291,9 @@ fn split_clip_at(clip: &Clip, at: f64, new_id: u64) -> Option<(Clip, Clip)> {
 /// Ripple-подрезка начала (Q): возвращает (cut, новый source_in, новую длительность).
 fn trimmed_start_at(clip: &Clip, at: f64) -> Option<(f64, f64, f64)> {
     let cut = at - clip.start;
-    if cut < 0.05 || cut >= clip.duration - 0.05 { return None; }
+    if cut < 0.05 || cut >= clip.duration - 0.05 {
+        return None;
+    }
     let speed = clip_speed_or_one(clip.speed);
     Some((cut, clip.source_in + cut * speed, clip.duration - cut))
 }
@@ -199,20 +301,47 @@ fn trimmed_start_at(clip: &Clip, at: f64) -> Option<(f64, f64, f64)> {
 /// Перемещение левого края при drag-trim: delta — таймлайн-секунды,
 /// source_in сдвигается на delta×speed; границы не инвертируются даже
 /// на повреждённых клипах с длительностью < 0.05.
-fn drag_trim_start_values(start: f64, source_in: f64, duration: f64, speed: f64, delta: f64) -> (f64, f64, f64) {
+fn drag_trim_start_values(
+    start: f64,
+    source_in: f64,
+    duration: f64,
+    speed: f64,
+    delta: f64,
+) -> (f64, f64, f64) {
     let speed = clip_speed_or_one(speed);
     let min_shift = (-start).max(-source_in / speed);
     let max_shift = (duration - 0.05).max(min_shift);
-    let shift = if delta.is_finite() { delta.clamp(min_shift, max_shift) } else { 0.0 };
-    (start + shift, (source_in + shift * speed).max(0.0), (duration - shift).max(0.05))
+    let shift = if delta.is_finite() {
+        delta.clamp(min_shift, max_shift)
+    } else {
+        0.0
+    };
+    (
+        start + shift,
+        (source_in + shift * speed).max(0.0),
+        (duration - shift).max(0.05),
+    )
 }
 
-fn drag_trim_end_values(start: f64, source_in: f64, duration: f64, speed: f64, source_duration: f64, delta: f64) -> (f64, f64, f64) {
+fn drag_trim_end_values(
+    start: f64,
+    source_in: f64,
+    duration: f64,
+    speed: f64,
+    source_duration: f64,
+    delta: f64,
+) -> (f64, f64, f64) {
     let speed = clip_speed_or_one(speed);
     let max_duration = if source_duration.is_finite() {
         ((source_duration - source_in) / speed).max(0.05)
-    } else { f64::MAX };
-    let new_duration = if delta.is_finite() { (duration + delta).clamp(0.05, max_duration) } else { duration.max(0.05) };
+    } else {
+        f64::MAX
+    };
+    let new_duration = if delta.is_finite() {
+        (duration + delta).clamp(0.05, max_duration)
+    } else {
+        duration.max(0.05)
+    };
     (start, source_in, new_duration)
 }
 
@@ -222,7 +351,11 @@ fn source_start_trim(source_in: f64, duration: f64, speed: f64, new_source_in: f
     let old_end = source_in + duration.max(0.0) * speed;
     let latest_start = (old_end - 0.05 * speed).max(0.0);
     let fallback = source_in.clamp(0.0, latest_start);
-    let start = if new_source_in.is_finite() { new_source_in.clamp(0.0, latest_start) } else { fallback };
+    let start = if new_source_in.is_finite() {
+        new_source_in.clamp(0.0, latest_start)
+    } else {
+        fallback
+    };
     (start, ((old_end - start) / speed).max(0.05))
 }
 
@@ -237,17 +370,48 @@ fn retimed_duration(duration: f64, old_speed: f64, new_speed: f64, max_source_sp
 /// получает связанный аудиоклип на первой аудиодорожке, а встроенный звук
 /// видеоклипа приглушается (volume = 0), чтобы не дублировать аудио
 /// в предпросмотре и экспорте.
-fn added_media_clips(asset: &Media, track: usize, start: f64, source_in: f64, duration: f64, video_tracks: usize, audio_tracks: usize, first_id: u64) -> Vec<Clip> {
+fn added_media_clips(
+    asset: &Media,
+    track: usize,
+    start: f64,
+    source_in: f64,
+    duration: f64,
+    video_tracks: usize,
+    audio_tracks: usize,
+    first_id: u64,
+) -> Vec<Clip> {
     let mut video = Clip {
-        id: first_id, media_id: asset.id, track, start, source_in, duration,
-        speed: 1.0, volume: 1.0, scale: 1.0, transform_x: 0.0, transform_y: 0.0,
-        rotation: 0.0, brightness: 0.0, contrast: 1.0, saturation: 1.0,
-        effect: media::EffectPreset::None, effect_intensity: 1.0,
-        lift: [0.0; 3], gamma: [0.0; 3], gain: [0.0; 3], title: String::new(), title_size: 64,
-        transition_in: false, transition_duration: 0.5, link_group: None,
+        id: first_id,
+        media_id: asset.id,
+        track,
+        start,
+        source_in,
+        duration,
+        speed: 1.0,
+        volume: 1.0,
+        scale: 1.0,
+        transform_x: 0.0,
+        transform_y: 0.0,
+        rotation: 0.0,
+        brightness: 0.0,
+        contrast: 1.0,
+        saturation: 1.0,
+        effect: media::EffectPreset::None,
+        effect_intensity: 1.0,
+        lift: [0.0; 3],
+        gamma: [0.0; 3],
+        gain: [0.0; 3],
+        title: String::new(),
+        title_size: 64,
+        transition_in: false,
+        transition_duration: 0.5,
+        link_group: None,
     };
     let link_audio = asset.has_video && asset.has_audio && track < video_tracks && audio_tracks > 0;
-    if link_audio { video.volume = 0.0; video.link_group = Some(first_id); }
+    if link_audio {
+        video.volume = 0.0;
+        video.link_group = Some(first_id);
+    }
     let mut clips = vec![video];
     if link_audio {
         let mut audio = clips[0].clone();
@@ -274,16 +438,27 @@ enum PartnerLookup {
 /// мы никогда не угадываем связи между клипами, в том числе при загрузке
 /// старых проектов: там клипы остаются несвязанными.
 fn linked_partner_lookup(clips: &[Clip], clip: &Clip, video_tracks: usize) -> PartnerLookup {
-    let Some(group) = clip.link_group else { return PartnerLookup::None; };
+    let Some(group) = clip.link_group else {
+        return PartnerLookup::None;
+    };
     let clip_is_video = clip.track < video_tracks;
     let mut found: Option<u64> = None;
     for candidate in clips {
-        if candidate.id == clip.id || candidate.link_group != Some(group) { continue; }
-        if (candidate.track < video_tracks) == clip_is_video { continue; }
-        if found.is_some() { return PartnerLookup::Ambiguous; }
+        if candidate.id == clip.id || candidate.link_group != Some(group) {
+            continue;
+        }
+        if (candidate.track < video_tracks) == clip_is_video {
+            continue;
+        }
+        if found.is_some() {
+            return PartnerLookup::Ambiguous;
+        }
         found = Some(candidate.id);
     }
-    match found { Some(id) => PartnerLookup::One(id), None => PartnerLookup::None }
+    match found {
+        Some(id) => PartnerLookup::One(id),
+        None => PartnerLookup::None,
+    }
 }
 
 /// Связанный партнёр клипа: единственный клип с тем же link_group на
@@ -303,7 +478,9 @@ fn linked_counterpart<'a>(clips: &'a [Clip], clip: &Clip, video_tracks: usize) -
 fn ambiguous_link_error(clips: &[Clip], clip: &Clip, video_tracks: usize) -> Option<String> {
     if linked_partner_lookup(clips, clip, video_tracks) == PartnerLookup::Ambiguous {
         Some("Группа связи повреждена: несколько клипов претендуют на роль связанного партнёра этого клипа. Редактирование заблокировано, чтобы не нарушить синхронизацию незаметно. Разорвите связь (меню клипа) или исправьте проект вручную.".into())
-    } else { None }
+    } else {
+        None
+    }
 }
 
 /// Подсчёт проблемных групп для предупреждения при загрузке (только
@@ -313,10 +490,16 @@ fn link_group_issues(clips: &[Clip], video_tracks: usize) -> (usize, usize) {
     let mut orphaned = 0usize;
     let mut ambiguous_groups: Vec<u64> = Vec::new();
     for clip in clips {
-        let Some(group) = clip.link_group else { continue; };
+        let Some(group) = clip.link_group else {
+            continue;
+        };
         match linked_partner_lookup(clips, clip, video_tracks) {
             PartnerLookup::None => orphaned += 1,
-            PartnerLookup::Ambiguous => { if !ambiguous_groups.contains(&group) { ambiguous_groups.push(group); } }
+            PartnerLookup::Ambiguous => {
+                if !ambiguous_groups.contains(&group) {
+                    ambiguous_groups.push(group);
+                }
+            }
             PartnerLookup::One(_) => {}
         }
     }
@@ -326,10 +509,16 @@ fn link_group_issues(clips: &[Clip], video_tracks: usize) -> (usize, usize) {
 /// Q: новые (source_in, duration) партнёра при обрезке начала в момент at.
 /// Применимо, только если at внутри обоих клипов и получившиеся длительности
 /// совпадают — иначе пара разошлась бы по таймлайну.
-fn counterpart_trimmed_start_values(clip: &Clip, counterpart: &Clip, at: f64) -> Option<(f64, f64)> {
+fn counterpart_trimmed_start_values(
+    clip: &Clip,
+    counterpart: &Clip,
+    at: f64,
+) -> Option<(f64, f64)> {
     let (_, _, duration) = trimmed_start_at(clip, at)?;
     let (_, source_in, counterpart_duration) = trimmed_start_at(counterpart, at)?;
-    if (counterpart_duration - duration).abs() > 1e-9 { return None; }
+    if (counterpart_duration - duration).abs() > 1e-9 {
+        return None;
+    }
     Some((source_in, counterpart_duration))
 }
 
@@ -337,33 +526,60 @@ fn counterpart_trimmed_start_values(clip: &Clip, counterpart: &Clip, at: f64) ->
 fn counterpart_trim_end_keep(clip: &Clip, counterpart: &Clip, at: f64) -> Option<f64> {
     let keep = at - clip.start;
     let counterpart_keep = at - counterpart.start;
-    if counterpart_keep < 0.05 || counterpart_keep >= counterpart.duration - 0.05 { return None; }
-    if (counterpart_keep - keep).abs() > 1e-9 { return None; }
+    if counterpart_keep < 0.05 || counterpart_keep >= counterpart.duration - 0.05 {
+        return None;
+    }
+    if (counterpart_keep - keep).abs() > 1e-9 {
+        return None;
+    }
     Some(counterpart_keep)
 }
 
 /// Слайдер «Начало источника»: конец исходного диапазона фиксирован.
 /// Партнёр применим, только если его новая длительность совпала с клипом.
-fn counterpart_source_start_values(new_duration: f64, counterpart: &Clip, target_source_in: f64) -> Option<(f64, f64)> {
-    let (source_in, duration) = source_start_trim(counterpart.source_in, counterpart.duration, counterpart.speed, target_source_in);
-    if (duration - new_duration).abs() > 1e-9 { return None; }
+fn counterpart_source_start_values(
+    new_duration: f64,
+    counterpart: &Clip,
+    target_source_in: f64,
+) -> Option<(f64, f64)> {
+    let (source_in, duration) = source_start_trim(
+        counterpart.source_in,
+        counterpart.duration,
+        counterpart.speed,
+        target_source_in,
+    );
+    if (duration - new_duration).abs() > 1e-9 {
+        return None;
+    }
     Some((source_in, duration))
 }
 
 /// Смена скорости пары: длительности обеих сторон после ретайма.
 /// None, если стороны разошлись бы по длине (разные старые скорости/span).
-fn retimed_pair_durations(clip: &Clip, counterpart: Option<&Clip>, new_speed: f64, clip_max_span: f64, counterpart_max_span: f64) -> Option<(f64, Option<f64>)> {
+fn retimed_pair_durations(
+    clip: &Clip,
+    counterpart: Option<&Clip>,
+    new_speed: f64,
+    clip_max_span: f64,
+    counterpart_max_span: f64,
+) -> Option<(f64, Option<f64>)> {
     let duration = retimed_duration(clip.duration, clip.speed, new_speed, clip_max_span);
     match counterpart {
         None => Some((duration, None)),
         Some(partner) => {
-            let partner_duration = retimed_duration(partner.duration, partner.speed, new_speed, counterpart_max_span);
-            if (partner_duration - duration).abs() > 1e-9 { return None; }
+            let partner_duration = retimed_duration(
+                partner.duration,
+                partner.speed,
+                new_speed,
+                counterpart_max_span,
+            );
+            if (partner_duration - duration).abs() > 1e-9 {
+                return None;
+            }
             Some((duration, Some(partner_duration)))
         }
     }
 }
-
 
 /// Режим размещения нового медиа на таймлайне.
 /// - Overwrite: диапазон [T, T+D) на затронутых дорожках заменяется новым
@@ -376,18 +592,29 @@ fn retimed_pair_durations(clip: &Clip, counterpart: Option<&Clip>, new_speed: f6
 ///   затронутых дорожках сдвигаются вправо на D, новый клип вставляется
 ///   в освободившийся диапазон. Маркеры после T сдвигаются вместе.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum EditMode { Overwrite, Insert }
+enum EditMode {
+    Overwrite,
+    Insert,
+}
 
 impl EditMode {
     fn label(self) -> &'static str {
-        match self { Self::Overwrite => "Overwrite", Self::Insert => "Insert" }
+        match self {
+            Self::Overwrite => "Overwrite",
+            Self::Insert => "Insert",
+        }
     }
 }
 
 /// Инструмент точной подрезки. Selection — обычное перемещение/триммы
 /// краями; Roll/Slip/Slide меняют смысл перетаскивания клипа.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TrimTool { Selection, Roll, Slip, Slide }
+enum TrimTool {
+    Selection,
+    Roll,
+    Slip,
+    Slide,
+}
 
 impl TrimTool {
     fn label(self) -> &'static str {
@@ -403,11 +630,15 @@ impl TrimTool {
 /// Округление таймлайн-момента к ближайшему кадру проекта.
 fn quantize_frame_time(seconds: f64, fps: u32) -> f64 {
     let fps = fps.max(1) as f64;
-    if !seconds.is_finite() { return 0.0; }
+    if !seconds.is_finite() {
+        return 0.0;
+    }
     (seconds * fps).round() / fps
 }
 
-fn frame_duration(fps: u32) -> f64 { 1.0 / fps.max(1) as f64 }
+fn frame_duration(fps: u32) -> f64 {
+    1.0 / fps.max(1) as f64
+}
 
 fn track_is_locked(tracks: &[TrackControl], track: usize) -> bool {
     media::control_for(tracks, track).locked
@@ -416,9 +647,19 @@ fn track_is_locked(tracks: &[TrackControl], track: usize) -> bool {
 /// Общий диапазон вставляемых клипов и затронутые дорожки; все новые
 /// клипы обязаны начинаться одновременно и иметь одинаковую длительность
 /// (added_media_clips это гарантирует и для пары, и для одиночного клипа).
-fn placement_range(new_clips: &[Clip], video_tracks: usize, tracks: &[TrackControl]) -> Result<(f64, f64, Vec<usize>), String> {
-    let first = new_clips.first().ok_or_else(|| "Нет клипов для размещения.".to_owned())?;
-    if !first.start.is_finite() || !first.duration.is_finite() || first.duration <= 0.0 || first.start < 0.0 {
+fn placement_range(
+    new_clips: &[Clip],
+    video_tracks: usize,
+    tracks: &[TrackControl],
+) -> Result<(f64, f64, Vec<usize>), String> {
+    let first = new_clips
+        .first()
+        .ok_or_else(|| "Нет клипов для размещения.".to_owned())?;
+    if !first.start.is_finite()
+        || !first.duration.is_finite()
+        || first.duration <= 0.0
+        || first.start < 0.0
+    {
         return Err("Некорректный диапазон размещения клипа.".into());
     }
     let at = first.start;
@@ -426,14 +667,22 @@ fn placement_range(new_clips: &[Clip], video_tracks: usize, tracks: &[TrackContr
     let mut affected: Vec<usize> = Vec::new();
     for clip in new_clips {
         if (clip.start - at).abs() > 1e-6 || (clip.duration - duration).abs() > 1e-6 {
-            return Err("Вставляемые клипы должны начинаться одновременно и иметь одинаковую длительность.".into());
+            return Err(
+                "Вставляемые клипы должны начинаться одновременно и иметь одинаковую длительность."
+                    .into(),
+            );
         }
-        if !affected.contains(&clip.track) { affected.push(clip.track); }
+        if !affected.contains(&clip.track) {
+            affected.push(clip.track);
+        }
     }
     affected.sort_unstable();
     for track in &affected {
         if track_is_locked(tracks, *track) {
-            return Err(format!("Дорожка {} заблокирована: размещение невозможно.", track_label(*track, video_tracks)));
+            return Err(format!(
+                "Дорожка {} заблокирована: размещение невозможно.",
+                track_label(*track, video_tracks)
+            ));
         }
     }
     Ok((at, duration, affected))
@@ -441,11 +690,19 @@ fn placement_range(new_clips: &[Clip], video_tracks: usize, tracks: &[TrackContr
 
 /// Партнёр клипа обязан находиться на затронутой дорожке: операция,
 /// меняющая только одну сторону связанной пары, отказывается целиком.
-fn partner_must_be_affected(clips: &[Clip], clip: &Clip, affected: &[usize], video_tracks: usize) -> Result<Option<u64>, String> {
+fn partner_must_be_affected(
+    clips: &[Clip],
+    clip: &Clip,
+    affected: &[usize],
+    video_tracks: usize,
+) -> Result<Option<u64>, String> {
     match linked_partner_lookup(clips, clip, video_tracks) {
-        PartnerLookup::Ambiguous => Err(ambiguous_link_error(clips, clip, video_tracks).unwrap_or_else(|| "Группа связи повреждена.".into())),
+        PartnerLookup::Ambiguous => Err(ambiguous_link_error(clips, clip, video_tracks)
+            .unwrap_or_else(|| "Группа связи повреждена.".into())),
         PartnerLookup::One(partner_id) => {
-            let partner = clips.iter().find(|candidate| candidate.id == partner_id)
+            let partner = clips
+                .iter()
+                .find(|candidate| candidate.id == partner_id)
                 .ok_or_else(|| "Связанный партнёр не найден.".to_owned())?;
             if affected.contains(&partner.track) {
                 Ok(Some(partner_id))
@@ -460,16 +717,29 @@ fn partner_must_be_affected(clips: &[Clip], clip: &Clip, affected: &[usize], vid
 /// Разрезает клипы затронутых дорожек, через которые проходит точка `at`
 /// (пары разрезаются обеими сторонами через split_clip_with_linked).
 /// Свежие id выделяются с `next_id`; возвращает (клипы, потрачено id).
-fn split_at_boundary(clips: &[Clip], affected: &[usize], at: f64, video_tracks: usize, next_id: u64) -> Result<(Vec<Clip>, u64), String> {
+fn split_at_boundary(
+    clips: &[Clip],
+    affected: &[usize],
+    at: f64,
+    video_tracks: usize,
+    next_id: u64,
+) -> Result<(Vec<Clip>, u64), String> {
     let mut work = clips.to_vec();
     let mut consumed = 0u64;
-    let straddlers: Vec<u64> = work.iter()
-        .filter(|clip| affected.contains(&clip.track) && clip.start < at - 1e-6 && clip.end() > at + 1e-6)
+    let straddlers: Vec<u64> = work
+        .iter()
+        .filter(|clip| {
+            affected.contains(&clip.track) && clip.start < at - 1e-6 && clip.end() > at + 1e-6
+        })
         .map(|clip| clip.id)
         .collect();
     for id in straddlers {
-        let Some(clip) = work.iter().find(|candidate| candidate.id == id).cloned() else { continue; };
-        if !(clip.start < at - 1e-6 && clip.end() > at + 1e-6) { continue; }
+        let Some(clip) = work.iter().find(|candidate| candidate.id == id).cloned() else {
+            continue;
+        };
+        if !(clip.start < at - 1e-6 && clip.end() > at + 1e-6) {
+            continue;
+        }
         partner_must_be_affected(&work, &clip, affected, video_tracks)?;
         match split_clip_with_linked(&work, id, at, next_id.saturating_add(consumed), video_tracks) {
             Some(outcome) => { consumed = consumed.saturating_add(outcome.consumed_ids); work = outcome.clips; }
@@ -481,30 +751,47 @@ fn split_at_boundary(clips: &[Clip], affected: &[usize], at: f64, video_tracks: 
 
 /// Insert: раздвигает затронутые дорожки в точке начала новых клипов.
 /// Чистая функция — при ошибке возвращает Err и ничего не меняет.
-fn insert_clips_at(clips: &[Clip], new_clips: &[Clip], video_tracks: usize, tracks: &[TrackControl], next_id: u64) -> Result<(Vec<Clip>, u64), String> {
+fn insert_clips_at(
+    clips: &[Clip],
+    new_clips: &[Clip],
+    video_tracks: usize,
+    tracks: &[TrackControl],
+    next_id: u64,
+) -> Result<(Vec<Clip>, u64), String> {
     let (at, duration, affected) = placement_range(new_clips, video_tracks, tracks)?;
-    for clip in clips.iter().filter(|clip| affected.contains(&clip.track) && clip.start < at - 1e-6 && clip.end() > at + 1e-6) {
+    for clip in clips.iter().filter(|clip| {
+        affected.contains(&clip.track) && clip.start < at - 1e-6 && clip.end() > at + 1e-6
+    }) {
         partner_must_be_affected(clips, clip, &affected, video_tracks)?;
     }
     let split_base = next_id.saturating_add(new_clips.len() as u64);
     let (mut work, consumed) = split_at_boundary(clips, &affected, at, video_tracks, split_base)?;
     // Сдвигаться должны обе стороны связанной пары или ни одна.
-    let shifted_ids: Vec<u64> = work.iter()
+    let shifted_ids: Vec<u64> = work
+        .iter()
         .filter(|clip| affected.contains(&clip.track) && clip.start >= at - 1e-6)
         .map(|clip| clip.id)
         .collect();
     for id in &shifted_ids {
-        let clip = work.iter().find(|candidate| candidate.id == *id).cloned()
+        let clip = work
+            .iter()
+            .find(|candidate| candidate.id == *id)
+            .cloned()
             .ok_or_else(|| "Клип не найден.".to_owned())?;
         if let Some(partner_id) = partner_must_be_affected(&work, &clip, &affected, video_tracks)? {
-            let partner = work.iter().find(|candidate| candidate.id == partner_id)
+            let partner = work
+                .iter()
+                .find(|candidate| candidate.id == partner_id)
                 .ok_or_else(|| "Связанный партнёр не найден.".to_owned())?;
             if partner.start < at - 1e-6 {
                 return Err("Вставка сдвинет только одну сторону связанной пары с разными границами и нарушит синхронизацию. Разорвите связь, если вставка нужна только для одной стороны.".into());
             }
         }
     }
-    for clip in work.iter_mut().filter(|clip| affected.contains(&clip.track) && clip.start >= at - 1e-6) {
+    for clip in work
+        .iter_mut()
+        .filter(|clip| affected.contains(&clip.track) && clip.start >= at - 1e-6)
+    {
         clip.start += duration;
     }
     work.extend(new_clips.iter().cloned());
@@ -513,19 +800,37 @@ fn insert_clips_at(clips: &[Clip], new_clips: &[Clip], video_tracks: usize, trac
 
 /// Overwrite: заменяет диапазон новых клипов на затронутых дорожках без
 /// сдвига остального таймлайна. Чистая функция, при ошибке — Err без zmian.
-fn overwrite_clips_range(clips: &[Clip], new_clips: &[Clip], video_tracks: usize, tracks: &[TrackControl], next_id: u64) -> Result<(Vec<Clip>, u64), String> {
+fn overwrite_clips_range(
+    clips: &[Clip],
+    new_clips: &[Clip],
+    video_tracks: usize,
+    tracks: &[TrackControl],
+    next_id: u64,
+) -> Result<(Vec<Clip>, u64), String> {
     let (at, duration, affected) = placement_range(new_clips, video_tracks, tracks)?;
     let end = at + duration;
     let split_base = next_id.saturating_add(new_clips.len() as u64);
     let (work, consumed_first) = split_at_boundary(clips, &affected, at, video_tracks, split_base)?;
-    let (mut work, consumed_second) = split_at_boundary(&work, &affected, end, video_tracks, split_base.saturating_add(consumed_first))?;
+    let (mut work, consumed_second) = split_at_boundary(
+        &work,
+        &affected,
+        end,
+        video_tracks,
+        split_base.saturating_add(consumed_first),
+    )?;
     let consumed = consumed_first.saturating_add(consumed_second);
-    let inside: Vec<u64> = work.iter()
-        .filter(|clip| affected.contains(&clip.track) && clip.start >= at - 1e-6 && clip.end() <= end + 1e-6)
+    let inside: Vec<u64> = work
+        .iter()
+        .filter(|clip| {
+            affected.contains(&clip.track) && clip.start >= at - 1e-6 && clip.end() <= end + 1e-6
+        })
         .map(|clip| clip.id)
         .collect();
     for id in &inside {
-        let clip = work.iter().find(|candidate| candidate.id == *id).cloned()
+        let clip = work
+            .iter()
+            .find(|candidate| candidate.id == *id)
+            .cloned()
             .ok_or_else(|| "Клип не найден.".to_owned())?;
         if let Some(partner_id) = partner_must_be_affected(&work, &clip, &affected, video_tracks)? {
             if !inside.contains(&partner_id) {
@@ -541,35 +846,78 @@ fn overwrite_clips_range(clips: &[Clip], new_clips: &[Clip], video_tracks: usize
 const ADJACENT_EPS: f64 = 0.001;
 
 fn right_neighbor_clip(clips: &[Clip], clip: &Clip) -> Option<Clip> {
-    clips.iter().find(|candidate| candidate.track == clip.track && candidate.id != clip.id && (candidate.start - clip.end()).abs() <= ADJACENT_EPS).cloned()
+    clips
+        .iter()
+        .find(|candidate| {
+            candidate.track == clip.track
+                && candidate.id != clip.id
+                && (candidate.start - clip.end()).abs() <= ADJACENT_EPS
+        })
+        .cloned()
 }
 
 fn left_neighbor_clip(clips: &[Clip], clip: &Clip) -> Option<Clip> {
-    clips.iter().find(|candidate| candidate.track == clip.track && candidate.id != clip.id && (candidate.end() - clip.start).abs() <= ADJACENT_EPS).cloned()
+    clips
+        .iter()
+        .find(|candidate| {
+            candidate.track == clip.track
+                && candidate.id != clip.id
+                && (candidate.end() - clip.start).abs() <= ADJACENT_EPS
+        })
+        .cloned()
 }
 
-fn partner_clip_or_err(clips: &[Clip], clip: &Clip, video_tracks: usize) -> Result<Option<Clip>, String> {
+fn partner_clip_or_err(
+    clips: &[Clip],
+    clip: &Clip,
+    video_tracks: usize,
+) -> Result<Option<Clip>, String> {
     match linked_partner_lookup(clips, clip, video_tracks) {
-        PartnerLookup::Ambiguous => Err(ambiguous_link_error(clips, clip, video_tracks).unwrap_or_else(|| "Группа связи повреждена.".into())),
-        PartnerLookup::One(partner_id) => Ok(clips.iter().find(|candidate| candidate.id == partner_id).cloned()),
+        PartnerLookup::Ambiguous => Err(ambiguous_link_error(clips, clip, video_tracks)
+            .unwrap_or_else(|| "Группа связи повреждена.".into())),
+        PartnerLookup::One(partner_id) => Ok(clips
+            .iter()
+            .find(|candidate| candidate.id == partner_id)
+            .cloned()),
         PartnerLookup::None => Ok(None),
     }
 }
 
-fn ensure_tracks_unlocked(clips: &[Clip], clip_ids: &[u64], tracks: &[TrackControl], video_tracks: usize) -> Result<(), String> {
+fn ensure_tracks_unlocked(
+    clips: &[Clip],
+    clip_ids: &[u64],
+    tracks: &[TrackControl],
+    video_tracks: usize,
+) -> Result<(), String> {
     for id in clip_ids {
         if let Some(clip) = clips.iter().find(|candidate| candidate.id == *id) {
             if track_is_locked(tracks, clip.track) {
-                return Err(format!("Дорожка {} заблокирована: правки запрещены.", track_label(clip.track, video_tracks)));
+                return Err(format!(
+                    "Дорожка {} заблокирована: правки запрещены.",
+                    track_label(clip.track, video_tracks)
+                ));
             }
         }
     }
     Ok(())
 }
 
-fn roll_pair_limits(clips: &[Clip], left_id: u64, right_id: u64, delta: f64, min_duration: f64, media_duration: &dyn Fn(u64) -> f64) -> Result<(), String> {
-    let left = clips.iter().find(|clip| clip.id == left_id).ok_or_else(|| "Клип не найден.".to_owned())?;
-    let right = clips.iter().find(|clip| clip.id == right_id).ok_or_else(|| "Клип не найден.".to_owned())?;
+fn roll_pair_limits(
+    clips: &[Clip],
+    left_id: u64,
+    right_id: u64,
+    delta: f64,
+    min_duration: f64,
+    media_duration: &dyn Fn(u64) -> f64,
+) -> Result<(), String> {
+    let left = clips
+        .iter()
+        .find(|clip| clip.id == left_id)
+        .ok_or_else(|| "Клип не найден.".to_owned())?;
+    let right = clips
+        .iter()
+        .find(|clip| clip.id == right_id)
+        .ok_or_else(|| "Клип не найден.".to_owned())?;
     if left.duration + delta < min_duration - 1e-9 {
         return Err("Roll уменьшит левый клип меньше одного кадра.".into());
     }
@@ -587,9 +935,15 @@ fn roll_pair_limits(clips: &[Clip], left_id: u64, right_id: u64, delta: f64, min
 }
 
 fn apply_roll_pair(work: &mut [Clip], left_id: u64, right_id: u64, delta: f64) {
-    let right_speed = work.iter().find(|clip| clip.id == right_id).map(|clip| clip_speed_or_one(clip.speed)).unwrap_or(1.0);
+    let right_speed = work
+        .iter()
+        .find(|clip| clip.id == right_id)
+        .map(|clip| clip_speed_or_one(clip.speed))
+        .unwrap_or(1.0);
     for clip in work.iter_mut() {
-        if clip.id == left_id { clip.duration += delta; }
+        if clip.id == left_id {
+            clip.duration += delta;
+        }
         if clip.id == right_id {
             clip.start += delta;
             clip.source_in = (clip.source_in + delta * right_speed).max(0.0);
@@ -601,28 +955,57 @@ fn apply_roll_pair(work: &mut [Clip], left_id: u64, right_id: u64, delta: f64) {
 /// Roll: двигает стык между левым и правым смежными клипами на delta
 /// (квантуется к кадрам). Суммарная длительность и конец правого клипа
 /// не меняются. Связанная пара стыков двигается тем же delta или никак.
-fn roll_edit_at(clips: &[Clip], left_id: u64, delta_seconds: f64, fps: u32, media_duration: &dyn Fn(u64) -> f64, video_tracks: usize, tracks: &[TrackControl]) -> Result<Vec<Clip>, String> {
+fn roll_edit_at(
+    clips: &[Clip],
+    left_id: u64,
+    delta_seconds: f64,
+    fps: u32,
+    media_duration: &dyn Fn(u64) -> f64,
+    video_tracks: usize,
+    tracks: &[TrackControl],
+) -> Result<Vec<Clip>, String> {
     let delta = quantize_frame_time(delta_seconds, fps);
-    if delta.abs() < 1e-12 { return Ok(clips.to_vec()); }
-    let left = clips.iter().find(|clip| clip.id == left_id).cloned().ok_or_else(|| "Клип не найден.".to_owned())?;
-    let right = right_neighbor_clip(clips, &left).ok_or_else(|| "Roll: справа нет смежного клипа без зазора.".to_owned())?;
+    if delta.abs() < 1e-12 {
+        return Ok(clips.to_vec());
+    }
+    let left = clips
+        .iter()
+        .find(|clip| clip.id == left_id)
+        .cloned()
+        .ok_or_else(|| "Клип не найден.".to_owned())?;
+    let right = right_neighbor_clip(clips, &left)
+        .ok_or_else(|| "Roll: справа нет смежного клипа без зазора.".to_owned())?;
     let left_partner = partner_clip_or_err(clips, &left, video_tracks)?;
     let right_partner = partner_clip_or_err(clips, &right, video_tracks)?;
     let mut pairs: Vec<(u64, u64)> = vec![(left.id, right.id)];
     if left_partner.is_some() || right_partner.is_some() {
-        let partner_left = left_partner.ok_or_else(|| "Roll: только одна сторона связанной пары имеет этот стык; пара не изменена.".to_owned())?;
-        let partner_right = right_partner.ok_or_else(|| "Roll: только одна сторона связанной пары имеет этот стык; пара не изменена.".to_owned())?;
+        let partner_left = left_partner.ok_or_else(|| {
+            "Roll: только одна сторона связанной пары имеет этот стык; пара не изменена.".to_owned()
+        })?;
+        let partner_right = right_partner.ok_or_else(|| {
+            "Roll: только одна сторона связанной пары имеет этот стык; пара не изменена.".to_owned()
+        })?;
         match right_neighbor_clip(clips, &partner_left) {
             Some(neighbor) if neighbor.id == partner_right.id => {}
             _ => return Err("Roll: стык связанного партнёра не совпадает со стыком основного клипа; пара не изменена.".into()),
         }
         pairs.push((partner_left.id, partner_right.id));
     }
-    let affected: Vec<u64> = pairs.iter().flat_map(|(left_id, right_id)| [*left_id, *right_id]).collect();
+    let affected: Vec<u64> = pairs
+        .iter()
+        .flat_map(|(left_id, right_id)| [*left_id, *right_id])
+        .collect();
     ensure_tracks_unlocked(clips, &affected, tracks, video_tracks)?;
     let min_duration = frame_duration(fps);
     for (left_id, right_id) in &pairs {
-        roll_pair_limits(clips, *left_id, *right_id, delta, min_duration, media_duration)?;
+        roll_pair_limits(
+            clips,
+            *left_id,
+            *right_id,
+            delta,
+            min_duration,
+            media_duration,
+        )?;
     }
     let mut work = clips.to_vec();
     for (left_id, right_id) in &pairs {
@@ -633,13 +1016,29 @@ fn roll_edit_at(clips: &[Clip], left_id: u64, delta_seconds: f64, fps: u32, medi
 
 /// Slip: сдвигает исходное окно клипа (и партнёра) на delta по таймлайну,
 /// позиция и длительность клипов не меняются; границы источника проверяются.
-fn slip_clip_by(clips: &[Clip], clip_id: u64, delta_seconds: f64, fps: u32, media_duration: &dyn Fn(u64) -> f64, video_tracks: usize, tracks: &[TrackControl]) -> Result<Vec<Clip>, String> {
+fn slip_clip_by(
+    clips: &[Clip],
+    clip_id: u64,
+    delta_seconds: f64,
+    fps: u32,
+    media_duration: &dyn Fn(u64) -> f64,
+    video_tracks: usize,
+    tracks: &[TrackControl],
+) -> Result<Vec<Clip>, String> {
     let delta = quantize_frame_time(delta_seconds, fps);
-    if delta.abs() < 1e-12 { return Ok(clips.to_vec()); }
-    let clip = clips.iter().find(|candidate| candidate.id == clip_id).cloned().ok_or_else(|| "Клип не найден.".to_owned())?;
+    if delta.abs() < 1e-12 {
+        return Ok(clips.to_vec());
+    }
+    let clip = clips
+        .iter()
+        .find(|candidate| candidate.id == clip_id)
+        .cloned()
+        .ok_or_else(|| "Клип не найден.".to_owned())?;
     let partner = partner_clip_or_err(clips, &clip, video_tracks)?;
     let mut targets = vec![clip];
-    if let Some(partner) = partner { targets.push(partner); }
+    if let Some(partner) = partner {
+        targets.push(partner);
+    }
     let affected: Vec<u64> = targets.iter().map(|clip| clip.id).collect();
     ensure_tracks_unlocked(clips, &affected, tracks, video_tracks)?;
     for target in &targets {
@@ -647,7 +1046,9 @@ fn slip_clip_by(clips: &[Clip], clip_id: u64, delta_seconds: f64, fps: u32, medi
         if target.source_in + delta * speed < -1e-6 {
             return Err("Slip: нет исходника (ручки) перед текущим началом клипа.".into());
         }
-        if target.source_in + target.duration * speed + delta * speed > media_duration(target.media_id) + 1e-6 {
+        if target.source_in + target.duration * speed + delta * speed
+            > media_duration(target.media_id) + 1e-6
+        {
             return Err("Slip: нет исходника (ручки) после текущего конца клипа.".into());
         }
     }
@@ -658,9 +1059,22 @@ fn slip_clip_by(clips: &[Clip], clip_id: u64, delta_seconds: f64, fps: u32, medi
     Ok(work)
 }
 
-fn slide_triple_limits(clips: &[Clip], left_id: u64, right_id: u64, delta: f64, min_duration: f64, media_duration: &dyn Fn(u64) -> f64) -> Result<(), String> {
-    let left = clips.iter().find(|clip| clip.id == left_id).ok_or_else(|| "Клип не найден.".to_owned())?;
-    let right = clips.iter().find(|clip| clip.id == right_id).ok_or_else(|| "Клип не найден.".to_owned())?;
+fn slide_triple_limits(
+    clips: &[Clip],
+    left_id: u64,
+    right_id: u64,
+    delta: f64,
+    min_duration: f64,
+    media_duration: &dyn Fn(u64) -> f64,
+) -> Result<(), String> {
+    let left = clips
+        .iter()
+        .find(|clip| clip.id == left_id)
+        .ok_or_else(|| "Клип не найден.".to_owned())?;
+    let right = clips
+        .iter()
+        .find(|clip| clip.id == right_id)
+        .ok_or_else(|| "Клип не найден.".to_owned())?;
     if left.duration + delta < min_duration - 1e-9 {
         return Err("Slide уменьшит левый соседний клип меньше одного кадра.".into());
     }
@@ -680,40 +1094,86 @@ fn slide_triple_limits(clips: &[Clip], left_id: u64, right_id: u64, delta: f64, 
 /// Slide: двигает клип на delta, левый соседний клип укорачивается/
 /// удлиняется до нового начала, правый — от нового конца; общие начало
 /// и конец тройки и суммарная длительность сохраняются, зазоры не рождаются.
-fn slide_clip_by(clips: &[Clip], clip_id: u64, delta_seconds: f64, fps: u32, media_duration: &dyn Fn(u64) -> f64, video_tracks: usize, tracks: &[TrackControl]) -> Result<Vec<Clip>, String> {
+fn slide_clip_by(
+    clips: &[Clip],
+    clip_id: u64,
+    delta_seconds: f64,
+    fps: u32,
+    media_duration: &dyn Fn(u64) -> f64,
+    video_tracks: usize,
+    tracks: &[TrackControl],
+) -> Result<Vec<Clip>, String> {
     let delta = quantize_frame_time(delta_seconds, fps);
-    if delta.abs() < 1e-12 { return Ok(clips.to_vec()); }
-    let clip = clips.iter().find(|candidate| candidate.id == clip_id).cloned().ok_or_else(|| "Клип не найден.".to_owned())?;
-    let left = left_neighbor_clip(clips, &clip).ok_or_else(|| "Slide: слева нет смежного клипа без зазора.".to_owned())?;
-    let right = right_neighbor_clip(clips, &clip).ok_or_else(|| "Slide: справа нет смежного клипа без зазора.".to_owned())?;
+    if delta.abs() < 1e-12 {
+        return Ok(clips.to_vec());
+    }
+    let clip = clips
+        .iter()
+        .find(|candidate| candidate.id == clip_id)
+        .cloned()
+        .ok_or_else(|| "Клип не найден.".to_owned())?;
+    let left = left_neighbor_clip(clips, &clip)
+        .ok_or_else(|| "Slide: слева нет смежного клипа без зазора.".to_owned())?;
+    let right = right_neighbor_clip(clips, &clip)
+        .ok_or_else(|| "Slide: справа нет смежного клипа без зазора.".to_owned())?;
     let mut triples: Vec<(u64, u64, u64)> = vec![(left.id, clip.id, right.id)];
     if let Some(partner) = partner_clip_or_err(clips, &clip, video_tracks)? {
-        let partner_left = left_neighbor_clip(clips, &partner).ok_or_else(|| "Slide: у связанного партнёра нет левого смежного клипа; пара не изменена.".to_owned())?;
-        let partner_right = right_neighbor_clip(clips, &partner).ok_or_else(|| "Slide: у связанного партнёра нет правого смежного клипа; пара не изменена.".to_owned())?;
-        for (primary_neighbor, partner_neighbor) in [(&left, &partner_left), (&right, &partner_right)] {
-            let primary_partner_id = partner_clip_or_err(clips, primary_neighbor, video_tracks)?.map(|candidate| candidate.id);
-            let partner_partner_id = partner_clip_or_err(clips, partner_neighbor, video_tracks)?.map(|candidate| candidate.id);
+        let partner_left = left_neighbor_clip(clips, &partner).ok_or_else(|| {
+            "Slide: у связанного партнёра нет левого смежного клипа; пара не изменена.".to_owned()
+        })?;
+        let partner_right = right_neighbor_clip(clips, &partner).ok_or_else(|| {
+            "Slide: у связанного партнёра нет правого смежного клипа; пара не изменена.".to_owned()
+        })?;
+        for (primary_neighbor, partner_neighbor) in
+            [(&left, &partner_left), (&right, &partner_right)]
+        {
+            let primary_partner_id = partner_clip_or_err(clips, primary_neighbor, video_tracks)?
+                .map(|candidate| candidate.id);
+            let partner_partner_id = partner_clip_or_err(clips, partner_neighbor, video_tracks)?
+                .map(|candidate| candidate.id);
             if primary_partner_id.is_some() && primary_partner_id != Some(partner_neighbor.id) {
-                return Err("Slide: соседние клипы связанной пары не совпадают; пара не изменена.".into());
+                return Err(
+                    "Slide: соседние клипы связанной пары не совпадают; пара не изменена.".into(),
+                );
             }
             if partner_partner_id.is_some() && partner_partner_id != Some(primary_neighbor.id) {
-                return Err("Slide: соседние клипы связанной пары не совпадают; пара не изменена.".into());
+                return Err(
+                    "Slide: соседние клипы связанной пары не совпадают; пара не изменена.".into(),
+                );
             }
         }
         triples.push((partner_left.id, partner.id, partner_right.id));
     }
-    let affected: Vec<u64> = triples.iter().flat_map(|(left_id, clip_id, right_id)| [*left_id, *clip_id, *right_id]).collect();
+    let affected: Vec<u64> = triples
+        .iter()
+        .flat_map(|(left_id, clip_id, right_id)| [*left_id, *clip_id, *right_id])
+        .collect();
     ensure_tracks_unlocked(clips, &affected, tracks, video_tracks)?;
     let min_duration = frame_duration(fps);
     for (left_id, _, right_id) in &triples {
-        slide_triple_limits(clips, *left_id, *right_id, delta, min_duration, media_duration)?;
+        slide_triple_limits(
+            clips,
+            *left_id,
+            *right_id,
+            delta,
+            min_duration,
+            media_duration,
+        )?;
     }
     let mut work = clips.to_vec();
     for (left_id, clip_id, right_id) in &triples {
-        let right_speed = work.iter().find(|clip| clip.id == *right_id).map(|clip| clip_speed_or_one(clip.speed)).unwrap_or(1.0);
+        let right_speed = work
+            .iter()
+            .find(|clip| clip.id == *right_id)
+            .map(|clip| clip_speed_or_one(clip.speed))
+            .unwrap_or(1.0);
         for clip in work.iter_mut() {
-            if clip.id == *left_id { clip.duration += delta; }
-            if clip.id == *clip_id { clip.start += delta; }
+            if clip.id == *left_id {
+                clip.duration += delta;
+            }
+            if clip.id == *clip_id {
+                clip.start += delta;
+            }
             if clip.id == *right_id {
                 clip.start += delta;
                 clip.source_in = (clip.source_in + delta * right_speed).max(0.0);
@@ -735,7 +1195,13 @@ struct SplitLinkedOutcome {
 /// (вызывающий код в этом случае клипы не трогает — операция отказывается
 /// целиком, половинчатого разрезания не бывает). Левая пара сохраняет
 /// общую группу, правые половины получают новую — id правой видео-стороны.
-fn split_clip_with_linked(clips: &[Clip], clip_id: u64, at: f64, next_id: u64, video_tracks: usize) -> Option<SplitLinkedOutcome> {
+fn split_clip_with_linked(
+    clips: &[Clip],
+    clip_id: u64,
+    at: f64,
+    next_id: u64,
+    video_tracks: usize,
+) -> Option<SplitLinkedOutcome> {
     let index = clips.iter().position(|clip| clip.id == clip_id)?;
     let clip = &clips[index];
     let (left, mut right) = split_clip_at(clip, at, next_id)?;
@@ -746,9 +1212,16 @@ fn split_clip_with_linked(clips: &[Clip], clip_id: u64, at: f64, next_id: u64, v
     let mut consumed_ids = 1u64;
     match counterpart {
         Some(partner) => {
-            let partner_index = clips.iter().position(|candidate| candidate.id == partner.id)?;
-            let (partner_left, mut partner_right) = split_clip_at(&partner, at, next_id.saturating_add(1))?;
-            let group = if right.track < video_tracks { right.id } else { partner_right.id };
+            let partner_index = clips
+                .iter()
+                .position(|candidate| candidate.id == partner.id)?;
+            let (partner_left, mut partner_right) =
+                split_clip_at(&partner, at, next_id.saturating_add(1))?;
+            let group = if right.track < video_tracks {
+                right.id
+            } else {
+                partner_right.id
+            };
             right.link_group = Some(group);
             partner_right.link_group = Some(group);
             result[partner_index] = partner_left;
@@ -758,13 +1231,19 @@ fn split_clip_with_linked(clips: &[Clip], clip_id: u64, at: f64, next_id: u64, v
         }
         None => result.push(right),
     }
-    Some(SplitLinkedOutcome { clips: result, right_id, consumed_ids })
+    Some(SplitLinkedOutcome {
+        clips: result,
+        right_id,
+        consumed_ids,
+    })
 }
 
 /// Id клипов, удаляемых вместе с выбранным: сам клип и его связанный партнёр.
 fn linked_delete_ids(clips: &[Clip], clip: &Clip, video_tracks: usize) -> Vec<u64> {
     let mut ids = vec![clip.id];
-    if let Some(partner) = linked_counterpart(clips, clip, video_tracks) { ids.push(partner.id); }
+    if let Some(partner) = linked_counterpart(clips, clip, video_tracks) {
+        ids.push(partner.id);
+    }
     ids
 }
 
@@ -783,7 +1262,11 @@ struct DragSnapshot {
 /// Сторона клипа для drag-перемещения: по has_video медиа; если медиа не
 /// найдено (висячий media_id), сохраняем текущую сторону клипа вместо
 /// молчаливого отнесения аудиоклипа к видео.
-fn clip_drag_is_video(asset_has_video: Option<bool>, current_track: usize, video_tracks: usize) -> bool {
+fn clip_drag_is_video(
+    asset_has_video: Option<bool>,
+    current_track: usize,
+    video_tracks: usize,
+) -> bool {
     asset_has_video.unwrap_or(current_track < video_tracks)
 }
 
@@ -804,16 +1287,38 @@ fn linked_drag_candidate(
     match mode {
         DragMode::Move => {
             let start = partner_orig.start + (candidate.0 - orig.start);
-            Some((start, partner_orig.source_in, partner_orig.duration, partner_orig.track))
+            Some((
+                start,
+                partner_orig.source_in,
+                partner_orig.duration,
+                partner_orig.track,
+            ))
         }
         DragMode::TrimStart => {
-            let (start, source_in, duration) = drag_trim_start_values(partner_orig.start, partner_orig.source_in, partner_orig.duration, partner_orig.speed, delta);
-            if ((start - partner_orig.start) - (candidate.0 - orig.start)).abs() > 1e-9 { return None; }
+            let (start, source_in, duration) = drag_trim_start_values(
+                partner_orig.start,
+                partner_orig.source_in,
+                partner_orig.duration,
+                partner_orig.speed,
+                delta,
+            );
+            if ((start - partner_orig.start) - (candidate.0 - orig.start)).abs() > 1e-9 {
+                return None;
+            }
             Some((start, source_in, duration, partner_orig.track))
         }
         DragMode::TrimEnd => {
-            let (start, source_in, duration) = drag_trim_end_values(partner_orig.start, partner_orig.source_in, partner_orig.duration, partner_orig.speed, partner_orig.source_duration, delta);
-            if ((duration - partner_orig.duration) - (candidate.2 - orig.duration)).abs() > 1e-9 { return None; }
+            let (start, source_in, duration) = drag_trim_end_values(
+                partner_orig.start,
+                partner_orig.source_in,
+                partner_orig.duration,
+                partner_orig.speed,
+                partner_orig.source_duration,
+                delta,
+            );
+            if ((duration - partner_orig.duration) - (candidate.2 - orig.duration)).abs() > 1e-9 {
+                return None;
+            }
             Some((start, source_in, duration, partner_orig.track))
         }
         // Roll/Slip/Slide обрабатываются от baseline-снапшота целиком,
@@ -824,7 +1329,9 @@ fn linked_drag_candidate(
 
 /// Диапазон волны источника, видимый в клипе: source_in..source_in+duration×speed.
 fn waveform_clip_uv(clip: &Clip, media_duration: f64) -> (f32, f32) {
-    if !media_duration.is_finite() || media_duration <= 0.0 { return (0.0, 1.0); }
+    if !media_duration.is_finite() || media_duration <= 0.0 {
+        return (0.0, 1.0);
+    }
     let speed = clip_speed_or_one(clip.speed);
     let start = (clip.source_in.max(0.0) / media_duration).clamp(0.0, 1.0);
     let end_source = (clip.source_in.max(0.0) + clip.duration.max(0.0) * speed) / media_duration;
@@ -833,7 +1340,9 @@ fn waveform_clip_uv(clip: &Clip, media_duration: f64) -> (f32, f32) {
 }
 
 fn timeline_thumbnail_index(source_at: f64, duration: f64, frame_count: usize) -> usize {
-    if frame_count <= 1 || duration <= 0.0 { return 0; }
+    if frame_count <= 1 || duration <= 0.0 {
+        return 0;
+    }
     ((source_at.max(0.0) / duration * frame_count as f64).floor() as usize).min(frame_count - 1)
 }
 
@@ -921,25 +1430,77 @@ const MAX_TIMELINE_THUMBNAILS: usize = 180;
 const MAX_THUMBNAILS: usize = 180;
 
 #[derive(Clone, Copy)]
-enum DragMode { Move, TrimStart, TrimEnd, Roll, Slip, Slide }
+enum DragMode {
+    Move,
+    TrimStart,
+    TrimEnd,
+    Roll,
+    Slip,
+    Slide,
+}
 
 #[derive(Clone)]
-struct DragState { clip_id: u64, mode: DragMode, pointer_x: f32, start: f64, source_in: f64, duration: f64, track: usize, linked: Option<(u64, DragSnapshot)>, baseline: Vec<Clip>, roll_left_id: Option<u64> }
+struct DragState {
+    clip_id: u64,
+    mode: DragMode,
+    pointer_x: f32,
+    start: f64,
+    source_in: f64,
+    duration: f64,
+    track: usize,
+    linked: Option<(u64, DragSnapshot)>,
+    baseline: Vec<Clip>,
+    roll_left_id: Option<u64>,
+}
 
 fn draw_external_drop_overlay(ctx: &egui::Context, editor: bool) {
     let screen = ctx.input(|input| input.screen_rect());
-    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("external-drop-overlay")));
+    let painter = ctx.layer_painter(egui::LayerId::new(
+        egui::Order::Foreground,
+        egui::Id::new("external-drop-overlay"),
+    ));
     painter.rect_filled(screen, 0.0, Color32::from_black_alpha(185));
-    painter.rect_stroke(screen.shrink(20.0), 18.0, Stroke::new(4.0_f32, Color32::from_rgb(64, 230, 172)), egui::StrokeKind::Inside);
-    let hint = if editor { format!("{} Отпустите файлы для импорта; над таймлайном — чтобы вставить клип", icons::DOWNLOAD_SIMPLE) } else { format!("{} Перетащите проект, видео или аудио сюда", icons::DOWNLOAD_SIMPLE) };
-    painter.text(screen.center(), Align2::CENTER_CENTER, hint.as_str(), FontId::proportional(24.0), Color32::from_rgb(148, 255, 219));
+    painter.rect_stroke(
+        screen.shrink(20.0),
+        18.0,
+        Stroke::new(4.0_f32, Color32::from_rgb(64, 230, 172)),
+        egui::StrokeKind::Inside,
+    );
+    let hint = if editor {
+        format!(
+            "{} Отпустите файлы для импорта; над таймлайном — чтобы вставить клип",
+            icons::DOWNLOAD_SIMPLE
+        )
+    } else {
+        format!(
+            "{} Перетащите проект, видео или аудио сюда",
+            icons::DOWNLOAD_SIMPLE
+        )
+    };
+    painter.text(
+        screen.center(),
+        Align2::CENTER_CENTER,
+        hint.as_str(),
+        FontId::proportional(24.0),
+        Color32::from_rgb(148, 255, 219),
+    );
 }
 
-fn default_video_tracks() -> usize { 1 }
-fn default_audio_tracks() -> usize { 1 }
-fn default_width() -> u32 { 1920 }
-fn default_height() -> u32 { 1080 }
-fn default_fps() -> u32 { 24 }
+fn default_video_tracks() -> usize {
+    1
+}
+fn default_audio_tracks() -> usize {
+    1
+}
+fn default_width() -> u32 {
+    1920
+}
+fn default_height() -> u32 {
+    1080
+}
+fn default_fps() -> u32 {
+    24
+}
 
 struct KadrixApp {
     events_tx: Sender<AppEvent>,
@@ -1035,8 +1596,22 @@ struct KadrixApp {
     drag: Option<DragState>,
     timeline_scrubbing: bool,
     media_drag: Option<u64>,
-    undo_stack: Vec<(Vec<Clip>, Vec<TimelineMarker>, Option<u64>, usize, usize, Vec<TrackControl>)>,
-    redo_stack: Vec<(Vec<Clip>, Vec<TimelineMarker>, Option<u64>, usize, usize, Vec<TrackControl>)>,
+    undo_stack: Vec<(
+        Vec<Clip>,
+        Vec<TimelineMarker>,
+        Option<u64>,
+        usize,
+        usize,
+        Vec<TrackControl>,
+    )>,
+    redo_stack: Vec<(
+        Vec<Clip>,
+        Vec<TimelineMarker>,
+        Option<u64>,
+        usize,
+        usize,
+        Vec<TrackControl>,
+    )>,
     last_coalesced_edit: Option<Instant>,
     project_name: String,
     screen: AppScreen,
@@ -1076,8 +1651,9 @@ struct KadrixApp {
     last_settings_save: Instant,
 }
 
-
-struct EditorDockTabViewer<'a> { app: &'a mut KadrixApp }
+struct EditorDockTabViewer<'a> {
+    app: &'a mut KadrixApp,
+}
 
 impl TabViewer for EditorDockTabViewer<'_> {
     type Tab = EditorDockTab;
@@ -1124,70 +1700,252 @@ impl Default for KadrixApp {
         let worker_events = events_tx.clone();
         let worker_wake = wake_context.clone();
         let worker_shutdown = background_shutdown.clone();
-        let _ = thread::Builder::new().name("kadrix-media-worker".into()).spawn(move || {
-            while !worker_shutdown.load(Ordering::Acquire) {
-                let task = match background_rx.recv() { Ok(task) => task, Err(_) => break };
-                if worker_shutdown.load(Ordering::Acquire) { break; }
-                let event = match task {
-                    BackgroundTask::Probe(id, path) => AppEvent::Probed(path.clone(), media::probe(id, path)),
-                    BackgroundTask::CollectMediaFolder(path) => AppEvent::FolderMediaFiles(collect_media_files(&path, 64)),
-                    BackgroundTask::Thumbnail(id, path, duration) => {
-                        let at = if duration > 0.01 { (duration * 0.08).min(duration - 0.01) } else { 0.0 };
-                        let result = media::decode_frame(&path, at).and_then(|rgba| {
-                            let image = image::RgbaImage::from_raw(FRAME_WIDTH as u32, FRAME_HEIGHT as u32, rgba).ok_or_else(|| "неверный размер кадра обложки".to_owned())?;
-                            Ok(vec![image::imageops::thumbnail(&image, THUMBNAIL_WIDTH as u32, THUMBNAIL_HEIGHT as u32).into_raw()])
-                        });
-                        AppEvent::ThumbnailReady(id, path, result)
+        let _ = thread::Builder::new()
+            .name("kadrix-media-worker".into())
+            .spawn(move || {
+                while !worker_shutdown.load(Ordering::Acquire) {
+                    let task = match background_rx.recv() {
+                        Ok(task) => task,
+                        Err(_) => break,
+                    };
+                    if worker_shutdown.load(Ordering::Acquire) {
+                        break;
                     }
-                    BackgroundTask::TimelineThumbnail(id, path, duration, bucket) => {
-                        let at = (bucket as f64 * TIMELINE_THUMBNAIL_INTERVAL_SECS + TIMELINE_THUMBNAIL_INTERVAL_SECS * 0.5).min((duration - 0.01).max(0.0));
-                        let result = media::decode_frame(&path, at).and_then(|rgba| {
-                            let image = image::RgbaImage::from_raw(FRAME_WIDTH as u32, FRAME_HEIGHT as u32, rgba).ok_or_else(|| "неверный размер кадра таймлайна".to_owned())?;
-                            Ok(image::imageops::thumbnail(&image, THUMBNAIL_WIDTH as u32, THUMBNAIL_HEIGHT as u32).into_raw())
-                        });
-                        AppEvent::TimelineThumbnailReady(id, path, bucket, result)
+                    let event = match task {
+                        BackgroundTask::Probe(id, path) => {
+                            AppEvent::Probed(path.clone(), media::probe(id, path))
+                        }
+                        BackgroundTask::CollectMediaFolder(path) => {
+                            AppEvent::FolderMediaFiles(collect_media_files(&path, 64))
+                        }
+                        BackgroundTask::Thumbnail(id, path, duration) => {
+                            let at = if duration > 0.01 {
+                                (duration * 0.08).min(duration - 0.01)
+                            } else {
+                                0.0
+                            };
+                            let result = media::decode_frame(&path, at).and_then(|rgba| {
+                                let image = image::RgbaImage::from_raw(
+                                    FRAME_WIDTH as u32,
+                                    FRAME_HEIGHT as u32,
+                                    rgba,
+                                )
+                                .ok_or_else(|| "неверный размер кадра обложки".to_owned())?;
+                                Ok(vec![image::imageops::thumbnail(
+                                    &image,
+                                    THUMBNAIL_WIDTH as u32,
+                                    THUMBNAIL_HEIGHT as u32,
+                                )
+                                .into_raw()])
+                            });
+                            AppEvent::ThumbnailReady(id, path, result)
+                        }
+                        BackgroundTask::TimelineThumbnail(id, path, duration, bucket) => {
+                            let at = (bucket as f64 * TIMELINE_THUMBNAIL_INTERVAL_SECS
+                                + TIMELINE_THUMBNAIL_INTERVAL_SECS * 0.5)
+                                .min((duration - 0.01).max(0.0));
+                            let result = media::decode_frame(&path, at).and_then(|rgba| {
+                                let image = image::RgbaImage::from_raw(
+                                    FRAME_WIDTH as u32,
+                                    FRAME_HEIGHT as u32,
+                                    rgba,
+                                )
+                                .ok_or_else(|| "неверный размер кадра таймлайна".to_owned())?;
+                                Ok(image::imageops::thumbnail(
+                                    &image,
+                                    THUMBNAIL_WIDTH as u32,
+                                    THUMBNAIL_HEIGHT as u32,
+                                )
+                                .into_raw())
+                            });
+                            AppEvent::TimelineThumbnailReady(id, path, bucket, result)
+                        }
+                        BackgroundTask::Waveform(id, path) => {
+                            AppEvent::WaveformReady(id, path.clone(), media::decode_waveform(&path))
+                        }
+                        BackgroundTask::ScanFolder(path) => {
+                            AppEvent::BrowserScanned(path.clone(), scan_folder(&path))
+                        }
+                        BackgroundTask::ScanProjects => {
+                            AppEvent::ProjectsScanned(scan_project_cards())
+                        }
+                        BackgroundTask::Shutdown => break,
+                    };
+                    if worker_events.send(event).is_err() {
+                        break;
                     }
-                    BackgroundTask::Waveform(id, path) => AppEvent::WaveformReady(id, path.clone(), media::decode_waveform(&path)),
-                    BackgroundTask::ScanFolder(path) => AppEvent::BrowserScanned(path.clone(), scan_folder(&path)),
-                    BackgroundTask::ScanProjects => AppEvent::ProjectsScanned(scan_project_cards()),
-                    BackgroundTask::Shutdown => break,
-                };
-                if worker_events.send(event).is_err() { break; }
-                if let Ok(context) = worker_wake.lock() { if let Some(context) = context.as_ref() { context.request_repaint(); } }
-            }
-        });
+                    if let Ok(context) = worker_wake.lock() {
+                        if let Some(context) = context.as_ref() {
+                            context.request_repaint();
+                        }
+                    }
+                }
+            });
         let frame_requests = FrameRequestQueue::new();
         let (frame_tx, frame_rx) = mpsc::sync_channel(2);
         let source_generation = Arc::new(AtomicU64::new(0));
         let timeline_generation = Arc::new(AtomicU64::new(0));
-        let browser_path = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+        let browser_path = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_default();
         let browser_entries = Vec::new();
-        let (editor_settings, settings_status) = match user_settings::load(&user_settings::settings_path()) {
-            Ok(settings) => (settings, None),
-            Err(error) => (user_settings::EditorSettings::default(), Some(error)),
-        };
+        let (editor_settings, settings_status) =
+            match user_settings::load(&user_settings::settings_path()) {
+                Ok(settings) => (settings, None),
+                Err(error) => (user_settings::EditorSettings::default(), Some(error)),
+            };
         let initial_workspace = Workspace::from_settings_key(&editor_settings.active_workspace);
-        let mut dock_state = editor_settings.dock_layout_json.as_deref()
+        let mut dock_state = editor_settings
+            .dock_layout_json
+            .as_deref()
             .and_then(|layout| serde_json::from_str::<DockState<EditorDockTab>>(layout).ok())
             .unwrap_or_else(|| default_editor_dock_state(&editor_settings));
-        set_dock_tab_visible(&mut dock_state, EditorDockTab::Media, editor_settings.show_media_panel);
-        set_dock_tab_visible(&mut dock_state, EditorDockTab::Inspector, editor_settings.show_inspector);
+        set_dock_tab_visible(
+            &mut dock_state,
+            EditorDockTab::Media,
+            editor_settings.show_media_panel,
+        );
+        set_dock_tab_visible(
+            &mut dock_state,
+            EditorDockTab::Inspector,
+            editor_settings.show_inspector,
+        );
         let _ = background_tasks.try_send(BackgroundTask::ScanFolder(browser_path.clone()));
         Self {
-            events_tx, events_rx, background_tasks, wake_context, background_shutdown, probing_paths: HashSet::new(), pending_thumbnail_ids: HashSet::new(), thumbnail_waiting: VecDeque::new(), thumbnail_order: VecDeque::new(), pending_timeline_thumbnail_keys: HashSet::new(), failed_timeline_thumbnail_keys: HashSet::new(), timeline_thumbnail_waiting: VecDeque::new(), timeline_thumbnail_order: VecDeque::new(), pending_waveform_ids: HashSet::new(), waveform_waiting: VecDeque::new(), browser_scan_in_flight: true, project_scan_in_flight: false, frame_requests, frame_worker_started: false,
-            repaint_context: None, frame_tx, frame_rx,
-            source_generation, timeline_generation, media: Vec::new(), clips: Vec::new(), markers: Vec::new(),
-            selected_media: None, selected_clip: None, transition_target: None, source_texture: None, timeline_texture: None, timeline_rgba: None, source_preview_error: None, timeline_preview_error: None, media_thumbnails: HashMap::new(), timeline_thumbnails: HashMap::new(), media_waveforms: HashMap::new(),
-            browser_path, browser_entries, browser_tab: false, material_category: MaterialCategory::Video, material_search: String::new(), pending_browser_insert: HashMap::new(), pending_drag_path: None, pending_drop_positions: HashMap::new(), timeline_rect: None, pending_import_after_open: Vec::new(), missing_media: Vec::new(), relinking_media: None, source_playhead: 0.0, source_in: 0.0, source_out: 0.0, source_playing: false, source_stop: None, source_decoder: Arc::new(Mutex::new(None)), source_tick: Instant::now(),
-            next_id: 1, status: settings_status.unwrap_or_else(|| "Импортируйте видео или аудио из папки либо перетащите файл в окно.".into()),
-            workspace: initial_workspace, active_preview: PreviewTarget::Timeline, playing: false, last_tick: Instant::now(), playhead: 0.0,
-            playback_clip_ids: Vec::new(), playback_audio_clip_ids: Vec::new(), playback_stop: None, playback_decoder: Arc::new(Mutex::new(None)), audio_players: HashMap::new(), export_process: Arc::new(Mutex::new(None)), export_worker: None, export_cancel: Arc::new(AtomicBool::new(false)), export_progress: Arc::new(Mutex::new(0.0)), exporting: false, export_choosing: false, pending_export_path: None, last_export_path: None,
-            snapping: true, zoom: 1.0, timeline_offset: 0.0, video_tracks: 1, audio_tracks: 1, tracks: vec![TrackControl::default(), TrackControl::default()], edit_mode: EditMode::Overwrite, trim_tool: TrimTool::Selection, use_proxies: false, proxy_worker: None, proxy_cancel: Arc::new(AtomicBool::new(false)), proxy_progress: Arc::new(Mutex::new(0.0)), proxy_media_id: None, drag: None, timeline_scrubbing: false, media_drag: None, undo_stack: Vec::new(), redo_stack: Vec::new(), last_coalesced_edit: None,
-            project_name: "Новый проект".into(), screen: AppScreen::Projects, active_project_path: None, last_autosave: Instant::now(), saving_project: false, project_save_worker: None, project_save_queued: false, next_project_save_id: 0, completed_project_save_id: 0, project_dirty: false,
-            width: 1920, height: 1080, fps: 24, render_profile: media::RenderProfile::Fast, project_cards: Vec::new(), projects_loaded: false, project_search: String::new(), project_sort: ProjectSort::Date,
-            create_project_open: false, create_project_name: "Новый проект".into(), create_preset: 0, create_fps: 24,
-            rename_project: None, rename_value: String::new(), delete_project: None, project_load_error: None, project_open_in_flight: false,
-            editor_settings, dock_state: Some(dock_state), settings_window_open: false, shortcut_query: String::new(), shortcut_capture: None, shortcut_message: String::new(), shortcut_preset_name: String::new(), editor_settings_dirty: false, last_settings_save: Instant::now(),
+            events_tx,
+            events_rx,
+            background_tasks,
+            wake_context,
+            background_shutdown,
+            probing_paths: HashSet::new(),
+            pending_thumbnail_ids: HashSet::new(),
+            thumbnail_waiting: VecDeque::new(),
+            thumbnail_order: VecDeque::new(),
+            pending_timeline_thumbnail_keys: HashSet::new(),
+            failed_timeline_thumbnail_keys: HashSet::new(),
+            timeline_thumbnail_waiting: VecDeque::new(),
+            timeline_thumbnail_order: VecDeque::new(),
+            pending_waveform_ids: HashSet::new(),
+            waveform_waiting: VecDeque::new(),
+            browser_scan_in_flight: true,
+            project_scan_in_flight: false,
+            frame_requests,
+            frame_worker_started: false,
+            repaint_context: None,
+            frame_tx,
+            frame_rx,
+            source_generation,
+            timeline_generation,
+            media: Vec::new(),
+            clips: Vec::new(),
+            markers: Vec::new(),
+            selected_media: None,
+            selected_clip: None,
+            transition_target: None,
+            source_texture: None,
+            timeline_texture: None,
+            timeline_rgba: None,
+            source_preview_error: None,
+            timeline_preview_error: None,
+            media_thumbnails: HashMap::new(),
+            timeline_thumbnails: HashMap::new(),
+            media_waveforms: HashMap::new(),
+            browser_path,
+            browser_entries,
+            browser_tab: false,
+            material_category: MaterialCategory::Video,
+            material_search: String::new(),
+            pending_browser_insert: HashMap::new(),
+            pending_drag_path: None,
+            pending_drop_positions: HashMap::new(),
+            timeline_rect: None,
+            pending_import_after_open: Vec::new(),
+            missing_media: Vec::new(),
+            relinking_media: None,
+            source_playhead: 0.0,
+            source_in: 0.0,
+            source_out: 0.0,
+            source_playing: false,
+            source_stop: None,
+            source_decoder: Arc::new(Mutex::new(None)),
+            source_tick: Instant::now(),
+            next_id: 1,
+            status: settings_status.unwrap_or_else(|| {
+                "Импортируйте видео или аудио из папки либо перетащите файл в окно.".into()
+            }),
+            workspace: initial_workspace,
+            active_preview: PreviewTarget::Timeline,
+            playing: false,
+            last_tick: Instant::now(),
+            playhead: 0.0,
+            playback_clip_ids: Vec::new(),
+            playback_audio_clip_ids: Vec::new(),
+            playback_stop: None,
+            playback_decoder: Arc::new(Mutex::new(None)),
+            audio_players: HashMap::new(),
+            export_process: Arc::new(Mutex::new(None)),
+            export_worker: None,
+            export_cancel: Arc::new(AtomicBool::new(false)),
+            export_progress: Arc::new(Mutex::new(0.0)),
+            exporting: false,
+            export_choosing: false,
+            pending_export_path: None,
+            last_export_path: None,
+            snapping: true,
+            zoom: 1.0,
+            timeline_offset: 0.0,
+            video_tracks: 1,
+            audio_tracks: 1,
+            tracks: vec![TrackControl::default(), TrackControl::default()],
+            edit_mode: EditMode::Overwrite,
+            trim_tool: TrimTool::Selection,
+            use_proxies: false,
+            proxy_worker: None,
+            proxy_cancel: Arc::new(AtomicBool::new(false)),
+            proxy_progress: Arc::new(Mutex::new(0.0)),
+            proxy_media_id: None,
+            drag: None,
+            timeline_scrubbing: false,
+            media_drag: None,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            last_coalesced_edit: None,
+            project_name: "Новый проект".into(),
+            screen: AppScreen::Projects,
+            active_project_path: None,
+            last_autosave: Instant::now(),
+            saving_project: false,
+            project_save_worker: None,
+            project_save_queued: false,
+            next_project_save_id: 0,
+            completed_project_save_id: 0,
+            project_dirty: false,
+            width: 1920,
+            height: 1080,
+            fps: 24,
+            render_profile: media::RenderProfile::Fast,
+            project_cards: Vec::new(),
+            projects_loaded: false,
+            project_search: String::new(),
+            project_sort: ProjectSort::Date,
+            create_project_open: false,
+            create_project_name: "Новый проект".into(),
+            create_preset: 0,
+            create_fps: 24,
+            rename_project: None,
+            rename_value: String::new(),
+            delete_project: None,
+            project_load_error: None,
+            project_open_in_flight: false,
+            editor_settings,
+            dock_state: Some(dock_state),
+            settings_window_open: false,
+            shortcut_query: String::new(),
+            shortcut_capture: None,
+            shortcut_message: String::new(),
+            shortcut_preset_name: String::new(),
+            editor_settings_dirty: false,
+            last_settings_save: Instant::now(),
         }
     }
 }
@@ -1195,17 +1953,56 @@ impl Default for KadrixApp {
 fn shortcut_key(name: &str) -> Option<egui::Key> {
     use egui::Key;
     Some(match name {
-        "Space" => Key::Space, "ArrowLeft" => Key::ArrowLeft, "ArrowRight" => Key::ArrowRight,
-        "ArrowUp" => Key::ArrowUp, "ArrowDown" => Key::ArrowDown, "Home" => Key::Home,
-        "End" => Key::End, "Delete" => Key::Delete, "Backspace" => Key::Backspace,
-        "Plus" => Key::Plus, "Minus" => Key::Minus, "Equals" => Key::Equals, "F1" => Key::F1,
-        "F2" => Key::F2, "F3" => Key::F3, "F4" => Key::F4, "F5" => Key::F5, "F6" => Key::F6,
-        "F7" => Key::F7, "F8" => Key::F8, "F9" => Key::F9, "F10" => Key::F10, "F11" => Key::F11, "F12" => Key::F12,
-        "A" => Key::A, "B" => Key::B, "C" => Key::C, "D" => Key::D, "E" => Key::E,
-        "F" => Key::F, "G" => Key::G, "H" => Key::H, "I" => Key::I, "J" => Key::J,
-        "K" => Key::K, "L" => Key::L, "M" => Key::M, "N" => Key::N, "O" => Key::O,
-        "P" => Key::P, "Q" => Key::Q, "R" => Key::R, "S" => Key::S, "T" => Key::T,
-        "U" => Key::U, "V" => Key::V, "W" => Key::W, "X" => Key::X, "Y" => Key::Y, "Z" => Key::Z,
+        "Space" => Key::Space,
+        "ArrowLeft" => Key::ArrowLeft,
+        "ArrowRight" => Key::ArrowRight,
+        "ArrowUp" => Key::ArrowUp,
+        "ArrowDown" => Key::ArrowDown,
+        "Home" => Key::Home,
+        "End" => Key::End,
+        "Delete" => Key::Delete,
+        "Backspace" => Key::Backspace,
+        "Plus" => Key::Plus,
+        "Minus" => Key::Minus,
+        "Equals" => Key::Equals,
+        "F1" => Key::F1,
+        "F2" => Key::F2,
+        "F3" => Key::F3,
+        "F4" => Key::F4,
+        "F5" => Key::F5,
+        "F6" => Key::F6,
+        "F7" => Key::F7,
+        "F8" => Key::F8,
+        "F9" => Key::F9,
+        "F10" => Key::F10,
+        "F11" => Key::F11,
+        "F12" => Key::F12,
+        "A" => Key::A,
+        "B" => Key::B,
+        "C" => Key::C,
+        "D" => Key::D,
+        "E" => Key::E,
+        "F" => Key::F,
+        "G" => Key::G,
+        "H" => Key::H,
+        "I" => Key::I,
+        "J" => Key::J,
+        "K" => Key::K,
+        "L" => Key::L,
+        "M" => Key::M,
+        "N" => Key::N,
+        "O" => Key::O,
+        "P" => Key::P,
+        "Q" => Key::Q,
+        "R" => Key::R,
+        "S" => Key::S,
+        "T" => Key::T,
+        "U" => Key::U,
+        "V" => Key::V,
+        "W" => Key::W,
+        "X" => Key::X,
+        "Y" => Key::Y,
+        "Z" => Key::Z,
         _ => return None,
     })
 }
@@ -1214,11 +2011,19 @@ impl eframe::App for KadrixApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         ctx.set_zoom_factor(self.editor_settings.ui_scale.clamp(0.8, 1.5));
         self.repaint_context = Some(ctx.clone());
-        if let Ok(mut wake) = self.wake_context.lock() { *wake = Some(ctx.clone()); }
+        if let Ok(mut wake) = self.wake_context.lock() {
+            *wake = Some(ctx.clone());
+        }
         if !self.frame_worker_started {
             let repaint = ctx.clone();
             let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || repaint.request_repaint());
-            media::start_frame_worker(self.frame_requests.clone(), self.frame_tx.clone(), self.source_generation.clone(), self.timeline_generation.clone(), wake);
+            media::start_frame_worker(
+                self.frame_requests.clone(),
+                self.frame_tx.clone(),
+                self.source_generation.clone(),
+                self.timeline_generation.clone(),
+                wake,
+            );
             self.frame_worker_started = true;
         }
         self.receive_events(ctx);
@@ -1236,39 +2041,88 @@ impl eframe::App for KadrixApp {
             return;
         }
         let dropped_files = ctx.input(|input| input.raw.dropped_files.clone());
-        let dropped: Vec<PathBuf> = dropped_files.into_iter().take(64).filter_map(|file| {
-            if let Some(path) = file.path { return Some(path); }
-            file.bytes.map(|bytes| save_dropped_bytes(file.name, &bytes))
-        }).collect();
+        let dropped: Vec<PathBuf> = dropped_files
+            .into_iter()
+            .take(64)
+            .filter_map(|file| {
+                if let Some(path) = file.path {
+                    return Some(path);
+                }
+                file.bytes
+                    .map(|bytes| save_dropped_bytes(file.name, &bytes))
+            })
+            .collect();
         if !dropped.is_empty() {
             if self.screen == AppScreen::Projects {
-                let projects: Vec<PathBuf> = dropped.iter().filter(|path| looks_like_project_file(path)).cloned().collect();
-                let media_files: Vec<PathBuf> = dropped.iter().filter(|path| !looks_like_project_file(path)).cloned().collect();
+                let projects: Vec<PathBuf> = dropped
+                    .iter()
+                    .filter(|path| looks_like_project_file(path))
+                    .cloned()
+                    .collect();
+                let media_files: Vec<PathBuf> = dropped
+                    .iter()
+                    .filter(|path| !looks_like_project_file(path))
+                    .cloned()
+                    .collect();
                 if projects.len() == 1 {
                     self.pending_import_after_open = media_files;
                     self.open_project_path(projects[0].clone());
                 } else if projects.is_empty() {
-                    if !media_files.is_empty() { self.begin_quick_project(); self.probe_paths(media_files); }
+                    if !media_files.is_empty() {
+                        self.begin_quick_project();
+                        self.probe_paths(media_files);
+                    }
                 } else {
                     self.status = "Перетащите один файл проекта за раз.".into();
                 }
             } else {
-                if let Some(target) = ctx.input(|input| input.pointer.hover_pos().or_else(|| input.pointer.interact_pos())).and_then(|point| self.timeline_drop_target(point)) {
-                    for path in dropped.iter().filter(|path| is_media_path(path)) { self.pending_drop_positions.insert(path.clone(), target); }
+                if let Some(target) = ctx
+                    .input(|input| {
+                        input
+                            .pointer
+                            .hover_pos()
+                            .or_else(|| input.pointer.interact_pos())
+                    })
+                    .and_then(|point| self.timeline_drop_target(point))
+                {
+                    for path in dropped.iter().filter(|path| is_media_path(path)) {
+                        self.pending_drop_positions.insert(path.clone(), target);
+                    }
                 }
                 self.probe_paths(dropped);
             }
         }
-        let paste = ctx.input(|input| input.key_pressed(egui::Key::V) && (input.modifiers.ctrl || input.modifiers.command) && !ctx.wants_keyboard_input());
-        if paste && self.screen == AppScreen::Editor { let paths = clipboard_media_paths(); if !paths.is_empty() { self.probe_paths(paths); } }
-        if self.screen == AppScreen::Editor && self.active_project_path.is_some() && self.project_dirty && !self.saving_project && self.last_autosave.elapsed() >= std::time::Duration::from_secs(60) {
+        let paste = ctx.input(|input| {
+            input.key_pressed(egui::Key::V)
+                && (input.modifiers.ctrl || input.modifiers.command)
+                && !ctx.wants_keyboard_input()
+        });
+        if paste && self.screen == AppScreen::Editor {
+            let paths = clipboard_media_paths();
+            if !paths.is_empty() {
+                self.probe_paths(paths);
+            }
+        }
+        if self.screen == AppScreen::Editor
+            && self.active_project_path.is_some()
+            && self.project_dirty
+            && !self.saving_project
+            && self.last_autosave.elapsed() >= std::time::Duration::from_secs(60)
+        {
             self.save_project();
         }
         if self.screen == AppScreen::Projects {
             self.draw_project_home(ctx);
             self.draw_export_overwrite_dialog(ctx);
-            if ctx.input(|input| !input.raw.hovered_files.is_empty()) { draw_external_drop_overlay(ctx, false); }
-            if self.create_project_open || self.rename_project.is_some() || self.delete_project.is_some() { ctx.request_repaint_after(std::time::Duration::from_millis(100)); }
+            if ctx.input(|input| !input.raw.hovered_files.is_empty()) {
+                draw_external_drop_overlay(ctx, false);
+            }
+            if self.create_project_open
+                || self.rename_project.is_some()
+                || self.delete_project.is_some()
+            {
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            }
             return;
         }
         self.handle_shortcuts(ctx);
@@ -1280,7 +2134,9 @@ impl eframe::App for KadrixApp {
         self.draw_transition_dialog(ctx);
         self.draw_export_overwrite_dialog(ctx);
         self.draw_missing_media_dialog(ctx);
-        if ctx.input(|input| !input.raw.hovered_files.is_empty()) { draw_external_drop_overlay(ctx, true); }
+        if ctx.input(|input| !input.raw.hovered_files.is_empty()) {
+            draw_external_drop_overlay(ctx, true);
+        }
         let workspace_key = self.workspace.settings_key();
         if self.editor_settings.active_workspace.as_str() != workspace_key {
             self.editor_settings.active_workspace = workspace_key.into();
@@ -1288,8 +2144,13 @@ impl eframe::App for KadrixApp {
         }
         if self.playing || self.source_playing || self.exporting || self.proxy_worker.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(33));
-        } else if self.screen == AppScreen::Editor && self.active_project_path.is_some() && self.project_dirty && !self.saving_project {
-            let remaining = std::time::Duration::from_secs(60).saturating_sub(self.last_autosave.elapsed());
+        } else if self.screen == AppScreen::Editor
+            && self.active_project_path.is_some()
+            && self.project_dirty
+            && !self.saving_project
+        {
+            let remaining =
+                std::time::Duration::from_secs(60).saturating_sub(self.last_autosave.elapsed());
             ctx.request_repaint_after(remaining.max(std::time::Duration::from_millis(250)));
         }
     }
@@ -1297,7 +2158,9 @@ impl eframe::App for KadrixApp {
 
 impl Drop for KadrixApp {
     fn drop(&mut self) {
-        if self.editor_settings_dirty { let _ = user_settings::save(&user_settings::settings_path(), &self.editor_settings); }
+        if self.editor_settings_dirty {
+            let _ = user_settings::save(&user_settings::settings_path(), &self.editor_settings);
+        }
         self.flush_project_save();
         self.stop_playback();
         self.stop_source_playback();
@@ -1307,10 +2170,17 @@ impl Drop for KadrixApp {
         self.background_shutdown.store(true, Ordering::Release);
         let _ = self.background_tasks.try_send(BackgroundTask::Shutdown);
         if let Ok(mut process) = self.export_process.lock() {
-            if let Some(mut child) = process.take() { let _ = child.kill(); let _ = child.wait(); }
+            if let Some(mut child) = process.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
         }
-        if let Some(worker) = self.export_worker.take() { let _ = worker.join(); }
-        if let Ok(mut wake) = self.wake_context.lock() { *wake = None; }
+        if let Some(worker) = self.export_worker.take() {
+            let _ = worker.join();
+        }
+        if let Ok(mut wake) = self.wake_context.lock() {
+            *wake = None;
+        }
     }
 }
 
@@ -1319,198 +2189,384 @@ impl KadrixApp {
         while let Ok(event) = self.events_rx.try_recv() {
             match event {
                 AppEvent::Files(paths) => self.probe_paths(paths),
-                AppEvent::ImportMediaFolder(path) => match self.background_tasks.try_send(BackgroundTask::CollectMediaFolder(path)) {
+                AppEvent::ImportMediaFolder(path) => match self
+                    .background_tasks
+                    .try_send(BackgroundTask::CollectMediaFolder(path))
+                {
                     Ok(()) => self.status = "Сканируем папку материалов в фоне…".into(),
-                    Err(_) => self.status = "Очередь занята. Дождитесь завершения текущего анализа.".into(),
+                    Err(_) => {
+                        self.status =
+                            "Очередь занята. Дождитесь завершения текущего анализа.".into()
+                    }
                 },
                 AppEvent::FolderMediaFiles(paths) => {
-                    if paths.is_empty() { self.status = "В папке не найдено поддерживаемых видео- или аудиофайлов.".into(); }
-                    else { self.status = format!("Найдено файлов для импорта: {} (за один проход — до 64). Исходники не перемещаются.", paths.len()); self.probe_paths(paths); }
-                },
+                    if paths.is_empty() {
+                        self.status =
+                            "В папке не найдено поддерживаемых видео- или аудиофайлов.".into();
+                    } else {
+                        self.status = format!("Найдено файлов для импорта: {} (за один проход — до 64). Исходники не перемещаются.", paths.len());
+                        self.probe_paths(paths);
+                    }
+                }
                 AppEvent::Probed(path, result) => {
                     self.probing_paths.remove(&path);
                     match result {
-                    Ok(asset) => {
-                        let path = asset.path.clone();
-                        let duration = asset.duration;
-                        let has_video = asset.has_video;
-                        let has_audio = asset.has_audio;
-                        let id = asset.id;
-                        self.selected_media = Some(id);
-                        self.active_preview = PreviewTarget::Source;
-                        self.status = format!("Импортировано в медиатеку: {} · {:.1} сек", asset.name(), duration);
-                        self.media.push(asset);
-                        self.project_dirty = true;
-                        if has_audio { self.request_waveform(id, path.clone()); }
-                        if has_video {
-                            let path = path.clone();
-                            self.request_frame(PreviewTarget::Source, path.clone(), 0.0, None);
-                            self.request_thumbnail(id, path, duration);
-                        } else {
-                            self.source_texture = None;
-                            self.source_generation.fetch_add(1, Ordering::AcqRel);
+                        Ok(asset) => {
+                            let path = asset.path.clone();
+                            let duration = asset.duration;
+                            let has_video = asset.has_video;
+                            let has_audio = asset.has_audio;
+                            let id = asset.id;
+                            self.selected_media = Some(id);
+                            self.active_preview = PreviewTarget::Source;
+                            self.status = format!(
+                                "Импортировано в медиатеку: {} · {:.1} сек",
+                                asset.name(),
+                                duration
+                            );
+                            self.media.push(asset);
+                            self.project_dirty = true;
+                            if has_audio {
+                                self.request_waveform(id, path.clone());
+                            }
+                            if has_video {
+                                let path = path.clone();
+                                self.request_frame(PreviewTarget::Source, path.clone(), 0.0, None);
+                                self.request_thumbnail(id, path, duration);
+                            } else {
+                                self.source_texture = None;
+                                self.source_generation.fetch_add(1, Ordering::AcqRel);
+                            }
+                            self.source_playhead = 0.0;
+                            self.source_in = 0.0;
+                            self.source_out = duration;
+                            if let Some((track, start)) = self.pending_drop_positions.remove(&path)
+                            {
+                                let requested_track = if has_video {
+                                    track
+                                } else {
+                                    track.saturating_sub(self.video_tracks)
+                                };
+                                self.add_media_to_timeline(id, requested_track, start);
+                            } else if self.pending_drag_path.as_ref() == Some(&path) {
+                                self.media_drag = Some(id);
+                            } else if let Some(start) = self.pending_browser_insert.remove(&path) {
+                                self.add_media_to_timeline(id, 0, start);
+                            }
                         }
-                        self.source_playhead = 0.0;
-                        self.source_in = 0.0;
-                        self.source_out = duration;
-                        if let Some((track, start)) = self.pending_drop_positions.remove(&path) {
-                            let requested_track = if has_video { track } else { track.saturating_sub(self.video_tracks) };
-                            self.add_media_to_timeline(id, requested_track, start);
-                        } else if self.pending_drag_path.as_ref() == Some(&path) {
-                            self.media_drag = Some(id);
-                        } else if let Some(start) = self.pending_browser_insert.remove(&path) {
-                            self.add_media_to_timeline(id, 0, start);
+                        Err(error) => {
+                            self.pending_browser_insert.remove(&path);
+                            self.pending_drop_positions.remove(&path);
+                            if self.pending_drag_path.as_ref() == Some(&path) {
+                                self.pending_drag_path = None;
+                            }
+                            self.status = error;
                         }
                     }
-                    Err(error) => {
-                        self.pending_browser_insert.remove(&path);
-                        self.pending_drop_positions.remove(&path);
-                        if self.pending_drag_path.as_ref() == Some(&path) { self.pending_drag_path = None; }
-                        self.status = error;
-                    }
-                }},
+                }
                 AppEvent::BrowserScanned(path, entries) => {
                     self.browser_scan_in_flight = false;
-                    if path == self.browser_path { self.browser_entries = entries; }
-                    else { self.request_browser_scan(); }
+                    if path == self.browser_path {
+                        self.browser_entries = entries;
+                    } else {
+                        self.request_browser_scan();
+                    }
                 }
                 AppEvent::ProjectsScanned(cards) => {
                     self.project_scan_in_flight = false;
-                    self.project_cards = cards.into_iter().map(|card| {
-                        let thumbnail = card.thumbnail.map(|rgba| {
-                            let image = egui::ColorImage::from_rgba_unmultiplied([THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT], &rgba);
-                            ctx.load_texture(format!("project-cover-{}", card.path.display()), image, egui::TextureOptions::LINEAR)
-                        });
-                        ProjectCard { path: card.path, name: card.name, width: card.width, height: card.height, fps: card.fps, clips: card.clips, modified: card.modified, modified_order: card.modified_order, thumbnail, problem: card.problem }
-                    }).collect();
+                    self.project_cards = cards
+                        .into_iter()
+                        .map(|card| {
+                            let thumbnail = card.thumbnail.map(|rgba| {
+                                let image = egui::ColorImage::from_rgba_unmultiplied(
+                                    [THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT],
+                                    &rgba,
+                                );
+                                ctx.load_texture(
+                                    format!("project-cover-{}", card.path.display()),
+                                    image,
+                                    egui::TextureOptions::LINEAR,
+                                )
+                            });
+                            ProjectCard {
+                                path: card.path,
+                                name: card.name,
+                                width: card.width,
+                                height: card.height,
+                                fps: card.fps,
+                                clips: card.clips,
+                                modified: card.modified,
+                                modified_order: card.modified_order,
+                                thumbnail,
+                                problem: card.problem,
+                            }
+                        })
+                        .collect();
                     match self.project_sort {
-                        ProjectSort::Date => self.project_cards.sort_by(|a, b| b.modified_order.cmp(&a.modified_order)),
-                        ProjectSort::Name => self.project_cards.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase())),
+                        ProjectSort::Date => self
+                            .project_cards
+                            .sort_by(|a, b| b.modified_order.cmp(&a.modified_order)),
+                        ProjectSort::Name => self
+                            .project_cards
+                            .sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase())),
                     }
                     self.projects_loaded = true;
                 }
                 AppEvent::ThumbnailReady(id, path, result) => {
-                    if !self.media.iter().any(|asset| asset.id == id && asset.path == path) { continue; }
+                    if !self
+                        .media
+                        .iter()
+                        .any(|asset| asset.id == id && asset.path == path)
+                    {
+                        continue;
+                    }
                     self.pending_thumbnail_ids.remove(&id);
                     match result {
-                    Ok(frames) if !frames.is_empty() && frames.iter().all(|rgba| rgba.len() == THUMBNAIL_WIDTH * THUMBNAIL_HEIGHT * 4) => {
-                        let textures = frames.into_iter().enumerate().map(|(index, rgba)| {
-                            let image = egui::ColorImage::from_rgba_unmultiplied([THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT], &rgba);
-                            ctx.load_texture(format!("media-thumb-{id}-{index}"), image, egui::TextureOptions::LINEAR)
-                        }).collect();
-                        if self.media_thumbnails.insert(id, textures).is_none() { self.thumbnail_order.push_back(id); }
-                        while self.thumbnail_order.len() > MAX_THUMBNAILS {
-                            if let Some(oldest) = self.thumbnail_order.pop_front() { self.media_thumbnails.remove(&oldest); }
+                        Ok(frames)
+                            if !frames.is_empty()
+                                && frames.iter().all(|rgba| {
+                                    rgba.len() == THUMBNAIL_WIDTH * THUMBNAIL_HEIGHT * 4
+                                }) =>
+                        {
+                            let textures = frames
+                                .into_iter()
+                                .enumerate()
+                                .map(|(index, rgba)| {
+                                    let image = egui::ColorImage::from_rgba_unmultiplied(
+                                        [THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT],
+                                        &rgba,
+                                    );
+                                    ctx.load_texture(
+                                        format!("media-thumb-{id}-{index}"),
+                                        image,
+                                        egui::TextureOptions::LINEAR,
+                                    )
+                                })
+                                .collect();
+                            if self.media_thumbnails.insert(id, textures).is_none() {
+                                self.thumbnail_order.push_back(id);
+                            }
+                            while self.thumbnail_order.len() > MAX_THUMBNAILS {
+                                if let Some(oldest) = self.thumbnail_order.pop_front() {
+                                    self.media_thumbnails.remove(&oldest);
+                                }
+                            }
+                        }
+                        Ok(_) => {}
+                        Err(error) => {
+                            self.status = format!("Не удалось создать миниатюру: {error}")
                         }
                     }
-                    Ok(_) => {}
-                    Err(error) => self.status = format!("Не удалось создать миниатюру: {error}"),
-                }
                     self.pump_thumbnail_tasks();
                 }
                 AppEvent::TimelineThumbnailReady(id, path, bucket, result) => {
                     let key = (id, bucket);
                     self.pending_timeline_thumbnail_keys.remove(&key);
-                    if self.media.iter().any(|asset| asset.id == id && asset.path == path) {
+                    if self
+                        .media
+                        .iter()
+                        .any(|asset| asset.id == id && asset.path == path)
+                    {
                         match result {
                             Ok(rgba) if rgba.len() == THUMBNAIL_WIDTH * THUMBNAIL_HEIGHT * 4 => {
-                                let image = egui::ColorImage::from_rgba_unmultiplied([THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT], &rgba);
-                                let texture = ctx.load_texture(format!("timeline-thumb-{id}-{bucket}"), image, egui::TextureOptions::LINEAR);
-                                if self.timeline_thumbnails.insert(key, texture).is_none() { self.timeline_thumbnail_order.push_back(key); }
-                                while self.timeline_thumbnail_order.len() > MAX_TIMELINE_THUMBNAILS {
-                                    if let Some(oldest) = self.timeline_thumbnail_order.pop_front() { self.timeline_thumbnails.remove(&oldest); }
+                                let image = egui::ColorImage::from_rgba_unmultiplied(
+                                    [THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT],
+                                    &rgba,
+                                );
+                                let texture = ctx.load_texture(
+                                    format!("timeline-thumb-{id}-{bucket}"),
+                                    image,
+                                    egui::TextureOptions::LINEAR,
+                                );
+                                if self.timeline_thumbnails.insert(key, texture).is_none() {
+                                    self.timeline_thumbnail_order.push_back(key);
+                                }
+                                while self.timeline_thumbnail_order.len() > MAX_TIMELINE_THUMBNAILS
+                                {
+                                    if let Some(oldest) = self.timeline_thumbnail_order.pop_front()
+                                    {
+                                        self.timeline_thumbnails.remove(&oldest);
+                                    }
                                 }
                             }
-                            Ok(_) | Err(_) => { self.failed_timeline_thumbnail_keys.insert(key); }
+                            Ok(_) | Err(_) => {
+                                self.failed_timeline_thumbnail_keys.insert(key);
+                            }
                         }
                     }
                     self.pump_timeline_thumbnail_tasks();
                 }
                 AppEvent::WaveformReady(id, path, result) => {
-                    if !self.media.iter().any(|asset| asset.id == id && asset.path == path) { continue; }
+                    if !self
+                        .media
+                        .iter()
+                        .any(|asset| asset.id == id && asset.path == path)
+                    {
+                        continue;
+                    }
                     self.pending_waveform_ids.remove(&id);
                     match result {
                         Ok(rgba) if rgba.len() == WAVEFORM_WIDTH * WAVEFORM_HEIGHT * 4 => {
-                            let image = egui::ColorImage::from_rgba_unmultiplied([WAVEFORM_WIDTH, WAVEFORM_HEIGHT], &rgba);
-                            self.media_waveforms.insert(id, ctx.load_texture(format!("media-waveform-{id}"), image, egui::TextureOptions::LINEAR));
+                            let image = egui::ColorImage::from_rgba_unmultiplied(
+                                [WAVEFORM_WIDTH, WAVEFORM_HEIGHT],
+                                &rgba,
+                            );
+                            self.media_waveforms.insert(
+                                id,
+                                ctx.load_texture(
+                                    format!("media-waveform-{id}"),
+                                    image,
+                                    egui::TextureOptions::LINEAR,
+                                ),
+                            );
                         }
                         Ok(_) => {}
-                        Err(error) => self.status = format!("Не удалось создать звуковую волну: {error}"),
+                        Err(error) => {
+                            self.status = format!("Не удалось создать звуковую волну: {error}")
+                        }
                     }
                     self.pump_waveform_tasks();
                 }
                 AppEvent::ProjectLoaded(result) => {
                     self.project_open_in_flight = false;
                     match result {
-                    Ok((project, path)) => {
-                        if !(1..=5).contains(&project.version) { self.project_load_error = Some("Версия файла проекта не поддерживается. Выберите другой файл проекта.".into()); }
-                        else {
-                            let missing_media: Vec<(u64, PathBuf)> = project.media.iter().filter(|asset| !asset.path.exists()).map(|asset| (asset.id, asset.path.clone())).collect();
-                            self.missing_media = missing_media;
-                            self.project_load_error = None;
-                            self.stop_playback();
-                            self.stop_source_playback();
-                            self.project_name = project.name;
-                            self.width = project.width.clamp(320, 7680);
-                            self.height = project.height.clamp(320, 4320);
-                            self.fps = project.fps.clamp(1, 120);
-                            self.active_project_path = Some(path.clone());
-                            self.last_autosave = Instant::now();
-                            self.project_dirty = false;
-                            self.screen = AppScreen::Editor;
-                            self.timeline_rgba = None;
-                            self.source_texture = None; self.timeline_texture = None;
-                            self.source_generation.fetch_add(1, Ordering::AcqRel);
-                            self.timeline_generation.fetch_add(1, Ordering::AcqRel);
-                            self.undo_stack.clear(); self.redo_stack.clear();
-                            record_recent_project(&path);
-                            self.media = project.media;
-                            self.clips = project.clips;
-                            self.markers = project.markers;
-                            self.video_tracks = project.video_tracks.clamp(1, 3);
-                            self.audio_tracks = project.audio_tracks.clamp(1, 3);
-                            self.tracks = media::normalize_track_controls(project.tracks, self.video_tracks + self.audio_tracks);
-                            self.use_proxies = project.use_proxies;
-                            self.media_thumbnails.clear();
-                            self.clear_timeline_thumbnail_cache(None);
-                            self.thumbnail_order.clear();
-                            self.pending_thumbnail_ids.clear();
-                            self.thumbnail_waiting.clear();
-                            self.media_waveforms.clear();
-                            self.pending_waveform_ids.clear();
-                            self.waveform_waiting.clear();
-                            let waveforms: Vec<(u64, PathBuf)> = self.media.iter().filter(|asset| asset.has_audio && asset.path.exists()).map(|asset| (asset.id, asset.path.clone())).collect();
-                            for (id, path) in waveforms.into_iter().take(MAX_THUMBNAILS) { self.request_waveform(id, path); }
-                            let thumbnails: Vec<(u64, PathBuf, f64)> = self.media.iter().filter(|asset| asset.has_video && asset.path.exists()).map(|asset| (asset.id, asset.path.clone(), asset.duration)).collect();
-                            for (id, path, duration) in thumbnails.into_iter().take(MAX_THUMBNAILS) { self.request_thumbnail(id, path, duration); }
-                            self.next_id = self.media.iter().map(|asset| asset.id).chain(self.clips.iter().map(|clip| clip.id)).max().unwrap_or(0).saturating_add(1);
-                            // Загрузка НЕ связывает клипы автоматически: без явного
-                            // link_group клипы остаются несвязанными, проект не
-                            // помечается изменённым. Только предупреждаем о
-                            // повреждённых группах в статус-строке ниже.
-                            let (orphaned_links, ambiguous_links) = link_group_issues(&self.clips, self.video_tracks);
-                            self.playhead = project.playhead.max(0.0);
-                            self.selected_media = self.media.iter().find(|asset| asset.path.exists()).map(|asset| asset.id);
-                            self.selected_clip = self.clips.iter().find(|clip| clip.track == 0).map(|clip| clip.id);
-                            if let Some(asset) = self.media.iter().find(|asset| asset.path.exists()) {
-                                self.selected_media = Some(asset.id);
-                                self.source_out = asset.duration;
-                                self.request_frame(PreviewTarget::Source, asset.path.clone(), 0.0, None);
-                            }
-                            self.seek_timeline();
-                            self.status = if self.missing_media.is_empty() { "Проект загружен.".into() } else { format!("Проект открыт. Не найдены исходники: {}. Выберите их заново.", self.missing_media.len()) };
-                            if orphaned_links > 0 { self.status = format!("{} Клипов с группой связи без пары: {} — они ни с чем не связаны; файл проекта не изменён.", self.status, orphaned_links); }
-                            if ambiguous_links > 0 { self.status = format!("{} Повреждённых групп связи (несколько партнёров): {} — редактирование таких клипов заблокировано до разрыва связи.", self.status, ambiguous_links); }
-                            if !self.pending_import_after_open.is_empty() {
-                                let imports = std::mem::take(&mut self.pending_import_after_open);
-                                self.probe_paths(imports);
+                        Ok((project, path)) => {
+                            if !(1..=5).contains(&project.version) {
+                                self.project_load_error = Some("Версия файла проекта не поддерживается. Выберите другой файл проекта.".into());
+                            } else {
+                                let missing_media: Vec<(u64, PathBuf)> = project
+                                    .media
+                                    .iter()
+                                    .filter(|asset| !asset.path.exists())
+                                    .map(|asset| (asset.id, asset.path.clone()))
+                                    .collect();
+                                self.missing_media = missing_media;
+                                self.project_load_error = None;
+                                self.stop_playback();
+                                self.stop_source_playback();
+                                self.project_name = project.name;
+                                self.width = project.width.clamp(320, 7680);
+                                self.height = project.height.clamp(320, 4320);
+                                self.fps = project.fps.clamp(1, 120);
+                                self.active_project_path = Some(path.clone());
+                                self.last_autosave = Instant::now();
+                                self.project_dirty = false;
+                                self.screen = AppScreen::Editor;
+                                self.timeline_rgba = None;
+                                self.source_texture = None;
+                                self.timeline_texture = None;
+                                self.source_generation.fetch_add(1, Ordering::AcqRel);
+                                self.timeline_generation.fetch_add(1, Ordering::AcqRel);
+                                self.undo_stack.clear();
+                                self.redo_stack.clear();
+                                record_recent_project(&path);
+                                self.media = project.media;
+                                self.clips = project.clips;
+                                self.markers = project.markers;
+                                self.video_tracks = project.video_tracks.clamp(1, 3);
+                                self.audio_tracks = project.audio_tracks.clamp(1, 3);
+                                self.tracks = media::normalize_track_controls(
+                                    project.tracks,
+                                    self.video_tracks + self.audio_tracks,
+                                );
+                                self.use_proxies = project.use_proxies;
+                                self.media_thumbnails.clear();
+                                self.clear_timeline_thumbnail_cache(None);
+                                self.thumbnail_order.clear();
+                                self.pending_thumbnail_ids.clear();
+                                self.thumbnail_waiting.clear();
+                                self.media_waveforms.clear();
+                                self.pending_waveform_ids.clear();
+                                self.waveform_waiting.clear();
+                                let waveforms: Vec<(u64, PathBuf)> = self
+                                    .media
+                                    .iter()
+                                    .filter(|asset| asset.has_audio && asset.path.exists())
+                                    .map(|asset| (asset.id, asset.path.clone()))
+                                    .collect();
+                                for (id, path) in waveforms.into_iter().take(MAX_THUMBNAILS) {
+                                    self.request_waveform(id, path);
+                                }
+                                let thumbnails: Vec<(u64, PathBuf, f64)> = self
+                                    .media
+                                    .iter()
+                                    .filter(|asset| asset.has_video && asset.path.exists())
+                                    .map(|asset| (asset.id, asset.path.clone(), asset.duration))
+                                    .collect();
+                                for (id, path, duration) in
+                                    thumbnails.into_iter().take(MAX_THUMBNAILS)
+                                {
+                                    self.request_thumbnail(id, path, duration);
+                                }
+                                self.next_id = self
+                                    .media
+                                    .iter()
+                                    .map(|asset| asset.id)
+                                    .chain(self.clips.iter().map(|clip| clip.id))
+                                    .max()
+                                    .unwrap_or(0)
+                                    .saturating_add(1);
+                                // Загрузка НЕ связывает клипы автоматически: без явного
+                                // link_group клипы остаются несвязанными, проект не
+                                // помечается изменённым. Только предупреждаем о
+                                // повреждённых группах в статус-строке ниже.
+                                let (orphaned_links, ambiguous_links) =
+                                    link_group_issues(&self.clips, self.video_tracks);
+                                self.playhead = project.playhead.max(0.0);
+                                self.selected_media = self
+                                    .media
+                                    .iter()
+                                    .find(|asset| asset.path.exists())
+                                    .map(|asset| asset.id);
+                                self.selected_clip = self
+                                    .clips
+                                    .iter()
+                                    .find(|clip| clip.track == 0)
+                                    .map(|clip| clip.id);
+                                if let Some(asset) =
+                                    self.media.iter().find(|asset| asset.path.exists())
+                                {
+                                    self.selected_media = Some(asset.id);
+                                    self.source_out = asset.duration;
+                                    self.request_frame(
+                                        PreviewTarget::Source,
+                                        asset.path.clone(),
+                                        0.0,
+                                        None,
+                                    );
+                                }
+                                self.seek_timeline();
+                                self.status = if self.missing_media.is_empty() {
+                                    "Проект загружен.".into()
+                                } else {
+                                    format!("Проект открыт. Не найдены исходники: {}. Выберите их заново.", self.missing_media.len())
+                                };
+                                if orphaned_links > 0 {
+                                    self.status = format!("{} Клипов с группой связи без пары: {} — они ни с чем не связаны; файл проекта не изменён.", self.status, orphaned_links);
+                                }
+                                if ambiguous_links > 0 {
+                                    self.status = format!("{} Повреждённых групп связи (несколько партнёров): {} — редактирование таких клипов заблокировано до разрыва связи.", self.status, ambiguous_links);
+                                }
+                                if !self.pending_import_after_open.is_empty() {
+                                    let imports =
+                                        std::mem::take(&mut self.pending_import_after_open);
+                                    self.probe_paths(imports);
+                                }
                             }
                         }
+                        Err(error) => {
+                            self.pending_import_after_open.clear();
+                            self.project_load_error =
+                                Some(format!("Не удалось открыть проект: {error}"));
+                            self.status =
+                                "Проект не открыт. Проверьте файл или выберите его повторно."
+                                    .into();
+                        }
                     }
-                    Err(error) => { self.pending_import_after_open.clear(); self.project_load_error = Some(format!("Не удалось открыть проект: {error}")); self.status = "Проект не открыт. Проверьте файл или выберите его повторно.".into(); },
-                    }
-                },
-                AppEvent::ProjectOpenCancelled => { self.project_open_in_flight = false; },
+                }
+                AppEvent::ProjectOpenCancelled => {
+                    self.project_open_in_flight = false;
+                }
                 AppEvent::MediaRelinked(id, result) => {
                     self.relinking_media = None;
                     if let Some(result) = result {
@@ -1520,24 +2576,39 @@ impl KadrixApp {
                                 let duration = updated.duration;
                                 let has_video = updated.has_video;
                                 let has_audio = updated.has_audio;
-                                if let Some(asset) = self.media.iter_mut().find(|asset| asset.id == id) { *asset = updated; }
+                                if let Some(asset) =
+                                    self.media.iter_mut().find(|asset| asset.id == id)
+                                {
+                                    *asset = updated;
+                                }
                                 self.media_thumbnails.remove(&id);
                                 self.clear_timeline_thumbnail_cache(Some(id));
                                 self.media_waveforms.remove(&id);
-                                if has_audio { self.request_waveform(id, new_path.clone()); }
-                                self.missing_media.retain(|(missing_id, _)| *missing_id != id);
+                                if has_audio {
+                                    self.request_waveform(id, new_path.clone());
+                                }
+                                self.missing_media
+                                    .retain(|(missing_id, _)| *missing_id != id);
                                 self.project_dirty = true;
                                 self.status = format!("Исходник подключён: {}", new_path.display());
-                                if has_video { self.request_thumbnail(id, new_path.clone(), duration); }
-                                if self.selected_media == Some(id) { self.select_source_media(id); }
+                                if has_video {
+                                    self.request_thumbnail(id, new_path.clone(), duration);
+                                }
+                                if self.selected_media == Some(id) {
+                                    self.select_source_media(id);
+                                }
                                 self.seek_timeline();
                             }
-                            Err(error) => self.status = format!("Не удалось подключить файл: {error}"),
+                            Err(error) => {
+                                self.status = format!("Не удалось подключить файл: {error}")
+                            }
                         }
                     }
                 }
                 AppEvent::ProjectSaved(save_id, result) => {
-                    if save_id <= self.completed_project_save_id { continue; }
+                    if save_id <= self.completed_project_save_id {
+                        continue;
+                    }
                     if let Some((worker_id, worker)) = self.project_save_worker.take() {
                         if worker_id == save_id {
                             let _ = worker.join();
@@ -1547,15 +2618,22 @@ impl KadrixApp {
                     }
                     self.completed_project_save_id = save_id;
                     let succeeded = result.is_ok();
-                    if !succeeded { self.project_dirty = true; }
-                    self.status = result.unwrap_or_else(|error| format!("Ошибка сохранения: {error}"));
+                    if !succeeded {
+                        self.project_dirty = true;
+                    }
+                    self.status =
+                        result.unwrap_or_else(|error| format!("Ошибка сохранения: {error}"));
                     self.last_autosave = Instant::now();
                     self.saving_project = false;
                     let save_again = succeeded && (self.project_dirty || self.project_save_queued);
                     self.project_save_queued = false;
-                    if self.screen == AppScreen::Projects { self.refresh_project_cards(ctx); }
-                    if save_again { self.save_project(); }
-                },
+                    if self.screen == AppScreen::Projects {
+                        self.refresh_project_cards(ctx);
+                    }
+                    if save_again {
+                        self.save_project();
+                    }
+                }
                 AppEvent::ExportPathSelected(path) => {
                     self.export_choosing = false;
                     if let Some(path) = path {
@@ -1572,7 +2650,9 @@ impl KadrixApp {
                 }
                 AppEvent::ExportStarted => {
                     self.exporting = true;
-                    if let Ok(mut progress) = self.export_progress.lock() { *progress = 0.0; }
+                    if let Ok(mut progress) = self.export_progress.lock() {
+                        *progress = 0.0;
+                    }
                     self.status = "Рендер MP4 выполняется в фоне…".into();
                 }
                 AppEvent::ProxyFinished(media_id, result) => {
@@ -1580,16 +2660,25 @@ impl KadrixApp {
                     self.proxy_media_id = None;
                     match result {
                         Ok(path) => {
-                            self.status = format!("Прокси готов и лежит в кэше: {}", path.display());
+                            self.status =
+                                format!("Прокси готов и лежит в кэше: {}", path.display());
                             self.clear_timeline_thumbnail_cache(Some(media_id));
-                            if self.use_proxies { self.seek_timeline(); }
+                            if self.use_proxies {
+                                self.seek_timeline();
+                            }
                         }
-                        Err(error) => { self.status = format!("Прокси не создан: {error}"); }
+                        Err(error) => {
+                            self.status = format!("Прокси не создан: {error}");
+                        }
                     }
                 }
                 AppEvent::ExportFinished(result, output_path) => {
-                    if let Some(worker) = self.export_worker.take() { let _ = worker.join(); }
-                    if let Ok(mut progress) = self.export_progress.lock() { *progress = 0.0; }
+                    if let Some(worker) = self.export_worker.take() {
+                        let _ = worker.join();
+                    }
+                    if let Ok(mut progress) = self.export_progress.lock() {
+                        *progress = 0.0;
+                    }
                     self.exporting = false;
                     self.export_cancel.store(false, Ordering::Release);
                     self.last_export_path = output_path;
@@ -1599,7 +2688,6 @@ impl KadrixApp {
                         Err(error) => format!("Ошибка экспорта: {error}"),
                     };
                 }
-,
             }
         }
         while let Ok(frame) = self.frame_rx.try_recv() {
@@ -1607,46 +2695,108 @@ impl KadrixApp {
                 PreviewTarget::Source => self.source_generation.load(Ordering::Acquire),
                 PreviewTarget::Timeline => self.timeline_generation.load(Ordering::Acquire),
             };
-            if frame.generation != expected { continue; }
+            if frame.generation != expected {
+                continue;
+            }
             if let Some(error) = frame.error {
                 self.status = format!("Ошибка предпросмотра: {error}");
                 match frame.target {
-                    PreviewTarget::Source => { self.source_texture = None; self.source_preview_error = Some(error); },
-                    PreviewTarget::Timeline => { self.timeline_texture = None; self.timeline_rgba = None; self.timeline_preview_error = Some(error); }
+                    PreviewTarget::Source => {
+                        self.source_texture = None;
+                        self.source_preview_error = Some(error);
+                    }
+                    PreviewTarget::Timeline => {
+                        self.timeline_texture = None;
+                        self.timeline_rgba = None;
+                        self.timeline_preview_error = Some(error);
+                    }
                 }
                 continue;
             }
-            if frame.rgba.len() != FRAME_WIDTH * FRAME_HEIGHT * 4 { continue; }
+            if frame.rgba.len() != FRAME_WIDTH * FRAME_HEIGHT * 4 {
+                continue;
+            }
             let rgba = frame.rgba;
-            let image = egui::ColorImage::from_rgba_unmultiplied([FRAME_WIDTH, FRAME_HEIGHT], &rgba);
+            let image =
+                egui::ColorImage::from_rgba_unmultiplied([FRAME_WIDTH, FRAME_HEIGHT], &rgba);
             match frame.target {
-                PreviewTarget::Source => { self.source_preview_error = None; set_texture(ctx, &mut self.source_texture, "source-frame", image); },
-                PreviewTarget::Timeline => { self.timeline_preview_error = None; self.timeline_rgba = Some(rgba); set_texture(ctx, &mut self.timeline_texture, "timeline-frame", image); }
+                PreviewTarget::Source => {
+                    self.source_preview_error = None;
+                    set_texture(ctx, &mut self.source_texture, "source-frame", image);
+                }
+                PreviewTarget::Timeline => {
+                    self.timeline_preview_error = None;
+                    self.timeline_rgba = Some(rgba);
+                    set_texture(ctx, &mut self.timeline_texture, "timeline-frame", image);
+                }
             }
         }
     }
 
     fn draw_project_home(&mut self, ctx: &egui::Context) {
-        if !self.projects_loaded { self.refresh_project_cards(ctx); }
+        if !self.projects_loaded {
+            self.refresh_project_cards(ctx);
+        }
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.add_space(22.0);
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("KS").size(28.0).strong().color(Color32::from_rgb(100,195,173)));
+                ui.label(
+                    egui::RichText::new("KS")
+                        .size(28.0)
+                        .strong()
+                        .color(Color32::from_rgb(100, 195, 173)),
+                );
                 ui.vertical(|ui| {
                     ui.heading(format!("{} Мои проекты", icons::HOUSE));
-                    ui.label(egui::RichText::new("Рабочее пространство NexoraStudio").color(Color32::from_gray(155)));
+                    ui.label(
+                        egui::RichText::new("Рабочее пространство NexoraStudio")
+                            .color(Color32::from_gray(155)),
+                    );
                 });
             });
             ui.add_space(22.0);
             ui.horizontal(|ui| {
-                if ui.add_sized([300.0, 58.0], egui::Button::new(egui::RichText::new(format!("{} Создать новый проект", icons::PLUS)).size(18.0).strong()).fill(Color32::from_rgb(42,113,96))).clicked() {
-                    self.create_project_name = "Новый проект".into(); self.create_project_open = true;
+                if ui
+                    .add_sized(
+                        [300.0, 58.0],
+                        egui::Button::new(
+                            egui::RichText::new(format!("{} Создать новый проект", icons::PLUS))
+                                .size(18.0)
+                                .strong(),
+                        )
+                        .fill(Color32::from_rgb(42, 113, 96)),
+                    )
+                    .clicked()
+                {
+                    self.create_project_name = "Новый проект".into();
+                    self.create_project_open = true;
                 }
-                if ui.add_sized([310.0, 58.0], egui::Button::new(egui::RichText::new(format!("{} Открыть проект с диска…", icons::FOLDER_OPEN)).size(16.0))).clicked() { self.open_project(); }
+                if ui
+                    .add_sized(
+                        [310.0, 58.0],
+                        egui::Button::new(
+                            egui::RichText::new(format!(
+                                "{} Открыть проект с диска…",
+                                icons::FOLDER_OPEN
+                            ))
+                            .size(16.0),
+                        ),
+                    )
+                    .clicked()
+                {
+                    self.open_project();
+                }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(egui::RichText::new(projects_directory().display().to_string()).size(11.0).color(Color32::from_gray(140)))
-                        .on_hover_text("По умолчанию проекты хранятся в ~/KadrixProjects");
-                    if ui.small_button(format!("{} Открыть папку", icons::FOLDER)).clicked() {
+                    ui.label(
+                        egui::RichText::new(projects_directory().display().to_string())
+                            .size(11.0)
+                            .color(Color32::from_gray(140)),
+                    )
+                    .on_hover_text("По умолчанию проекты хранятся в ~/KadrixProjects");
+                    if ui
+                        .small_button(format!("{} Открыть папку", icons::FOLDER))
+                        .clicked()
+                    {
                         let folder = projects_directory();
                         let _ = std::fs::create_dir_all(&folder);
                         reveal_in_file_manager(&folder);
@@ -1658,169 +2808,407 @@ impl KadrixApp {
                 ui.heading("Недавние проекты");
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     egui::ComboBox::from_id_salt("project-sort")
-                        .selected_text(match self.project_sort { ProjectSort::Date => "По дате", ProjectSort::Name => "По имени" })
+                        .selected_text(match self.project_sort {
+                            ProjectSort::Date => "По дате",
+                            ProjectSort::Name => "По имени",
+                        })
                         .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut self.project_sort, ProjectSort::Date, "По дате");
-                            ui.selectable_value(&mut self.project_sort, ProjectSort::Name, "По имени");
+                            ui.selectable_value(
+                                &mut self.project_sort,
+                                ProjectSort::Date,
+                                "По дате",
+                            );
+                            ui.selectable_value(
+                                &mut self.project_sort,
+                                ProjectSort::Name,
+                                "По имени",
+                            );
                         });
-                    ui.add(egui::TextEdit::singleline(&mut self.project_search).hint_text("Поиск проектов…").desired_width(220.0));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.project_search)
+                            .hint_text("Поиск проектов…")
+                            .desired_width(220.0),
+                    );
                 });
             });
             ui.separator();
             let query = self.project_search.to_lowercase();
-            let mut cards: Vec<ProjectCard> = self.project_cards.iter().filter(|card| card.name.to_lowercase().contains(&query) || card.path.display().to_string().to_lowercase().contains(&query)).cloned().collect();
+            let mut cards: Vec<ProjectCard> = self
+                .project_cards
+                .iter()
+                .filter(|card| {
+                    card.name.to_lowercase().contains(&query)
+                        || card
+                            .path
+                            .display()
+                            .to_string()
+                            .to_lowercase()
+                            .contains(&query)
+                })
+                .cloned()
+                .collect();
             match self.project_sort {
-                ProjectSort::Date => cards.sort_by(|a,b| b.modified_order.cmp(&a.modified_order)),
-                ProjectSort::Name => cards.sort_by(|a,b| a.name.to_lowercase().cmp(&b.name.to_lowercase())),
+                ProjectSort::Date => cards.sort_by(|a, b| b.modified_order.cmp(&a.modified_order)),
+                ProjectSort::Name => {
+                    cards.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+                }
             }
             if cards.is_empty() {
                 ui.add_space(46.0);
                 ui.vertical_centered(|ui| {
-                    ui.label(egui::RichText::new(if query.is_empty() { "Здесь появятся ваши проекты" } else { "Проекты не найдены" }).size(20.0).color(Color32::from_gray(175)));
+                    ui.label(
+                        egui::RichText::new(if query.is_empty() {
+                            "Здесь появятся ваши проекты"
+                        } else {
+                            "Проекты не найдены"
+                        })
+                        .size(20.0)
+                        .color(Color32::from_gray(175)),
+                    );
                     ui.label("Создайте проект или откройте файл проекта с диска.");
                 });
             } else {
-                egui::ScrollArea::vertical().id_salt("project-cards").show(ui, |ui| {
-                    let available = ui.available_width();
-                    let min_card = 245.0_f32;
-                    let gap = 12.0_f32;
-                    let columns = (((available + gap) / (min_card + gap)).floor() as usize).max(1);
-                    let card_width = ((available - gap * (columns.saturating_sub(1)) as f32) / columns as f32).max(min_card.min(available));
-                    for row in cards.chunks(columns) {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = gap;
-                            for card in row {
-                                egui::Frame::group(ui.style()).fill(Color32::from_rgb(31,35,40)).show(ui, |ui| {
-                                    let content_width = (card_width - 16.0).max(120.0);
-                                    ui.set_min_width(content_width);
-                                    ui.set_max_width(content_width);
-                                    let (cover, cover_response) = ui.allocate_exact_size(Vec2::new(content_width, 132.0), Sense::click());
-                                    ui.painter().rect_filled(cover, 5.0, Color32::from_rgb(24,28,32));
-                                    if let Some(texture) = &card.thumbnail {
-                                        let image_rect = contain_rect(cover, FRAME_WIDTH as f32 / FRAME_HEIGHT as f32);
-                                        ui.painter().image(texture.id(), image_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0,1.0)), Color32::WHITE);
-                                    } else {
-                                        ui.painter().text(cover.center(), Align2::CENTER_CENTER, "KS", FontId::proportional(32.0), Color32::from_rgb(92,105,111));
-                                        ui.painter().text(cover.center() + Vec2::new(0.0, 25.0), Align2::CENTER_CENTER, "Миниатюра отсутствует", FontId::proportional(10.0), Color32::from_gray(155));
-                                    }
-                                    if cover_response.clicked() { self.open_project_path(card.path.clone()); }
-                                    ui.add_space(7.0);
-                                    let title = ui.add_sized([content_width, 24.0], egui::Label::new(egui::RichText::new(&card.name).size(16.0).strong()).sense(Sense::click()));
-                                    if title.clicked() { self.open_project_path(card.path.clone()); }
-                                    if let Some(problem) = &card.problem {
-                                        let display_problem = if !card.path.exists() { "Файл проекта не найден по сохранённому пути." } else { problem };
-                                        let problem_row = ui.add(egui::Label::new(egui::RichText::new(display_problem).size(11.0).color(Color32::from_rgb(242, 165, 120))).sense(Sense::click()));
-                                        if problem_row.clicked() { self.open_project_path(card.path.clone()); }
-                                    } else {
-                                        let format_row = ui.add(egui::Label::new(format!("{}×{} · {} FPS", card.width, card.height, card.fps)).sense(Sense::click()));
-                                        let modified_row = ui.add(egui::Label::new(format!("{} клипов · изменён {}", card.clips, card.modified)).sense(Sense::click()));
-                                        if format_row.clicked() || modified_row.clicked() { self.open_project_path(card.path.clone()); }
-                                    }
-                                    ui.add_space(5.0);
-                                    ui.horizontal(|ui| {
-                                        if ui.button(format!("{} Открыть", icons::PLAY)).clicked() { self.open_project_path(card.path.clone()); }
-                                        if ui.button(format!("{} Дублировать", icons::COPY)).clicked() && card.problem.is_none() { self.duplicate_project(&card.path); }
-                                    });
-                                    ui.horizontal(|ui| {
-                                        if ui.button(format!("{} Переименовать", icons::PENCIL_SIMPLE)).clicked() && card.problem.is_none() { self.rename_value = card.name.clone(); self.rename_project = Some(card.path.clone()); }
-                                        if ui.button(format!("{} Удалить", icons::TRASH)).clicked() && card.problem.is_none() { self.delete_project = Some(card.path.clone()); }
-                                    });
-                                });
-                            }
-                        });
-                        ui.add_space(gap);
-                    }
-                });
+                egui::ScrollArea::vertical()
+                    .id_salt("project-cards")
+                    .show(ui, |ui| {
+                        let available = ui.available_width();
+                        let min_card = 245.0_f32;
+                        let gap = 12.0_f32;
+                        let columns =
+                            (((available + gap) / (min_card + gap)).floor() as usize).max(1);
+                        let card_width = ((available - gap * (columns.saturating_sub(1)) as f32)
+                            / columns as f32)
+                            .max(min_card.min(available));
+                        for row in cards.chunks(columns) {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = gap;
+                                for card in row {
+                                    egui::Frame::group(ui.style())
+                                        .fill(Color32::from_rgb(31, 35, 40))
+                                        .show(ui, |ui| {
+                                            let content_width = (card_width - 16.0).max(120.0);
+                                            ui.set_min_width(content_width);
+                                            ui.set_max_width(content_width);
+                                            let (cover, cover_response) = ui.allocate_exact_size(
+                                                Vec2::new(content_width, 132.0),
+                                                Sense::click(),
+                                            );
+                                            ui.painter().rect_filled(
+                                                cover,
+                                                5.0,
+                                                Color32::from_rgb(24, 28, 32),
+                                            );
+                                            if let Some(texture) = &card.thumbnail {
+                                                let image_rect = contain_rect(
+                                                    cover,
+                                                    FRAME_WIDTH as f32 / FRAME_HEIGHT as f32,
+                                                );
+                                                ui.painter().image(
+                                                    texture.id(),
+                                                    image_rect,
+                                                    Rect::from_min_max(
+                                                        Pos2::ZERO,
+                                                        Pos2::new(1.0, 1.0),
+                                                    ),
+                                                    Color32::WHITE,
+                                                );
+                                            } else {
+                                                ui.painter().text(
+                                                    cover.center(),
+                                                    Align2::CENTER_CENTER,
+                                                    "KS",
+                                                    FontId::proportional(32.0),
+                                                    Color32::from_rgb(92, 105, 111),
+                                                );
+                                                ui.painter().text(
+                                                    cover.center() + Vec2::new(0.0, 25.0),
+                                                    Align2::CENTER_CENTER,
+                                                    "Миниатюра отсутствует",
+                                                    FontId::proportional(10.0),
+                                                    Color32::from_gray(155),
+                                                );
+                                            }
+                                            if cover_response.clicked() {
+                                                self.open_project_path(card.path.clone());
+                                            }
+                                            ui.add_space(7.0);
+                                            let title = ui.add_sized(
+                                                [content_width, 24.0],
+                                                egui::Label::new(
+                                                    egui::RichText::new(&card.name)
+                                                        .size(16.0)
+                                                        .strong(),
+                                                )
+                                                .sense(Sense::click()),
+                                            );
+                                            if title.clicked() {
+                                                self.open_project_path(card.path.clone());
+                                            }
+                                            if let Some(problem) = &card.problem {
+                                                let display_problem = if !card.path.exists() {
+                                                    "Файл проекта не найден по сохранённому пути."
+                                                } else {
+                                                    problem
+                                                };
+                                                let problem_row = ui.add(
+                                                    egui::Label::new(
+                                                        egui::RichText::new(display_problem)
+                                                            .size(11.0)
+                                                            .color(Color32::from_rgb(
+                                                                242, 165, 120,
+                                                            )),
+                                                    )
+                                                    .sense(Sense::click()),
+                                                );
+                                                if problem_row.clicked() {
+                                                    self.open_project_path(card.path.clone());
+                                                }
+                                            } else {
+                                                let format_row = ui.add(
+                                                    egui::Label::new(format!(
+                                                        "{}×{} · {} FPS",
+                                                        card.width, card.height, card.fps
+                                                    ))
+                                                    .sense(Sense::click()),
+                                                );
+                                                let modified_row = ui.add(
+                                                    egui::Label::new(format!(
+                                                        "{} клипов · изменён {}",
+                                                        card.clips, card.modified
+                                                    ))
+                                                    .sense(Sense::click()),
+                                                );
+                                                if format_row.clicked() || modified_row.clicked() {
+                                                    self.open_project_path(card.path.clone());
+                                                }
+                                            }
+                                            ui.add_space(5.0);
+                                            ui.horizontal(|ui| {
+                                                if ui
+                                                    .button(format!("{} Открыть", icons::PLAY))
+                                                    .clicked()
+                                                {
+                                                    self.open_project_path(card.path.clone());
+                                                }
+                                                if ui
+                                                    .button(format!("{} Дублировать", icons::COPY))
+                                                    .clicked()
+                                                    && card.problem.is_none()
+                                                {
+                                                    self.duplicate_project(&card.path);
+                                                }
+                                            });
+                                            ui.horizontal(|ui| {
+                                                if ui
+                                                    .button(format!(
+                                                        "{} Переименовать",
+                                                        icons::PENCIL_SIMPLE
+                                                    ))
+                                                    .clicked()
+                                                    && card.problem.is_none()
+                                                {
+                                                    self.rename_value = card.name.clone();
+                                                    self.rename_project = Some(card.path.clone());
+                                                }
+                                                if ui
+                                                    .button(format!("{} Удалить", icons::TRASH))
+                                                    .clicked()
+                                                    && card.problem.is_none()
+                                                {
+                                                    self.delete_project = Some(card.path.clone());
+                                                }
+                                            });
+                                        });
+                                }
+                            });
+                            ui.add_space(gap);
+                        }
+                    });
             }
         });
 
         if self.create_project_open {
-            egui::Window::new("Создать новый проект").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
-                ui.set_min_width(430.0);
-                ui.label("Название проекта");
-                ui.add(egui::TextEdit::singleline(&mut self.create_project_name).desired_width(f32::INFINITY));
-                ui.add_space(8.0);
-                egui::ComboBox::from_label("Соотношение сторон и разрешение")
-                    .selected_text(project_preset_label(self.create_preset))
-                    .show_ui(ui, |ui| {
-                        for (index, label) in ["16:9 YouTube · 1920×1080", "16:9 4K UHD · 3840×2160", "9:16 Shorts / Reels / TikTok · 1080×1920", "1:1 Квадрат · 1080×1080"].iter().enumerate() {
-                            ui.selectable_value(&mut self.create_preset, index, *label);
+            egui::Window::new("Создать новый проект")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                .show(ctx, |ui| {
+                    ui.set_min_width(430.0);
+                    ui.label("Название проекта");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.create_project_name)
+                            .desired_width(f32::INFINITY),
+                    );
+                    ui.add_space(8.0);
+                    egui::ComboBox::from_label("Соотношение сторон и разрешение")
+                        .selected_text(project_preset_label(self.create_preset))
+                        .show_ui(ui, |ui| {
+                            for (index, label) in [
+                                "16:9 YouTube · 1920×1080",
+                                "16:9 4K UHD · 3840×2160",
+                                "9:16 Shorts / Reels / TikTok · 1080×1920",
+                                "1:1 Квадрат · 1080×1080",
+                            ]
+                            .iter()
+                            .enumerate()
+                            {
+                                ui.selectable_value(&mut self.create_preset, index, *label);
+                            }
+                        });
+                    egui::ComboBox::from_label("Частота кадров")
+                        .selected_text(format!("{} FPS", self.create_fps))
+                        .show_ui(ui, |ui| {
+                            for fps in [24, 30, 60] {
+                                ui.selectable_value(
+                                    &mut self.create_fps,
+                                    fps,
+                                    format!("{fps} FPS"),
+                                );
+                            }
+                        });
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Создать проект").clicked() {
+                            self.create_configured_project();
+                        }
+                        if ui.button("Отмена").clicked() {
+                            self.create_project_open = false;
                         }
                     });
-                egui::ComboBox::from_label("Частота кадров")
-                    .selected_text(format!("{} FPS", self.create_fps))
-                    .show_ui(ui, |ui| { for fps in [24,30,60] { ui.selectable_value(&mut self.create_fps, fps, format!("{fps} FPS")); } });
-                ui.add_space(12.0);
-                ui.horizontal(|ui| {
-                    if ui.button("Создать проект").clicked() { self.create_configured_project(); }
-                    if ui.button("Отмена").clicked() { self.create_project_open = false; }
                 });
-            });
         }
         if let Some(path) = self.rename_project.clone() {
-            egui::Window::new("Переименовать проект").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
-                ui.label("Новое название");
-                ui.text_edit_singleline(&mut self.rename_value);
-                ui.horizontal(|ui| {
-                    if ui.button("Сохранить название").clicked() { self.rename_project_file(&path, &self.rename_value.clone()); self.rename_project = None; }
-                    if ui.button("Отмена").clicked() { self.rename_project = None; }
+            egui::Window::new("Переименовать проект")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                .show(ctx, |ui| {
+                    ui.label("Новое название");
+                    ui.text_edit_singleline(&mut self.rename_value);
+                    ui.horizontal(|ui| {
+                        if ui.button("Сохранить название").clicked() {
+                            self.rename_project_file(&path, &self.rename_value.clone());
+                            self.rename_project = None;
+                        }
+                        if ui.button("Отмена").clicked() {
+                            self.rename_project = None;
+                        }
+                    });
                 });
-            });
         }
         if let Some(path) = self.delete_project.clone() {
-            egui::Window::new("Удалить проект?").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
-                ui.label("Файл проекта и его обложка будут удалены с диска.");
-                ui.horizontal(|ui| {
-                    if ui.button("Удалить безвозвратно").clicked() { self.remove_project_file(&path); self.delete_project = None; }
-                    if ui.button("Отмена").clicked() { self.delete_project = None; }
+            egui::Window::new("Удалить проект?")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                .show(ctx, |ui| {
+                    ui.label("Файл проекта и его обложка будут удалены с диска.");
+                    ui.horizontal(|ui| {
+                        if ui.button("Удалить безвозвратно").clicked() {
+                            self.remove_project_file(&path);
+                            self.delete_project = None;
+                        }
+                        if ui.button("Отмена").clicked() {
+                            self.delete_project = None;
+                        }
+                    });
                 });
-            });
         }
         if let Some(message) = self.project_load_error.clone() {
-            egui::Window::new("Не удалось открыть проект").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
-                ui.set_min_width(420.0);
-                ui.label(message);
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui.button("Выбрать файл проекта…").clicked() { self.project_load_error = None; self.open_project(); }
-                    if ui.button("Закрыть").clicked() { self.project_load_error = None; }
+            egui::Window::new("Не удалось открыть проект")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                .show(ctx, |ui| {
+                    ui.set_min_width(420.0);
+                    ui.label(message);
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Выбрать файл проекта…").clicked() {
+                            self.project_load_error = None;
+                            self.open_project();
+                        }
+                        if ui.button("Закрыть").clicked() {
+                            self.project_load_error = None;
+                        }
+                    });
                 });
-            });
         }
     }
 
     fn refresh_project_cards(&mut self, _ctx: &egui::Context) {
-        if self.project_scan_in_flight { return; }
+        if self.project_scan_in_flight {
+            return;
+        }
         match self.background_tasks.try_send(BackgroundTask::ScanProjects) {
             Ok(()) => self.project_scan_in_flight = true,
-            Err(_) => self.status = "Список проектов пока занят. Повторите обновление чуть позже.".into(),
+            Err(_) => {
+                self.status = "Список проектов пока занят. Повторите обновление чуть позже.".into()
+            }
         }
     }
 
     fn duplicate_project(&mut self, path: &Path) {
-        let Ok(mut document) = read_project_document(path) else { self.status = "Не удалось прочитать проект для копирования.".into(); return; };
+        let Ok(mut document) = read_project_document(path) else {
+            self.status = "Не удалось прочитать проект для копирования.".into();
+            return;
+        };
         let new_name = format!("{} — копия", document.name);
         document.name = new_name.clone();
         let destination = unique_project_path(&new_name);
-        let thumbnail = project_thumbnail_path(path).and_then(|thumb| open_bounded_project_thumbnail(&thumb)).map(|image| image::imageops::resize(&image, FRAME_WIDTH as u32, FRAME_HEIGHT as u32, image::imageops::FilterType::Triangle).into_raw());
+        let thumbnail = project_thumbnail_path(path)
+            .and_then(|thumb| open_bounded_project_thumbnail(&thumb))
+            .map(|image| {
+                image::imageops::resize(
+                    &image,
+                    FRAME_WIDTH as u32,
+                    FRAME_HEIGHT as u32,
+                    image::imageops::FilterType::Triangle,
+                )
+                .into_raw()
+            });
         match write_project_files(&destination, &document, thumbnail) {
-            Ok(()) => { record_recent_project(&destination); self.projects_loaded = false; }
+            Ok(()) => {
+                record_recent_project(&destination);
+                self.projects_loaded = false;
+            }
             Err(error) => self.status = format!("Не удалось дублировать проект: {error}"),
         }
     }
 
     fn rename_project_file(&mut self, old: &Path, new_name: &str) {
         let name = new_name.trim();
-        if name.is_empty() { self.status = "Введите название проекта.".into(); return; }
-        let Ok(mut document) = read_project_document(old) else { self.status = "Не удалось прочитать проект.".into(); return; };
+        if name.is_empty() {
+            self.status = "Введите название проекта.".into();
+            return;
+        }
+        let Ok(mut document) = read_project_document(old) else {
+            self.status = "Не удалось прочитать проект.".into();
+            return;
+        };
         let destination = unique_project_path(name);
-        if destination == old { self.status = "Такое название уже занято.".into(); return; }
+        if destination == old {
+            self.status = "Такое название уже занято.".into();
+            return;
+        }
         document.name = name.to_owned();
-        let thumb_data = project_thumbnail_path(old).and_then(|thumb| open_bounded_project_thumbnail(&thumb)).map(|image| image::imageops::resize(&image, FRAME_WIDTH as u32, FRAME_HEIGHT as u32, image::imageops::FilterType::Triangle).into_raw());
+        let thumb_data = project_thumbnail_path(old)
+            .and_then(|thumb| open_bounded_project_thumbnail(&thumb))
+            .map(|image| {
+                image::imageops::resize(
+                    &image,
+                    FRAME_WIDTH as u32,
+                    FRAME_HEIGHT as u32,
+                    image::imageops::FilterType::Triangle,
+                )
+                .into_raw()
+            });
         match write_project_files(&destination, &document, thumb_data) {
             Ok(()) => {
                 let _ = std::fs::remove_file(old);
-                if let Some(thumb) = project_thumbnail_path(old) { let _ = std::fs::remove_file(thumb); }
+                if let Some(thumb) = project_thumbnail_path(old) {
+                    let _ = std::fs::remove_file(thumb);
+                }
                 replace_recent_project(old, &destination);
                 self.projects_loaded = false;
             }
@@ -1831,7 +3219,9 @@ impl KadrixApp {
     fn remove_project_file(&mut self, path: &Path) {
         match std::fs::remove_file(path) {
             Ok(()) => {
-                if let Some(thumb) = project_thumbnail_path(path) { let _ = std::fs::remove_file(thumb); }
+                if let Some(thumb) = project_thumbnail_path(path) {
+                    let _ = std::fs::remove_file(thumb);
+                }
                 remove_recent_project(path);
                 self.projects_loaded = false;
             }
@@ -1845,34 +3235,56 @@ impl KadrixApp {
     }
 
     fn capture_shortcut_if_requested(&mut self, ctx: &egui::Context) {
-        let Some((command, index)) = self.shortcut_capture.clone() else { return; };
+        let Some((command, index)) = self.shortcut_capture.clone() else {
+            return;
+        };
         let captured = ctx.input(|input| {
-            if input.key_pressed(egui::Key::Escape) { return Some(None); }
+            if input.key_pressed(egui::Key::Escape) {
+                return Some(None);
+            }
             input.events.iter().find_map(|event| match event {
-                egui::Event::Key { key, pressed: true, repeat: false, .. } => Some(Some(user_settings::ShortcutBinding {
-                    command: command.clone(), key: format!("{key:?}"),
+                egui::Event::Key {
+                    key,
+                    pressed: true,
+                    repeat: false,
+                    ..
+                } => Some(Some(user_settings::ShortcutBinding {
+                    command: command.clone(),
+                    key: format!("{key:?}"),
                     ctrl: input.modifiers.ctrl || input.modifiers.command,
-                    shift: input.modifiers.shift, alt: input.modifiers.alt,
+                    shift: input.modifiers.shift,
+                    alt: input.modifiers.alt,
                 })),
                 _ => None,
             })
         });
         if let Some(captured) = captured {
             self.shortcut_capture = None;
-            let Some(binding) = captured else { self.shortcut_message = "Назначение отменено.".into(); return; };
+            let Some(binding) = captured else {
+                self.shortcut_message = "Назначение отменено.".into();
+                return;
+            };
             if shortcut_key(&binding.key).is_none() || binding.key == "F1" {
                 self.shortcut_message = "Эта клавиша пока не поддерживается редактором (F1 зарезервирована для настроек).".into();
                 return;
             }
-            let conflicts = user_settings::find_conflicts(&self.editor_settings.shortcuts, &binding, index);
+            let conflicts =
+                user_settings::find_conflicts(&self.editor_settings.shortcuts, &binding, index);
             if !conflicts.is_empty() {
-                let names = conflicts.iter().filter_map(|i| self.editor_settings.shortcuts.get(*i))
-                    .filter_map(|b| user_settings::command(&b.command).map(|c| c.label)).collect::<Vec<_>>().join(", ");
-                self.shortcut_message = format!("Конфликт в пересекающемся контексте: {names}. Привязка не изменена.");
+                let names = conflicts
+                    .iter()
+                    .filter_map(|i| self.editor_settings.shortcuts.get(*i))
+                    .filter_map(|b| user_settings::command(&b.command).map(|c| c.label))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                self.shortcut_message =
+                    format!("Конфликт в пересекающемся контексте: {names}. Привязка не изменена.");
                 return;
             }
             if let Some(index) = index {
-                if let Some(old) = self.editor_settings.shortcuts.get_mut(index) { *old = binding.clone(); }
+                if let Some(old) = self.editor_settings.shortcuts.get_mut(index) {
+                    *old = binding.clone();
+                }
             } else {
                 self.editor_settings.shortcuts.push(binding.clone());
             }
@@ -1882,18 +3294,29 @@ impl KadrixApp {
     }
 
     fn flush_editor_settings_if_due(&mut self, ctx: &egui::Context) {
-        if !self.editor_settings_dirty { return; }
-        ctx.request_repaint_after(std::time::Duration::from_millis(720).saturating_sub(self.last_settings_save.elapsed()));
+        if !self.editor_settings_dirty {
+            return;
+        }
+        ctx.request_repaint_after(
+            std::time::Duration::from_millis(720).saturating_sub(self.last_settings_save.elapsed()),
+        );
         if self.last_settings_save.elapsed() > std::time::Duration::from_millis(700) {
             match user_settings::save(&user_settings::settings_path(), &self.editor_settings) {
-                Ok(()) => { self.editor_settings_dirty = false; }
-                Err(error) => { self.status = error; self.editor_settings_dirty = false; }
+                Ok(()) => {
+                    self.editor_settings_dirty = false;
+                }
+                Err(error) => {
+                    self.status = error;
+                    self.editor_settings_dirty = false;
+                }
             }
         }
     }
 
     fn draw_editor_settings(&mut self, ctx: &egui::Context) {
-        if !self.settings_window_open { return; }
+        if !self.settings_window_open {
+            return;
+        }
         let mut open = self.settings_window_open;
         egui::Window::new("Рабочее пространство и горячие клавиши")
             .open(&mut open).default_width(610.0).resizable(true).vscroll(true).show(ctx, |ui| {
@@ -2013,60 +3436,143 @@ impl KadrixApp {
         }
     }
 
-
-
     fn draw_menu_bar(&mut self, ctx: &egui::Context) {
         egui::TopBottomPanel::top("main_menu_bar")
             .exact_height(36.0)
-            .frame(egui::Frame::new()
-                .fill(Color32::from_rgb(34, 38, 45))
-                .inner_margin(egui::Margin::symmetric(10, 2)))
+            .frame(
+                egui::Frame::new()
+                    .fill(Color32::from_rgb(34, 38, 45))
+                    .inner_margin(egui::Margin::symmetric(10, 2)),
+            )
             .show(ctx, |ui| {
                 ui.spacing_mut().button_padding = Vec2::new(9.0, 5.0);
                 ui.spacing_mut().item_spacing = Vec2::new(6.0, 0.0);
                 ui.horizontal_centered(|ui| {
                     ui.menu_button(
-                        egui::RichText::new(format!("{}  Файл", icons::FILE)).size(13.5).strong().color(Color32::from_rgb(132, 190, 255)),
+                        egui::RichText::new(format!("{}  Файл", icons::FILE))
+                            .size(13.5)
+                            .strong()
+                            .color(Color32::from_rgb(132, 190, 255)),
                         |ui| {
-                            if ui.button(format!("{}  Проекты…", icons::FOLDER)).clicked() { self.return_to_projects(ctx); ui.close_menu(); }
-                            ui.label(format!("{} · {}", self.project_name, if self.saving_project { "Сохранение…" } else if self.project_dirty { "Изменено" } else { "Сохранено" }));
+                            if ui.button(format!("{}  Проекты…", icons::FOLDER)).clicked()
+                            {
+                                self.return_to_projects(ctx);
+                                ui.close_menu();
+                            }
+                            ui.label(format!(
+                                "{} · {}",
+                                self.project_name,
+                                if self.saving_project {
+                                    "Сохранение…"
+                                } else if self.project_dirty {
+                                    "Изменено"
+                                } else {
+                                    "Сохранено"
+                                }
+                            ));
                             ui.separator();
-                            if ui.button(format!("{}  Импортировать медиа…", icons::FOLDER_PLUS)).clicked() { self.choose_media(); ui.close_menu(); }
-                            if ui.button("Открыть проект…").clicked() { self.open_project(); ui.close_menu(); }
-                            if ui.button(format!("{}  Сохранить проект · Ctrl+S", icons::FLOPPY_DISK)).clicked() { self.save_project(); ui.close_menu(); }
+                            if ui
+                                .button(format!("{}  Импортировать медиа…", icons::FOLDER_PLUS))
+                                .clicked()
+                            {
+                                self.choose_media();
+                                ui.close_menu();
+                            }
+                            if ui.button("Открыть проект…").clicked() {
+                                self.open_project();
+                                ui.close_menu();
+                            }
+                            if ui
+                                .button(format!(
+                                    "{}  Сохранить проект · Ctrl+S",
+                                    icons::FLOPPY_DISK
+                                ))
+                                .clicked()
+                            {
+                                self.save_project();
+                                ui.close_menu();
+                            }
                             let can_export = self.has_exportable_video();
-                            let export = ui.add_enabled(
-                                can_export && !self.exporting && !self.export_choosing && self.pending_export_path.is_none(),
-                                egui::Button::new(format!("{}  Экспорт MP4…", icons::EXPORT)),
-                            ).on_hover_text(if can_export { "Экспортировать проект в MP4" } else { "Добавьте доступный видеоклип на таймлайн" });
-                            if export.clicked() { self.choose_export(); ui.close_menu(); }
+                            let export = ui
+                                .add_enabled(
+                                    can_export
+                                        && !self.exporting
+                                        && !self.export_choosing
+                                        && self.pending_export_path.is_none(),
+                                    egui::Button::new(format!("{}  Экспорт MP4…", icons::EXPORT)),
+                                )
+                                .on_hover_text(if can_export {
+                                    "Экспортировать проект в MP4"
+                                } else {
+                                    "Добавьте доступный видеоклип на таймлайн"
+                                });
+                            if export.clicked() {
+                                self.choose_export();
+                                ui.close_menu();
+                            }
                             if self.exporting {
                                 ui.separator();
                                 if ui.button("Отменить экспорт").clicked() {
                                     self.export_cancel.store(true, Ordering::Release);
-                                    self.status = "Останавливаем экспорт и удаляем только временный файл…".into();
+                                    self.status =
+                                        "Останавливаем экспорт и удаляем только временный файл…"
+                                            .into();
                                     ui.close_menu();
                                 }
                             }
                         },
                     );
                     ui.menu_button(
-                        egui::RichText::new("↶  Правка").size(13.5).strong().color(Color32::from_rgb(196, 166, 255)),
+                        egui::RichText::new("↶  Правка")
+                            .size(13.5)
+                            .strong()
+                            .color(Color32::from_rgb(196, 166, 255)),
                         |ui| {
-                            if ui.button("Отменить · Ctrl+Z").clicked() { self.undo(); ui.close_menu(); }
-                            if ui.button("Повторить · Ctrl+Shift+Z").clicked() { self.redo(); ui.close_menu(); }
+                            if ui.button("Отменить · Ctrl+Z").clicked() {
+                                self.undo();
+                                ui.close_menu();
+                            }
+                            if ui.button("Повторить · Ctrl+Shift+Z").clicked() {
+                                self.redo();
+                                ui.close_menu();
+                            }
                         },
                     );
                     ui.menu_button(
-                        egui::RichText::new(format!("{}  Монтаж", icons::SCISSORS)).size(13.5).strong().color(Color32::from_rgb(255, 190, 117)),
+                        egui::RichText::new(format!("{}  Монтаж", icons::SCISSORS))
+                            .size(13.5)
+                            .strong()
+                            .color(Color32::from_rgb(255, 190, 117)),
                         |ui| {
                             ui.menu_button("Инструменты таймлайна", |ui| {
-                                if ui.button("Разрезать выбранный клип · S").clicked() { self.split_selected(); ui.close_menu(); }
-                                if ui.button("Удалить клип · Delete").clicked() { self.delete_selected(); ui.close_menu(); }
-                                if ui.button("Удалить со сдвигом · Shift+Delete").clicked() { self.ripple_delete_selected(); ui.close_menu(); }
+                                if ui.button("Разрезать выбранный клип · S").clicked()
+                                {
+                                    self.split_selected();
+                                    ui.close_menu();
+                                }
+                                if ui.button("Удалить клип · Delete").clicked() {
+                                    self.delete_selected();
+                                    ui.close_menu();
+                                }
+                                if ui.button("Удалить со сдвигом · Shift+Delete").clicked()
+                                {
+                                    self.ripple_delete_selected();
+                                    ui.close_menu();
+                                }
                                 ui.separator();
-                                if ui.button(if self.snapping { format!("{} Привязка включена · N", icons::CHECK) } else { "Привязка выключена · N".to_string() }).clicked() { self.snapping = !self.snapping; ui.close_menu(); }
-                                if ui.button("Вписать таймлайн · Shift+Z").clicked() {
+                                if ui
+                                    .button(if self.snapping {
+                                        format!("{} Привязка включена · N", icons::CHECK)
+                                    } else {
+                                        "Привязка выключена · N".to_string()
+                                    })
+                                    .clicked()
+                                {
+                                    self.snapping = !self.snapping;
+                                    ui.close_menu();
+                                }
+                                if ui.button("Вписать таймлайн · Shift+Z").clicked()
+                                {
                                     self.timeline_offset = 0.0;
                                     let duration = self.timeline_duration().max(1.0);
                                     self.zoom = (8.0 / duration as f32).clamp(0.25, 20.0);
@@ -2074,33 +3580,81 @@ impl KadrixApp {
                                 }
                             });
                             ui.menu_button("Воспроизведение", |ui| {
-                                let is_playing = if self.active_preview == PreviewTarget::Source { self.source_playing } else { self.playing };
-                                if ui.button(if is_playing { "Пауза · Space" } else { "Воспроизвести · Space" }).clicked() { self.toggle_active_playback(); ui.close_menu(); }
-                                if ui.button("На кадр назад · ←").clicked() { self.stop_playback(); self.playhead = (self.playhead - 1.0 / self.fps.max(1) as f64).max(0.0); self.seek_timeline(); ui.close_menu(); }
-                                if ui.button("На кадр вперёд · →").clicked() { self.stop_playback(); self.playhead += 1.0 / self.fps.max(1) as f64; self.seek_timeline(); ui.close_menu(); }
+                                let is_playing = if self.active_preview == PreviewTarget::Source {
+                                    self.source_playing
+                                } else {
+                                    self.playing
+                                };
+                                if ui
+                                    .button(if is_playing {
+                                        "Пауза · Space"
+                                    } else {
+                                        "Воспроизвести · Space"
+                                    })
+                                    .clicked()
+                                {
+                                    self.toggle_active_playback();
+                                    ui.close_menu();
+                                }
+                                if ui.button("На кадр назад · ←").clicked() {
+                                    self.stop_playback();
+                                    self.playhead =
+                                        (self.playhead - 1.0 / self.fps.max(1) as f64).max(0.0);
+                                    self.seek_timeline();
+                                    ui.close_menu();
+                                }
+                                if ui.button("На кадр вперёд · →").clicked() {
+                                    self.stop_playback();
+                                    self.playhead += 1.0 / self.fps.max(1) as f64;
+                                    self.seek_timeline();
+                                    ui.close_menu();
+                                }
                             });
                         },
                     );
                     ui.menu_button(
-                        egui::RichText::new("▦  Вид").size(13.5).strong().color(Color32::from_rgb(111, 211, 184)),
+                        egui::RichText::new("▦  Вид")
+                            .size(13.5)
+                            .strong()
+                            .color(Color32::from_rgb(111, 211, 184)),
                         |ui| {
                             let mut changed = false;
-                            let mut media_visible = self.dock_state.as_ref().is_some_and(|state| state.find_tab(&EditorDockTab::Media).is_some());
+                            let mut media_visible = self.dock_state.as_ref().is_some_and(|state| {
+                                state.find_tab(&EditorDockTab::Media).is_some()
+                            });
                             if ui.checkbox(&mut media_visible, "Медиатека").changed() {
-                                let state = self.dock_state.get_or_insert_with(|| default_editor_dock_state(&self.editor_settings));
+                                let state = self.dock_state.get_or_insert_with(|| {
+                                    default_editor_dock_state(&self.editor_settings)
+                                });
                                 set_dock_tab_visible(state, EditorDockTab::Media, media_visible);
                                 self.editor_settings.show_media_panel = media_visible;
                                 changed = true;
                             }
-                            let mut inspector_visible = self.dock_state.as_ref().is_some_and(|state| state.find_tab(&EditorDockTab::Inspector).is_some());
+                            let mut inspector_visible =
+                                self.dock_state.as_ref().is_some_and(|state| {
+                                    state.find_tab(&EditorDockTab::Inspector).is_some()
+                                });
                             if ui.checkbox(&mut inspector_visible, "Инспектор").changed() {
-                                let state = self.dock_state.get_or_insert_with(|| default_editor_dock_state(&self.editor_settings));
-                                set_dock_tab_visible(state, EditorDockTab::Inspector, inspector_visible);
+                                let state = self.dock_state.get_or_insert_with(|| {
+                                    default_editor_dock_state(&self.editor_settings)
+                                });
+                                set_dock_tab_visible(
+                                    state,
+                                    EditorDockTab::Inspector,
+                                    inspector_visible,
+                                );
                                 self.editor_settings.show_inspector = inspector_visible;
                                 changed = true;
                             }
-                            changed |= ui.checkbox(&mut self.editor_settings.single_viewer, "Один монитор: Источник / Монтаж").changed();
-                            if changed { self.mark_editor_settings_changed(); }
+                            changed |= ui
+                                .checkbox(
+                                    &mut self.editor_settings.single_viewer,
+                                    "Один монитор: Источник / Монтаж",
+                                )
+                                .changed();
+                            if changed {
+                                self.mark_editor_settings_changed();
+                            }
                             ui.separator();
                             ui.menu_button("Рабочее пространство", |ui| {
                                 for (workspace, _, _) in Workspace::ALL {
@@ -2114,21 +3668,44 @@ impl KadrixApp {
                                         Workspace::Deliver => "Deliver · Экспорт",
                                         Workspace::Photo => "Photo · В разработке",
                                     };
-                                    if ui.selectable_label(self.workspace == workspace, title).clicked() { self.workspace = workspace; ui.close_menu(); }
+                                    if ui
+                                        .selectable_label(self.workspace == workspace, title)
+                                        .clicked()
+                                    {
+                                        self.workspace = workspace;
+                                        ui.close_menu();
+                                    }
                                 }
                             });
                         },
                     );
                     ui.menu_button(
-                        egui::RichText::new(format!("{}  Настройки", icons::GEAR)).size(13.5).strong().color(Color32::from_rgb(203, 206, 215)),
+                        egui::RichText::new(format!("{}  Настройки", icons::GEAR))
+                            .size(13.5)
+                            .strong()
+                            .color(Color32::from_rgb(203, 206, 215)),
                         |ui| {
-                            if ui.button("Горячие клавиши…").clicked() { self.settings_window_open = true; ui.close_menu(); }
-                            if ui.button("Рабочее пространство и масштаб…").clicked() { self.settings_window_open = true; ui.close_menu(); }
-                            if ui.button("Сбросить компоновку NexoraStudio").clicked() { self.reset_editor_layout(); ui.close_menu(); }
+                            if ui.button("Горячие клавиши…").clicked() {
+                                self.settings_window_open = true;
+                                ui.close_menu();
+                            }
+                            if ui.button("Рабочее пространство и масштаб…").clicked()
+                            {
+                                self.settings_window_open = true;
+                                ui.close_menu();
+                            }
+                            if ui.button("Сбросить компоновку NexoraStudio").clicked()
+                            {
+                                self.reset_editor_layout();
+                                ui.close_menu();
+                            }
                         },
                     );
                     ui.menu_button(
-                        egui::RichText::new("ⓘ  Справка").size(13.5).strong().color(Color32::from_rgb(180, 186, 198)),
+                        egui::RichText::new("ⓘ  Справка")
+                            .size(13.5)
+                            .strong()
+                            .color(Color32::from_rgb(180, 186, 198)),
                         |ui| {
                             ui.label("NexoraStudio · монтажный редактор");
                             ui.label("Горячие клавиши: Настройки → Горячие клавиши.");
@@ -2146,9 +3723,20 @@ impl KadrixApp {
     }
 
     fn draw_editor_dock(&mut self, ctx: &egui::Context) {
-        let mut state = self.dock_state.take().unwrap_or_else(|| default_editor_dock_state(&self.editor_settings));
-        set_dock_tab_visible(&mut state, EditorDockTab::Media, self.editor_settings.show_media_panel);
-        set_dock_tab_visible(&mut state, EditorDockTab::Inspector, self.editor_settings.show_inspector);
+        let mut state = self
+            .dock_state
+            .take()
+            .unwrap_or_else(|| default_editor_dock_state(&self.editor_settings));
+        set_dock_tab_visible(
+            &mut state,
+            EditorDockTab::Media,
+            self.editor_settings.show_media_panel,
+        );
+        set_dock_tab_visible(
+            &mut state,
+            EditorDockTab::Inspector,
+            self.editor_settings.show_inspector,
+        );
         {
             let mut viewer = EditorDockTabViewer { app: self };
             DockArea::new(&mut state)
@@ -2165,8 +3753,6 @@ impl KadrixApp {
         }
     }
 
-
-
     fn draw_media_panel_ui(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.heading("Материалы");
@@ -2176,83 +3762,226 @@ impl KadrixApp {
             });
         });
         ui.horizontal(|ui| {
-            if ui.selectable_label(!self.browser_tab, "Библиотека").clicked() { self.browser_tab = false; }
-            if ui.selectable_label(self.browser_tab, format!("{} Проводник", icons::FOLDER)).clicked() { self.browser_tab = true; }
+            if ui
+                .selectable_label(!self.browser_tab, "Библиотека")
+                .clicked()
+            {
+                self.browser_tab = false;
+            }
+            if ui
+                .selectable_label(self.browser_tab, format!("{} Проводник", icons::FOLDER))
+                .clicked()
+            {
+                self.browser_tab = true;
+            }
         });
         if !self.browser_tab {
             egui::ComboBox::from_id_salt("material-category")
                 .selected_text(self.material_category.label())
                 .width(ui.available_width())
                 .show_ui(ui, |ui| {
-                    for (category, label) in MaterialCategory::ALL { ui.selectable_value(&mut self.material_category, category, label); }
+                    for (category, label) in MaterialCategory::ALL {
+                        ui.selectable_value(&mut self.material_category, category, label);
+                    }
                 });
-            ui.add(egui::TextEdit::singleline(&mut self.material_search).hint_text("Поиск материалов по имени…").desired_width(f32::INFINITY));
-            ui.label(egui::RichText::new("Локальные файлы · онлайн-каталог не подключён").size(9.0).color(Color32::from_gray(135)));
+            ui.add(
+                egui::TextEdit::singleline(&mut self.material_search)
+                    .hint_text("Поиск материалов по имени…")
+                    .desired_width(f32::INFINITY),
+            );
+            ui.label(
+                egui::RichText::new("Локальные файлы · онлайн-каталог не подключён")
+                    .size(9.0)
+                    .color(Color32::from_gray(135)),
+            );
         }
         if self.browser_tab {
             ui.horizontal_wrapped(|ui| {
                 for (label, folder) in [
-                    (format!("{} Домой", icons::HOUSE), std::env::var_os("HOME").map(PathBuf::from)),
-                    (format!("{} Видео", icons::VIDEO_CAMERA), dirs_video()), (format!("{} Загрузки", icons::DOWNLOAD_SIMPLE), dirs_downloads()),
-                    (format!("{} Музыка", icons::MUSIC_NOTES), dirs_music()), (format!("{} Изображения", icons::IMAGE), dirs_pictures()),
-                    (format!("{} Nexora Media", icons::ROCKET), Some(projects_root())),
+                    (
+                        format!("{} Домой", icons::HOUSE),
+                        std::env::var_os("HOME").map(PathBuf::from),
+                    ),
+                    (format!("{} Видео", icons::VIDEO_CAMERA), dirs_video()),
+                    (
+                        format!("{} Загрузки", icons::DOWNLOAD_SIMPLE),
+                        dirs_downloads(),
+                    ),
+                    (format!("{} Музыка", icons::MUSIC_NOTES), dirs_music()),
+                    (format!("{} Изображения", icons::IMAGE), dirs_pictures()),
+                    (
+                        format!("{} Nexora Media", icons::ROCKET),
+                        Some(projects_root()),
+                    ),
                 ] {
-                    if let Some(folder) = folder { if ui.small_button(label).clicked() { self.open_browser_folder(folder); } }
+                    if let Some(folder) = folder {
+                        if ui.small_button(label).clicked() {
+                            self.open_browser_folder(folder);
+                        }
+                    }
                 }
             });
             ui.horizontal(|ui| {
-                if ui.small_button("← Назад").clicked() { if let Some(parent) = self.browser_path.parent() { self.open_browser_folder(parent.to_path_buf()); } }
-                if ui.small_button("Обновить").clicked() { self.request_browser_scan(); }
-            });
-            ui.label(egui::RichText::new(self.browser_path.display().to_string()).size(9.0).color(Color32::from_gray(135)));
-            egui::ScrollArea::vertical().id_salt("folder_browser").max_height(280.0).show(ui, |ui| {
-                let entries = self.browser_entries.clone();
-                let shown = entries.len();
-                for entry in entries {
-                    let label = if entry.is_dir { format!("{}  {}", icons::FOLDER, entry.name) } else { format!("{}  {}", icons::FILE, entry.name) };
-                    let response = ui.allocate_response(Vec2::new(ui.available_width(), 24.0), Sense::click_and_drag());
-                    ui.painter().text(response.rect.left_center() + Vec2::new(6.0, 0.0), Align2::LEFT_CENTER, label, FontId::proportional(11.0), Color32::from_gray(220));
-                    if response.clicked() && entry.is_dir { self.open_browser_folder(entry.path.clone()); }
-                    if response.double_clicked() && is_media_path(&entry.path) {
-                        let existing = self.media.iter().find(|media| media.path == entry.path).map(|media| media.id);
-                        if let Some(id) = existing { self.select_source_media(id); self.add_media_to_timeline(id, 0, self.playhead); }
-                        else { self.pending_browser_insert.insert(entry.path.clone(), self.playhead); self.probe_paths(vec![entry.path.clone()]); }
-                    } else if response.clicked() && is_media_path(&entry.path) {
-                        if let Some(id) = self.media.iter().find(|media| media.path == entry.path).map(|media| media.id) { self.select_source_media(id); }
-                        else { self.probe_paths(vec![entry.path.clone()]); }
+                if ui.small_button("← Назад").clicked() {
+                    if let Some(parent) = self.browser_path.parent() {
+                        self.open_browser_folder(parent.to_path_buf());
                     }
-                    if response.drag_started() && is_media_path(&entry.path) {
-                        if let Some(id) = self.media.iter().find(|media| media.path == entry.path).map(|media| media.id) { self.media_drag = Some(id); }
-                        else { self.pending_drag_path = Some(entry.path.clone()); self.probe_paths(vec![entry.path.clone()]); }
-                    }
-                    response.context_menu(|ui| {
-                        if entry.is_dir && ui.button("Открыть папку").clicked() { self.open_browser_folder(entry.path.clone()); ui.close_menu(); }
-                        if is_media_path(&entry.path) && ui.button("Импортировать в проект").clicked() { self.probe_paths(vec![entry.path.clone()]); ui.close_menu(); }
-                    });
                 }
-                if let Some(hint) = browser_empty_hint(&self.browser_path, shown, self.browser_scan_in_flight) {
-                    ui.label(egui::RichText::new(hint).size(10.0).color(Color32::from_gray(165)));
+                if ui.small_button("Обновить").clicked() {
+                    self.request_browser_scan();
                 }
             });
+            ui.label(
+                egui::RichText::new(self.browser_path.display().to_string())
+                    .size(9.0)
+                    .color(Color32::from_gray(135)),
+            );
+            egui::ScrollArea::vertical()
+                .id_salt("folder_browser")
+                .max_height(280.0)
+                .show(ui, |ui| {
+                    let entries = self.browser_entries.clone();
+                    let shown = entries.len();
+                    for entry in entries {
+                        let label = if entry.is_dir {
+                            format!("{}  {}", icons::FOLDER, entry.name)
+                        } else {
+                            format!("{}  {}", icons::FILE, entry.name)
+                        };
+                        let response = ui.allocate_response(
+                            Vec2::new(ui.available_width(), 24.0),
+                            Sense::click_and_drag(),
+                        );
+                        ui.painter().text(
+                            response.rect.left_center() + Vec2::new(6.0, 0.0),
+                            Align2::LEFT_CENTER,
+                            label,
+                            FontId::proportional(11.0),
+                            Color32::from_gray(220),
+                        );
+                        if response.clicked() && entry.is_dir {
+                            self.open_browser_folder(entry.path.clone());
+                        }
+                        if response.double_clicked() && is_media_path(&entry.path) {
+                            let existing = self
+                                .media
+                                .iter()
+                                .find(|media| media.path == entry.path)
+                                .map(|media| media.id);
+                            if let Some(id) = existing {
+                                self.select_source_media(id);
+                                self.add_media_to_timeline(id, 0, self.playhead);
+                            } else {
+                                self.pending_browser_insert
+                                    .insert(entry.path.clone(), self.playhead);
+                                self.probe_paths(vec![entry.path.clone()]);
+                            }
+                        } else if response.clicked() && is_media_path(&entry.path) {
+                            if let Some(id) = self
+                                .media
+                                .iter()
+                                .find(|media| media.path == entry.path)
+                                .map(|media| media.id)
+                            {
+                                self.select_source_media(id);
+                            } else {
+                                self.probe_paths(vec![entry.path.clone()]);
+                            }
+                        }
+                        if response.drag_started() && is_media_path(&entry.path) {
+                            if let Some(id) = self
+                                .media
+                                .iter()
+                                .find(|media| media.path == entry.path)
+                                .map(|media| media.id)
+                            {
+                                self.media_drag = Some(id);
+                            } else {
+                                self.pending_drag_path = Some(entry.path.clone());
+                                self.probe_paths(vec![entry.path.clone()]);
+                            }
+                        }
+                        response.context_menu(|ui| {
+                            if entry.is_dir && ui.button("Открыть папку").clicked() {
+                                self.open_browser_folder(entry.path.clone());
+                                ui.close_menu();
+                            }
+                            if is_media_path(&entry.path)
+                                && ui.button("Импортировать в проект").clicked()
+                            {
+                                self.probe_paths(vec![entry.path.clone()]);
+                                ui.close_menu();
+                            }
+                        });
+                    }
+                    if let Some(hint) =
+                        browser_empty_hint(&self.browser_path, shown, self.browser_scan_in_flight)
+                    {
+                        ui.label(
+                            egui::RichText::new(hint)
+                                .size(10.0)
+                                .color(Color32::from_gray(165)),
+                        );
+                    }
+                });
         } else {
-            ui.label(egui::RichText::new(self.browser_path.display().to_string()).size(9.0).color(Color32::from_gray(135)));
-            egui::ScrollArea::vertical().id_salt("folder_browser").max_height(150.0).show(ui, |ui| {
-                let entries = self.browser_entries.clone();
-                let shown = entries.len();
-                for entry in entries {
-                    let label = if entry.is_dir { format!("{}  {}", icons::FOLDER, entry.name) } else { format!("{}  {}", icons::FILE, entry.name) };
-                    let response = ui.selectable_label(false, label);
-                    if response.clicked() { if entry.is_dir { self.open_browser_folder(entry.path.clone()); } else if is_media_path(&entry.path) { self.probe_paths(vec![entry.path.clone()]); } }
-                }
-                if let Some(hint) = browser_empty_hint(&self.browser_path, shown, self.browser_scan_in_flight) {
-                    ui.label(egui::RichText::new(hint).size(10.0).color(Color32::from_gray(165)));
-                }
-            });
+            ui.label(
+                egui::RichText::new(self.browser_path.display().to_string())
+                    .size(9.0)
+                    .color(Color32::from_gray(135)),
+            );
+            egui::ScrollArea::vertical()
+                .id_salt("folder_browser")
+                .max_height(150.0)
+                .show(ui, |ui| {
+                    let entries = self.browser_entries.clone();
+                    let shown = entries.len();
+                    for entry in entries {
+                        let label = if entry.is_dir {
+                            format!("{}  {}", icons::FOLDER, entry.name)
+                        } else {
+                            format!("{}  {}", icons::FILE, entry.name)
+                        };
+                        let response = ui.selectable_label(false, label);
+                        if response.clicked() {
+                            if entry.is_dir {
+                                self.open_browser_folder(entry.path.clone());
+                            } else if is_media_path(&entry.path) {
+                                self.probe_paths(vec![entry.path.clone()]);
+                            }
+                        }
+                    }
+                    if let Some(hint) =
+                        browser_empty_hint(&self.browser_path, shown, self.browser_scan_in_flight)
+                    {
+                        ui.label(
+                            egui::RichText::new(hint)
+                                .size(10.0)
+                                .color(Color32::from_gray(165)),
+                        );
+                    }
+                });
         }
         ui.separator();
         match self.material_category {
-            MaterialCategory::Video => { ui.label(egui::RichText::new("Показываются локальные видео. Импорт изображений пока не поддерживается.").size(9.0).color(Color32::from_gray(145))); }
-            MaterialCategory::Audio => { ui.label(egui::RichText::new("Локальные аудиофайлы; источник перед добавлением можно прослушать.").size(9.0).color(Color32::from_gray(145))); }
+            MaterialCategory::Video => {
+                ui.label(
+                    egui::RichText::new(
+                        "Показываются локальные видео. Импорт изображений пока не поддерживается.",
+                    )
+                    .size(9.0)
+                    .color(Color32::from_gray(145)),
+                );
+            }
+            MaterialCategory::Audio => {
+                ui.label(
+                    egui::RichText::new(
+                        "Локальные аудиофайлы; источник перед добавлением можно прослушать.",
+                    )
+                    .size(9.0)
+                    .color(Color32::from_gray(145)),
+                );
+            }
             MaterialCategory::Graphics => {
                 ui.label("Графические файлы, статичные изображения и оверлеи пока нельзя добавлять как монтажные клипы. Исходники не копируются и не перемещаются.");
             }
@@ -2266,24 +3995,45 @@ impl KadrixApp {
             }
             _ => {}
         }
-        if matches!(self.material_category, MaterialCategory::Video | MaterialCategory::Audio | MaterialCategory::Favorites) {
+        if matches!(
+            self.material_category,
+            MaterialCategory::Video | MaterialCategory::Audio | MaterialCategory::Favorites
+        ) {
             let query = self.material_search.trim().to_lowercase();
             let category = self.material_category;
-            let visible_count = self.media.iter().filter(|asset| {
-                let matches_category = match category {
-                    MaterialCategory::Video => asset.has_video,
-                    MaterialCategory::Audio => asset.has_audio,
-                    MaterialCategory::Favorites => asset.favorite,
-                    _ => false,
-                };
-                matches_category && (query.is_empty() || asset.name().to_lowercase().contains(&query))
-            }).count();
-            ui.label(egui::RichText::new(format!("В проекте · {visible_count} материалов")).size(10.0).color(Color32::from_gray(145)));
+            let visible_count = self
+                .media
+                .iter()
+                .filter(|asset| {
+                    let matches_category = match category {
+                        MaterialCategory::Video => asset.has_video,
+                        MaterialCategory::Audio => asset.has_audio,
+                        MaterialCategory::Favorites => asset.favorite,
+                        _ => false,
+                    };
+                    matches_category
+                        && (query.is_empty() || asset.name().to_lowercase().contains(&query))
+                })
+                .count();
+            ui.label(
+                egui::RichText::new(format!("В проекте · {visible_count} материалов"))
+                    .size(10.0)
+                    .color(Color32::from_gray(145)),
+            );
             if ui.ctx().input(|input| !input.raw.hovered_files.is_empty()) {
-                ui.colored_label(Color32::from_rgb(97, 209, 231), "Отпустите, чтобы импортировать файлы");
+                ui.colored_label(
+                    Color32::from_rgb(97, 209, 231),
+                    "Отпустите, чтобы импортировать файлы",
+                );
             }
             if visible_count == 0 {
-                ui.label(if category == MaterialCategory::Favorites { "Избранных файлов пока нет — нажмите иконку звезды на карточке материала." } else if self.media.is_empty() { "Выберите файлы или папку для фонового импорта. Исходники останутся на диске." } else { "В этой категории нет подходящих материалов." });
+                ui.label(if category == MaterialCategory::Favorites {
+                    "Избранных файлов пока нет — нажмите иконку звезды на карточке материала."
+                } else if self.media.is_empty() {
+                    "Выберите файлы или папку для фонового импорта. Исходники останутся на диске."
+                } else {
+                    "В этой категории нет подходящих материалов."
+                });
             }
             egui::ScrollArea::vertical().id_salt("project_media").show(ui, |ui| {
             let ids: Vec<u64> = self.media.iter().filter(|asset| {
@@ -2364,7 +4114,10 @@ impl KadrixApp {
     fn draw_material_effects(&mut self, ui: &mut egui::Ui) {
         let selected_video_clip = self.selected_clip.and_then(|id| {
             let index = self.clips.iter().position(|clip| clip.id == id)?;
-            let has_video = self.media.iter().any(|asset| asset.id == self.clips[index].media_id && asset.has_video);
+            let has_video = self
+                .media
+                .iter()
+                .any(|asset| asset.id == self.clips[index].media_id && asset.has_video);
             has_video.then_some((id, index))
         });
         ui.label("Эффекты клипа");
@@ -2375,7 +4128,16 @@ impl KadrixApp {
                 .selected_text(effect.label())
                 .width(ui.available_width())
                 .show_ui(ui, |ui| {
-                    for value in [media::EffectPreset::None, media::EffectPreset::Monochrome, media::EffectPreset::WarmFilm, media::EffectPreset::CoolTone, media::EffectPreset::Vintage, media::EffectPreset::Vignette, media::EffectPreset::Sharpen, media::EffectPreset::SoftFocus] {
+                    for value in [
+                        media::EffectPreset::None,
+                        media::EffectPreset::Monochrome,
+                        media::EffectPreset::WarmFilm,
+                        media::EffectPreset::CoolTone,
+                        media::EffectPreset::Vintage,
+                        media::EffectPreset::Vignette,
+                        media::EffectPreset::Sharpen,
+                        media::EffectPreset::SoftFocus,
+                    ] {
                         ui.selectable_value(&mut effect, value, value.label());
                     }
                 });
@@ -2385,7 +4147,13 @@ impl KadrixApp {
                 self.seek_timeline();
             }
             let mut intensity = self.clips[index].effect_intensity as f32;
-            if ui.add_enabled(effect != media::EffectPreset::None, egui::Slider::new(&mut intensity, 0.0..=1.0).text("Сила эффекта")).changed() {
+            if ui
+                .add_enabled(
+                    effect != media::EffectPreset::None,
+                    egui::Slider::new(&mut intensity, 0.0..=1.0).text("Сила эффекта"),
+                )
+                .changed()
+            {
                 self.remember_edit_coalesced();
                 self.clips[index].effect_intensity = intensity as f64;
                 self.seek_timeline();
@@ -2397,56 +4165,104 @@ impl KadrixApp {
         ui.separator();
         ui.label("Переходы");
         let next_clip = self.selected_clip.and_then(|selected| {
-            let previous = self.clips.iter().find(|clip| clip.id == selected && clip.track == 0)?;
-            self.clips.iter().find(|next| next.track == 0 && (previous.end() - next.start).abs() <= 0.02)
+            let previous = self
+                .clips
+                .iter()
+                .find(|clip| clip.id == selected && clip.track == 0)?;
+            self.clips
+                .iter()
+                .find(|next| next.track == 0 && (previous.end() - next.start).abs() <= 0.02)
                 .map(|next| next.id)
         });
         if let Some(next_id) = next_clip {
-            if ui.button("Настроить затемнение на стыке V1…").clicked() { self.transition_target = Some(next_id); }
+            if ui.button("Настроить затемнение на стыке V1…").clicked()
+            {
+                self.transition_target = Some(next_id);
+            }
         } else {
             ui.label("Для перехода «затемнение через чёрный» выберите клип V1 перед стыком и нажмите + на таймлайне.");
         }
-        ui.label(egui::RichText::new("Сейчас поддерживается только этот переход на соседних клипах V1.").size(9.0).color(Color32::from_gray(145)));
+        ui.label(
+            egui::RichText::new("Сейчас поддерживается только этот переход на соседних клипах V1.")
+                .size(9.0)
+                .color(Color32::from_gray(145)),
+        );
     }
 
     fn select_source_media(&mut self, id: u64) {
         self.stop_source_playback();
-        if self.editor_settings.single_viewer { self.stop_playback(); }
+        if self.editor_settings.single_viewer {
+            self.stop_playback();
+        }
         if let Some(asset) = self.media.iter().find(|asset| asset.id == id).cloned() {
             self.active_preview = PreviewTarget::Source;
             self.selected_media = Some(id);
             self.source_playhead = 0.0;
             self.source_in = 0.0;
             self.source_out = asset.duration;
-            if asset.has_video { self.request_frame(PreviewTarget::Source, asset.path, 0.0, None); }
-            else { self.source_texture = None; self.source_preview_error = None; self.source_generation.fetch_add(1, Ordering::AcqRel); }
+            if asset.has_video {
+                self.request_frame(PreviewTarget::Source, asset.path, 0.0, None);
+            } else {
+                self.source_texture = None;
+                self.source_preview_error = None;
+                self.source_generation.fetch_add(1, Ordering::AcqRel);
+            }
         }
     }
 
     fn add_video_track(&mut self) {
-        if self.video_tracks >= 3 { return; }
+        if self.video_tracks >= 3 {
+            return;
+        }
         self.remember_edit();
-        shift_audio_tracks_for_video_insertion(&mut self.clips, self.video_tracks, self.audio_tracks);
-        self.tracks.insert(self.video_tracks.min(self.tracks.len()), TrackControl::default());
+        shift_audio_tracks_for_video_insertion(
+            &mut self.clips,
+            self.video_tracks,
+            self.audio_tracks,
+        );
+        self.tracks.insert(
+            self.video_tracks.min(self.tracks.len()),
+            TrackControl::default(),
+        );
         self.video_tracks += 1;
-        self.tracks = media::normalize_track_controls(std::mem::take(&mut self.tracks), self.video_tracks + self.audio_tracks);
+        self.tracks = media::normalize_track_controls(
+            std::mem::take(&mut self.tracks),
+            self.video_tracks + self.audio_tracks,
+        );
         self.project_dirty = true;
         self.seek_timeline();
     }
 
     fn add_audio_track(&mut self) {
-        if self.audio_tracks >= 3 { return; }
+        if self.audio_tracks >= 3 {
+            return;
+        }
         self.remember_edit();
         self.audio_tracks += 1;
-        self.tracks = media::normalize_track_controls(std::mem::take(&mut self.tracks), self.video_tracks + self.audio_tracks);
+        self.tracks = media::normalize_track_controls(
+            std::mem::take(&mut self.tracks),
+            self.video_tracks + self.audio_tracks,
+        );
         self.project_dirty = true;
     }
 
     fn add_media_to_timeline(&mut self, id: u64, track: usize, start: f64) {
         if let Some(asset) = self.media.iter().find(|asset| asset.id == id).cloned() {
-            let track = if asset.has_video { track.min(self.video_tracks.saturating_sub(1)) } else { self.video_tracks + track.min(self.audio_tracks.saturating_sub(1)) };
-            let source_in = if self.selected_media == Some(id) { self.source_in.min(asset.duration) } else { 0.0 };
-            let source_out = if self.selected_media == Some(id) { self.source_out.clamp(source_in, asset.duration) } else { asset.duration };
+            let track = if asset.has_video {
+                track.min(self.video_tracks.saturating_sub(1))
+            } else {
+                self.video_tracks + track.min(self.audio_tracks.saturating_sub(1))
+            };
+            let source_in = if self.selected_media == Some(id) {
+                self.source_in.min(asset.duration)
+            } else {
+                0.0
+            };
+            let source_out = if self.selected_media == Some(id) {
+                self.source_out.clamp(source_in, asset.duration)
+            } else {
+                asset.duration
+            };
             // Границы размещения и длительности квантуются к кадрам проекта;
             // доступный остаток источника ограничивается целыми кадрами.
             let fps = self.fps.max(1);
@@ -2456,16 +4272,31 @@ impl KadrixApp {
                 self.status = "Выбранный диапазон источника короче одного кадра.".into();
                 return;
             }
-            let duration_frames = ((source_out - source_in) * fps as f64).round().clamp(1.0, available_frames);
+            let duration_frames = ((source_out - source_in) * fps as f64)
+                .round()
+                .clamp(1.0, available_frames);
             let duration = duration_frames / fps as f64;
-            let new_clips = added_media_clips(&asset, track, start, source_in, duration, self.video_tracks, self.audio_tracks, self.next_id);
+            let new_clips = added_media_clips(
+                &asset,
+                track,
+                start,
+                source_in,
+                duration,
+                self.video_tracks,
+                self.audio_tracks,
+                self.next_id,
+            );
             let linked_audio = new_clips.len() > 1;
             match self.place_new_clips(&new_clips) {
                 Ok(()) => {
                     self.status = if linked_audio {
                         format!("Добавлено в монтаж ({}): {} (видео + связанное аудио на A1; встроенный звук видео отключён)", self.edit_mode.label(), asset.name())
                     } else {
-                        format!("Добавлено в монтаж ({}): {}", self.edit_mode.label(), asset.name())
+                        format!(
+                            "Добавлено в монтаж ({}): {}",
+                            self.edit_mode.label(),
+                            asset.name()
+                        )
                     };
                 }
                 Err(error) => self.status = error,
@@ -2475,10 +4306,18 @@ impl KadrixApp {
     }
 
     fn duplicate_clip(&mut self, id: u64) {
-        let Some(original) = self.clips.iter().find(|clip| clip.id == id).cloned() else { return; };
-        if let Some(error) = self.ambiguous_link_error_for(&original) { self.status = error; return; }
+        let Some(original) = self.clips.iter().find(|clip| clip.id == id).cloned() else {
+            return;
+        };
+        if let Some(error) = self.ambiguous_link_error_for(&original) {
+            self.status = error;
+            return;
+        }
         let partner = linked_counterpart(&self.clips, &original, self.video_tracks).cloned();
-        if let Some(error) = self.clip_edit_error(&original) { self.status = error; return; }
+        if let Some(error) = self.clip_edit_error(&original) {
+            self.status = error;
+            return;
+        }
         let mut duplicate = original.clone();
         duplicate.id = self.next_id;
         duplicate.start += duplicate.duration;
@@ -2490,18 +4329,35 @@ impl KadrixApp {
         });
         if partner_duplicate.is_some() {
             // Дублированная пара получает новую общую группу — id её видео-стороны.
-            let group = if duplicate.track < self.video_tracks { duplicate.id } else { partner_duplicate.as_ref().map(|copy| copy.id).unwrap_or(duplicate.id) };
+            let group = if duplicate.track < self.video_tracks {
+                duplicate.id
+            } else {
+                partner_duplicate
+                    .as_ref()
+                    .map(|copy| copy.id)
+                    .unwrap_or(duplicate.id)
+            };
             duplicate.link_group = Some(group);
-            if let Some(copy) = partner_duplicate.as_mut() { copy.link_group = Some(group); }
+            if let Some(copy) = partner_duplicate.as_mut() {
+                copy.link_group = Some(group);
+            }
         } else {
             duplicate.link_group = None;
         }
-        if duplicate.track == 0 && v1_clip_conflicts(&self.clips, duplicate.id, duplicate.start, duplicate.duration) {
+        if duplicate.track == 0
+            && v1_clip_conflicts(
+                &self.clips,
+                duplicate.id,
+                duplicate.start,
+                duplicate.duration,
+            )
+        {
             self.status = "Нельзя продублировать клип на V1: место после оригинала занято.".into();
             return;
         }
         if let Some(copy) = &partner_duplicate {
-            if copy.track == 0 && v1_clip_conflicts(&self.clips, copy.id, copy.start, copy.duration) {
+            if copy.track == 0 && v1_clip_conflicts(&self.clips, copy.id, copy.start, copy.duration)
+            {
                 self.status = "Нельзя продублировать связанный видеоклип на V1: место после оригинала занято.".into();
                 return;
             }
@@ -2511,7 +4367,9 @@ impl KadrixApp {
         self.next_id = self.next_id.saturating_add(if has_partner { 2 } else { 1 });
         self.selected_clip = Some(duplicate.id);
         self.clips.push(duplicate);
-        if let Some(copy) = partner_duplicate { self.clips.push(copy); }
+        if let Some(copy) = partner_duplicate {
+            self.clips.push(copy);
+        }
         self.status = if has_partner {
             "Клип вместе со связанным партнёром продублирован сразу после оригинала.".into()
         } else {
@@ -2520,14 +4378,21 @@ impl KadrixApp {
     }
 
     fn detach_audio(&mut self, id: u64) {
-        let Some(index) = self.clips.iter().position(|clip| clip.id == id) else { return; };
+        let Some(index) = self.clips.iter().position(|clip| clip.id == id) else {
+            return;
+        };
         let clip = self.clips[index].clone();
         if clip.track >= self.video_tracks {
             self.status = "Этот клип уже находится на аудиодорожке.".into();
             return;
         }
-        let Some(asset) = self.media.iter().find(|asset| asset.id == clip.media_id) else { return; };
-        if !asset.has_audio { self.status = "У выбранного источника нет аудиодорожки.".into(); return; }
+        let Some(asset) = self.media.iter().find(|asset| asset.id == clip.media_id) else {
+            return;
+        };
+        if !asset.has_audio {
+            self.status = "У выбранного источника нет аудиодорожки.".into();
+            return;
+        }
         if self.audio_tracks == 0 {
             self.status = "Нет аудиодорожки: добавьте дорожку A перед отсоединением звука.".into();
             return;
@@ -2536,9 +4401,14 @@ impl KadrixApp {
             self.status = "У этого видеоклипа уже есть связанный аудиоклип: отдельное дублирующее аудио не создаётся. Разорвать пару можно пунктом «Разорвать связь» в меню клипа.".into();
             return;
         }
-        if let Some(error) = self.ambiguous_link_error_for(&clip) { self.status = error; return; }
+        if let Some(error) = self.ambiguous_link_error_for(&clip) {
+            self.status = error;
+            return;
+        }
         if self.track_locked(clip.track) || self.track_locked(self.video_tracks) {
-            self.status = "Отсоединение запрещено: дорожка клипа или первая аудиодорожка заблокирована.".into();
+            self.status =
+                "Отсоединение запрещено: дорожка клипа или первая аудиодорожка заблокирована."
+                    .into();
             return;
         }
         self.remember_edit();
@@ -2570,9 +4440,14 @@ impl KadrixApp {
     /// Полная проверка редактируемости клипа: неоднозначная группа связи
     /// или заблокированная дорожка клипа/его партнёра. Сообщение — причина отказа.
     fn clip_edit_error(&self, clip: &Clip) -> Option<String> {
-        if let Some(error) = self.ambiguous_link_error_for(clip) { return Some(error); }
+        if let Some(error) = self.ambiguous_link_error_for(clip) {
+            return Some(error);
+        }
         if self.track_locked(clip.track) {
-            return Some(format!("Дорожка {} заблокирована: правки запрещены. Снимите замок в заголовке дорожки.", track_label(clip.track, self.video_tracks)));
+            return Some(format!(
+                "Дорожка {} заблокирована: правки запрещены. Снимите замок в заголовке дорожки.",
+                track_label(clip.track, self.video_tracks)
+            ));
         }
         if let Some(partner) = linked_counterpart(&self.clips, clip, self.video_tracks) {
             if self.track_locked(partner.track) {
@@ -2589,18 +4464,41 @@ impl KadrixApp {
     /// Размещение новых клипов в текущем режиме (Insert/Overwrite) одной
     /// undo-операцией. При отказе модель не меняется, причина — в Err.
     fn place_new_clips(&mut self, new_clips: &[Clip]) -> Result<(), String> {
-        let first = new_clips.first().ok_or_else(|| "Нет клипов для размещения.".to_owned())?;
+        let first = new_clips
+            .first()
+            .ok_or_else(|| "Нет клипов для размещения.".to_owned())?;
         let (at, duration, first_id) = (first.start, first.duration, first.id);
         let result = match self.edit_mode {
-            EditMode::Insert => insert_clips_at(&self.clips, new_clips, self.video_tracks, &self.tracks, self.next_id),
-            EditMode::Overwrite => overwrite_clips_range(&self.clips, new_clips, self.video_tracks, &self.tracks, self.next_id),
+            EditMode::Insert => insert_clips_at(
+                &self.clips,
+                new_clips,
+                self.video_tracks,
+                &self.tracks,
+                self.next_id,
+            ),
+            EditMode::Overwrite => overwrite_clips_range(
+                &self.clips,
+                new_clips,
+                self.video_tracks,
+                &self.tracks,
+                self.next_id,
+            ),
         };
         match result {
             Ok((clips, consumed_ids)) => {
                 self.remember_edit();
-                self.next_id = self.next_id.saturating_add(new_clips.len() as u64).saturating_add(consumed_ids);
+                self.next_id = self
+                    .next_id
+                    .saturating_add(new_clips.len() as u64)
+                    .saturating_add(consumed_ids);
                 if self.edit_mode == EditMode::Insert {
-                    for marker in self.markers.iter_mut().filter(|marker| marker.at >= at - 1e-6) { marker.at += duration; }
+                    for marker in self
+                        .markers
+                        .iter_mut()
+                        .filter(|marker| marker.at >= at - 1e-6)
+                    {
+                        marker.at += duration;
+                    }
                 }
                 self.clips = clips;
                 self.selected_clip = Some(first_id);
@@ -2613,14 +4511,32 @@ impl KadrixApp {
     /// Точная подрезка выбранного клипа на delta_frames кадров выбранным
     /// инструментом (Roll/Slip/Slide) — кнопками и горячими клавишами.
     fn apply_trim_delta(&mut self, kind: TrimTool, delta_frames: i32) {
-        if delta_frames == 0 { return; }
+        if delta_frames == 0 {
+            return;
+        }
         let Some(id) = self.selected_clip else {
             self.status = "Выберите клип на таймлайне.".into();
             return;
         };
-        let Some(clip) = self.clips.iter().find(|candidate| candidate.id == id).cloned() else { return; };
-        if let Some(error) = self.clip_edit_error(&clip) { self.status = error; return; }
-        let media_duration = |media_id: u64| self.media.iter().find(|asset| asset.id == media_id).map(|asset| asset.duration).unwrap_or(f64::MAX);
+        let Some(clip) = self
+            .clips
+            .iter()
+            .find(|candidate| candidate.id == id)
+            .cloned()
+        else {
+            return;
+        };
+        if let Some(error) = self.clip_edit_error(&clip) {
+            self.status = error;
+            return;
+        }
+        let media_duration = |media_id: u64| {
+            self.media
+                .iter()
+                .find(|asset| asset.id == media_id)
+                .map(|asset| asset.duration)
+                .unwrap_or(f64::MAX)
+        };
         let delta = delta_frames as f64 / self.fps.max(1) as f64;
         let result = match kind {
             TrimTool::Roll => {
@@ -2632,10 +4548,34 @@ impl KadrixApp {
                     self.status = "Roll недоступен: у клипа нет смежного стыка без зазора.".into();
                     return;
                 };
-                roll_edit_at(&self.clips, left_id, delta, self.fps, &media_duration, self.video_tracks, &self.tracks)
+                roll_edit_at(
+                    &self.clips,
+                    left_id,
+                    delta,
+                    self.fps,
+                    &media_duration,
+                    self.video_tracks,
+                    &self.tracks,
+                )
             }
-            TrimTool::Slip => slip_clip_by(&self.clips, id, delta, self.fps, &media_duration, self.video_tracks, &self.tracks),
-            TrimTool::Slide => slide_clip_by(&self.clips, id, delta, self.fps, &media_duration, self.video_tracks, &self.tracks),
+            TrimTool::Slip => slip_clip_by(
+                &self.clips,
+                id,
+                delta,
+                self.fps,
+                &media_duration,
+                self.video_tracks,
+                &self.tracks,
+            ),
+            TrimTool::Slide => slide_clip_by(
+                &self.clips,
+                id,
+                delta,
+                self.fps,
+                &media_duration,
+                self.video_tracks,
+                &self.tracks,
+            ),
             TrimTool::Selection => {
                 self.status = "Выберите инструмент Roll, Slip или Slide в панели таймлайна.".into();
                 return;
@@ -2659,7 +4599,14 @@ impl KadrixApp {
             self.status = "Генерация прокси уже идёт — дождитесь окончания или отмените её.".into();
             return;
         }
-        let Some(asset) = self.media.iter().find(|asset| asset.id == media_id).cloned() else { return; };
+        let Some(asset) = self
+            .media
+            .iter()
+            .find(|asset| asset.id == media_id)
+            .cloned()
+        else {
+            return;
+        };
         if !asset.has_video {
             self.status = "Прокси нужны только видеоисходникам.".into();
             return;
@@ -2671,20 +4618,25 @@ impl KadrixApp {
         }
         let cancel = Arc::new(AtomicBool::new(false));
         self.proxy_cancel = cancel.clone();
-        if let Ok(mut progress) = self.proxy_progress.lock() { *progress = 0.0; }
+        if let Ok(mut progress) = self.proxy_progress.lock() {
+            *progress = 0.0;
+        }
         self.proxy_media_id = Some(media_id);
         let tx = self.events_tx.clone();
         let repaint = self.repaint_context.clone();
         let progress_state = self.proxy_progress.clone();
         let progress_repaint = repaint.clone();
         let progress: Arc<dyn Fn(f64) + Send + Sync> = Arc::new(move |fraction| {
-            if let Ok(mut value) = progress_state.lock() { *value = fraction; }
+            if let Ok(mut value) = progress_state.lock() {
+                *value = fraction;
+            }
             wake_gui(&progress_repaint);
         });
         let source = asset.path.clone();
         let source_duration = asset.duration;
         let worker = thread::spawn(move || {
-            let result = media::generate_proxy(&source, source_duration, &destination, &cancel, &progress);
+            let result =
+                media::generate_proxy(&source, source_duration, &destination, &cancel, &progress);
             let _ = tx.send(AppEvent::ProxyFinished(media_id, result));
             wake_gui(&repaint);
         });
@@ -2692,29 +4644,49 @@ impl KadrixApp {
         self.status = format!("Создаём прокси для {} (854px, кэш)…", asset.name());
     }
 
-
     /// Смена скорости клипа и его связанного партнёра одним действием:
     /// либо оба меняются под одной записью undo, либо отказ с причиной.
     fn apply_clip_speed(&mut self, id: u64, new_speed: f64, coalesce: bool) -> Result<(), String> {
-        let Some(index) = self.clips.iter().position(|clip| clip.id == id) else { return Err("Клип не найден.".into()); };
+        let Some(index) = self.clips.iter().position(|clip| clip.id == id) else {
+            return Err("Клип не найден.".into());
+        };
         let clip = self.clips[index].clone();
         let partner = linked_counterpart(&self.clips, &clip, self.video_tracks).cloned();
-        let media_duration = |media_id: u64| self.media.iter().find(|asset| asset.id == media_id).map(|asset| asset.duration).unwrap_or(f64::MAX);
-        if let Some(error) = self.ambiguous_link_error_for(&clip) { return Err(error); }
-        if let Some(error) = self.clip_edit_error(&clip) { return Err(error); }
+        let media_duration = |media_id: u64| {
+            self.media
+                .iter()
+                .find(|asset| asset.id == media_id)
+                .map(|asset| asset.duration)
+                .unwrap_or(f64::MAX)
+        };
+        if let Some(error) = self.ambiguous_link_error_for(&clip) {
+            return Err(error);
+        }
+        if let Some(error) = self.clip_edit_error(&clip) {
+            return Err(error);
+        }
         let clip_span = (media_duration(clip.media_id) - clip.source_in).max(0.05);
-        let partner_span = partner.as_ref().map(|partner| (media_duration(partner.media_id) - partner.source_in).max(0.05)).unwrap_or(0.0);
+        let partner_span = partner
+            .as_ref()
+            .map(|partner| (media_duration(partner.media_id) - partner.source_in).max(0.05))
+            .unwrap_or(0.0);
         let (new_duration, partner_duration) = retimed_pair_durations(&clip, partner.as_ref(), new_speed, clip_span, partner_span)
             .ok_or_else(|| "Новая скорость изменит длительности связанной пары по-разному и нарушит синхронизацию. Операция отменена: разорвите связь, если скорости сторон должны отличаться.".to_string())?;
         if clip.track == 0 && v1_clip_conflicts(&self.clips, clip.id, clip.start, new_duration) {
             return Err("Новая скорость изменит длину клипа и создаст перекрытие на V1. Сначала сдвиньте соседние клипы.".into());
         }
         if let (Some(partner), Some(partner_duration)) = (&partner, partner_duration) {
-            if partner.track == 0 && v1_clip_conflicts(&self.clips, partner.id, partner.start, partner_duration) {
+            if partner.track == 0
+                && v1_clip_conflicts(&self.clips, partner.id, partner.start, partner_duration)
+            {
                 return Err("Новая скорость изменит длину связанного видеоклипа и создаст перекрытие на V1. Сначала сдвиньте соседние клипы.".into());
             }
         }
-        if coalesce { self.remember_edit_coalesced(); } else { self.remember_edit(); }
+        if coalesce {
+            self.remember_edit_coalesced();
+        } else {
+            self.remember_edit();
+        }
         self.clips[index].speed = new_speed;
         self.clips[index].duration = new_duration;
         if let (Some(partner), Some(partner_duration)) = (&partner, partner_duration) {
@@ -2729,11 +4701,18 @@ impl KadrixApp {
     /// Слайдер «Начало источника» для клипа и его партнёра: конец исходного
     /// диапазона у каждого свой, новые длительности обязаны совпасть.
     fn apply_clip_source_start(&mut self, id: u64, target_source_in: f64) -> Result<(), String> {
-        let Some(index) = self.clips.iter().position(|clip| clip.id == id) else { return Err("Клип не найден.".into()); };
+        let Some(index) = self.clips.iter().position(|clip| clip.id == id) else {
+            return Err("Клип не найден.".into());
+        };
         let clip = self.clips[index].clone();
-        let (new_source_in, new_duration) = source_start_trim(clip.source_in, clip.duration, clip.speed, target_source_in);
-        if let Some(error) = self.ambiguous_link_error_for(&clip) { return Err(error); }
-        if let Some(error) = self.clip_edit_error(&clip) { return Err(error); }
+        let (new_source_in, new_duration) =
+            source_start_trim(clip.source_in, clip.duration, clip.speed, target_source_in);
+        if let Some(error) = self.ambiguous_link_error_for(&clip) {
+            return Err(error);
+        }
+        if let Some(error) = self.clip_edit_error(&clip) {
+            return Err(error);
+        }
         let partner = linked_counterpart(&self.clips, &clip, self.video_tracks).cloned();
         let mut partner_values: Option<(f64, f64)> = None;
         if let Some(partner) = &partner {
@@ -2745,7 +4724,9 @@ impl KadrixApp {
         self.remember_edit_coalesced();
         self.clips[index].source_in = new_source_in;
         self.clips[index].duration = new_duration;
-        if let (Some(partner), Some((partner_source_in, partner_duration))) = (&partner, partner_values) {
+        if let (Some(partner), Some((partner_source_in, partner_duration))) =
+            (&partner, partner_values)
+        {
             if let Some(partner_index) = self.clips.iter().position(|clip| clip.id == partner.id) {
                 self.clips[partner_index].source_in = partner_source_in;
                 self.clips[partner_index].duration = partner_duration;
@@ -2757,18 +4738,26 @@ impl KadrixApp {
     /// Разорвать связь пары: оба клипа остаются на таймлайне как есть и
     /// дальше редактируются по отдельности. Undo возвращает связь.
     fn unlink_clip(&mut self, id: u64) {
-        let Some(index) = self.clips.iter().position(|clip| clip.id == id) else { return; };
+        let Some(index) = self.clips.iter().position(|clip| clip.id == id) else {
+            return;
+        };
         let Some(group) = self.clips[index].link_group else {
             self.status = "Этот клип не связан с другим клипом.".into();
             return;
         };
-        if self.clips.iter().any(|candidate| candidate.link_group == Some(group) && self.track_locked(candidate.track)) {
+        if self.clips.iter().any(|candidate| {
+            candidate.link_group == Some(group) && self.track_locked(candidate.track)
+        }) {
             self.status = "Разрыв связи запрещён: одна из дорожек пары заблокирована. Снимите замок, чтобы разорвать связь.".into();
             return;
         }
         self.remember_edit();
         self.clips[index].link_group = None;
-        for clip in self.clips.iter_mut().filter(|clip| clip.id != id && clip.link_group == Some(group)) {
+        for clip in self
+            .clips
+            .iter_mut()
+            .filter(|clip| clip.id != id && clip.link_group == Some(group))
+        {
             clip.link_group = None;
         }
         self.status = "Связь видео/аудио разорвана: клипы теперь редактируются по отдельности. Undo вернёт связь.".into();
@@ -2782,11 +4771,20 @@ impl KadrixApp {
     /// медиа и библиотека проекта не затрагиваются; undo восстанавливает
     /// пару, громкость и связь целиком.
     fn remove_clip_audio(&mut self, id: u64) {
-        let Some(index) = self.clips.iter().position(|clip| clip.id == id) else { return; };
+        let Some(index) = self.clips.iter().position(|clip| clip.id == id) else {
+            return;
+        };
         let clip = self.clips[index].clone();
-        if let Some(error) = self.ambiguous_link_error_for(&clip) { self.status = error; return; }
+        if let Some(error) = self.ambiguous_link_error_for(&clip) {
+            self.status = error;
+            return;
+        }
         let partner = linked_counterpart(&self.clips, &clip, self.video_tracks).cloned();
-        if self.track_locked(clip.track) || partner.as_ref().is_some_and(|candidate| self.track_locked(candidate.track)) {
+        if self.track_locked(clip.track)
+            || partner
+                .as_ref()
+                .is_some_and(|candidate| self.track_locked(candidate.track))
+        {
             self.status = "Дорожка заблокирована: убрать аудио нельзя, пока заблокирована дорожка клипа или его партнёра. Видео при этом не удаляется ни в каком случае.".into();
             return;
         }
@@ -2800,23 +4798,42 @@ impl KadrixApp {
                 return;
             }
         };
-        let Some(video_index) = self.clips.iter().position(|candidate| candidate.id == video_id) else { return; };
+        let Some(video_index) = self
+            .clips
+            .iter()
+            .position(|candidate| candidate.id == video_id)
+        else {
+            return;
+        };
         let video = self.clips[video_index].clone();
-        let asset_has_audio = self.media.iter().find(|asset| asset.id == video.media_id).map(|asset| asset.has_audio).unwrap_or(false);
+        let asset_has_audio = self
+            .media
+            .iter()
+            .find(|asset| asset.id == video.media_id)
+            .map(|asset| asset.has_audio)
+            .unwrap_or(false);
         if audio_id.is_none() && !asset_has_audio {
             self.status = "У этого видеоклипа нет аудиодорожки — убирать нечего.".into();
             return;
         }
         if audio_id.is_none() && video.volume <= 0.0 && video.link_group.is_none() {
-            self.status = "Аудио уже убрано: связанного аудиоклипа нет, встроенный звук видео отключён.".into();
+            self.status =
+                "Аудио уже убрано: связанного аудиоклипа нет, встроенный звук видео отключён."
+                    .into();
             return;
         }
         self.remember_edit();
         if let Some(audio_id) = audio_id {
             self.clips.retain(|candidate| candidate.id != audio_id);
-            if self.selected_clip == Some(audio_id) { self.selected_clip = Some(video_id); }
+            if self.selected_clip == Some(audio_id) {
+                self.selected_clip = Some(video_id);
+            }
         }
-        if let Some(video_slot) = self.clips.iter_mut().find(|candidate| candidate.id == video_id) {
+        if let Some(video_slot) = self
+            .clips
+            .iter_mut()
+            .find(|candidate| candidate.id == video_id)
+        {
             video_slot.volume = 0.0;
             video_slot.link_group = None;
         }
@@ -2829,7 +4846,9 @@ impl KadrixApp {
     }
 
     fn open_browser_folder(&mut self, path: PathBuf) {
-        if path == projects_root() { let _ = std::fs::create_dir_all(&path); }
+        if path == projects_root() {
+            let _ = std::fs::create_dir_all(&path);
+        }
         self.browser_path = path;
         self.browser_entries.clear();
         self.request_browser_scan();
@@ -2837,42 +4856,77 @@ impl KadrixApp {
 
     fn choose_browser_folder(&mut self) {
         let mut dialog = rfd::FileDialog::new();
-        if self.browser_path.is_dir() { dialog = dialog.set_directory(&self.browser_path); }
-        if let Some(path) = dialog.pick_folder() { self.open_browser_folder(path); }
+        if self.browser_path.is_dir() {
+            dialog = dialog.set_directory(&self.browser_path);
+        }
+        if let Some(path) = dialog.pick_folder() {
+            self.open_browser_folder(path);
+        }
     }
 
     fn request_thumbnail(&mut self, id: u64, path: PathBuf, duration: f64) {
-        if self.media_thumbnails.contains_key(&id) || !self.pending_thumbnail_ids.insert(id) { return; }
-        if self.pending_thumbnail_ids.len() > MAX_THUMBNAILS { self.pending_thumbnail_ids.remove(&id); return; }
+        if self.media_thumbnails.contains_key(&id) || !self.pending_thumbnail_ids.insert(id) {
+            return;
+        }
+        if self.pending_thumbnail_ids.len() > MAX_THUMBNAILS {
+            self.pending_thumbnail_ids.remove(&id);
+            return;
+        }
         self.thumbnail_waiting.push_back((id, path, duration));
         self.pump_thumbnail_tasks();
     }
 
     fn pump_thumbnail_tasks(&mut self) {
         while let Some((id, path, duration)) = self.thumbnail_waiting.pop_front() {
-            if self.background_tasks.try_send(BackgroundTask::Thumbnail(id, path.clone(), duration)).is_err() {
+            if self
+                .background_tasks
+                .try_send(BackgroundTask::Thumbnail(id, path.clone(), duration))
+                .is_err()
+            {
                 self.thumbnail_waiting.push_front((id, path, duration));
                 break;
             }
         }
     }
 
-    fn request_timeline_thumbnail(&mut self, id: u64, path: PathBuf, duration: f64, source_at: f64) {
+    fn request_timeline_thumbnail(
+        &mut self,
+        id: u64,
+        path: PathBuf,
+        duration: f64,
+        source_at: f64,
+    ) {
         let bucket = timeline_thumbnail_bucket(source_at, duration);
         let key = (id, bucket);
         if self.timeline_thumbnails.contains_key(&key)
             || self.pending_timeline_thumbnail_keys.contains(&key)
-            || self.failed_timeline_thumbnail_keys.contains(&key) { return; }
-        if self.pending_timeline_thumbnail_keys.len() >= MAX_TIMELINE_THUMBNAILS { return; }
+            || self.failed_timeline_thumbnail_keys.contains(&key)
+        {
+            return;
+        }
+        if self.pending_timeline_thumbnail_keys.len() >= MAX_TIMELINE_THUMBNAILS {
+            return;
+        }
         self.pending_timeline_thumbnail_keys.insert(key);
-        self.timeline_thumbnail_waiting.push_back((id, path, duration, bucket));
+        self.timeline_thumbnail_waiting
+            .push_back((id, path, duration, bucket));
         self.pump_timeline_thumbnail_tasks();
     }
 
     fn pump_timeline_thumbnail_tasks(&mut self) {
         while let Some((id, path, duration, bucket)) = self.timeline_thumbnail_waiting.pop_front() {
-            if self.background_tasks.try_send(BackgroundTask::TimelineThumbnail(id, path.clone(), duration, bucket)).is_err() {
-                self.timeline_thumbnail_waiting.push_front((id, path, duration, bucket));
+            if self
+                .background_tasks
+                .try_send(BackgroundTask::TimelineThumbnail(
+                    id,
+                    path.clone(),
+                    duration,
+                    bucket,
+                ))
+                .is_err()
+            {
+                self.timeline_thumbnail_waiting
+                    .push_front((id, path, duration, bucket));
                 break;
             }
         }
@@ -2882,9 +4936,12 @@ impl KadrixApp {
         if let Some(id) = media_id {
             self.timeline_thumbnails.retain(|key, _| key.0 != id);
             self.timeline_thumbnail_order.retain(|key| key.0 != id);
-            self.pending_timeline_thumbnail_keys.retain(|key| key.0 != id);
-            self.failed_timeline_thumbnail_keys.retain(|key| key.0 != id);
-            self.timeline_thumbnail_waiting.retain(|(queued_id, _, _, _)| *queued_id != id);
+            self.pending_timeline_thumbnail_keys
+                .retain(|key| key.0 != id);
+            self.failed_timeline_thumbnail_keys
+                .retain(|key| key.0 != id);
+            self.timeline_thumbnail_waiting
+                .retain(|(queued_id, _, _, _)| *queued_id != id);
         } else {
             self.timeline_thumbnails.clear();
             self.timeline_thumbnail_order.clear();
@@ -2895,15 +4952,24 @@ impl KadrixApp {
     }
 
     fn request_waveform(&mut self, id: u64, path: PathBuf) {
-        if self.media_waveforms.contains_key(&id) || !self.pending_waveform_ids.insert(id) { return; }
-        if self.pending_waveform_ids.len() > MAX_THUMBNAILS { self.pending_waveform_ids.remove(&id); return; }
+        if self.media_waveforms.contains_key(&id) || !self.pending_waveform_ids.insert(id) {
+            return;
+        }
+        if self.pending_waveform_ids.len() > MAX_THUMBNAILS {
+            self.pending_waveform_ids.remove(&id);
+            return;
+        }
         self.waveform_waiting.push_back((id, path));
         self.pump_waveform_tasks();
     }
 
     fn pump_waveform_tasks(&mut self) {
         while let Some((id, path)) = self.waveform_waiting.pop_front() {
-            if self.background_tasks.try_send(BackgroundTask::Waveform(id, path.clone())).is_err() {
+            if self
+                .background_tasks
+                .try_send(BackgroundTask::Waveform(id, path.clone()))
+                .is_err()
+            {
                 self.waveform_waiting.push_front((id, path));
                 break;
             }
@@ -2911,15 +4977,26 @@ impl KadrixApp {
     }
 
     fn request_browser_scan(&mut self) {
-        if self.browser_scan_in_flight { return; }
-        match self.background_tasks.try_send(BackgroundTask::ScanFolder(self.browser_path.clone())) {
+        if self.browser_scan_in_flight {
+            return;
+        }
+        match self
+            .background_tasks
+            .try_send(BackgroundTask::ScanFolder(self.browser_path.clone()))
+        {
             Ok(()) => self.browser_scan_in_flight = true,
-            Err(_) => self.status = "Проводник занят анализом файлов. Попробуйте обновить папку ещё раз.".into(),
+            Err(_) => {
+                self.status =
+                    "Проводник занят анализом файлов. Попробуйте обновить папку ещё раз.".into()
+            }
         }
     }
 
     fn advance_source_playback(&mut self) {
-        if !self.source_playing { self.source_tick = Instant::now(); return; }
+        if !self.source_playing {
+            self.source_tick = Instant::now();
+            return;
+        }
         let delta = self.source_tick.elapsed().as_secs_f64();
         self.source_tick = Instant::now();
         self.source_playhead += delta;
@@ -2940,8 +5017,14 @@ impl KadrixApp {
             let seek = at.max(0.0);
             let length = duration.max(0.05);
             thread::spawn(move || {
-                let Some(mut player) = start_audio_player(audio_path, seek, length) else { return; };
-                while !audio_stop.load(Ordering::Acquire) && player.try_wait().ok().flatten().is_none() { thread::sleep(std::time::Duration::from_millis(40)); }
+                let Some(mut player) = start_audio_player(audio_path, seek, length) else {
+                    return;
+                };
+                while !audio_stop.load(Ordering::Acquire)
+                    && player.try_wait().ok().flatten().is_none()
+                {
+                    thread::sleep(std::time::Duration::from_millis(40));
+                }
                 let _ = player.kill();
                 let _ = player.wait();
             });
@@ -2949,18 +5032,56 @@ impl KadrixApp {
         if asset.has_video {
             let clip_duration = duration.max(0.05);
             let clip = Clip {
-                id: 0, media_id: asset.id, track: 0, start: 0.0, source_in: 0.0, duration: clip_duration,
-                speed: 1.0, volume: 1.0, scale: 1.0, transform_x: 0.0, transform_y: 0.0, rotation: 0.0,
-                brightness: 0.0, contrast: 1.0, saturation: 1.0, effect: media::EffectPreset::None, effect_intensity: 1.0,
-                lift: [0.0; 3], gamma: [0.0; 3], gain: [0.0; 3], title: String::new(), title_size: 64,
-                transition_in: false, transition_duration: 0.5, link_group: None,
+                id: 0,
+                media_id: asset.id,
+                track: 0,
+                start: 0.0,
+                source_in: 0.0,
+                duration: clip_duration,
+                speed: 1.0,
+                volume: 1.0,
+                scale: 1.0,
+                transform_x: 0.0,
+                transform_y: 0.0,
+                rotation: 0.0,
+                brightness: 0.0,
+                contrast: 1.0,
+                saturation: 1.0,
+                effect: media::EffectPreset::None,
+                effect_intensity: 1.0,
+                lift: [0.0; 3],
+                gamma: [0.0; 3],
+                gain: [0.0; 3],
+                title: String::new(),
+                title_size: 64,
+                transition_in: false,
+                transition_duration: 0.5,
+                link_group: None,
             };
-            let fps = if asset.fps.is_finite() && asset.fps >= 1.0 { asset.fps.round().min(60.0) as u32 } else { 24 };
+            let fps = if asset.fps.is_finite() && asset.fps >= 1.0 {
+                asset.fps.round().min(60.0) as u32
+            } else {
+                24
+            };
             let generation = self.source_generation.fetch_add(1, Ordering::AcqRel) + 1;
             if let Err(error) = media::start_playback_decoder(
-                vec![PreviewLayer { path: asset.path, source_at: at.max(0.0), clip, transition_gain: 1.0, fade_in: 0.0, fade_out: 0.0, elapsed: 0.0 }],
-                duration, PreviewTarget::Source, fps, stop, self.frame_tx.clone(), generation,
-                self.source_decoder.clone(), self.repaint_waker(),
+                vec![PreviewLayer {
+                    path: asset.path,
+                    source_at: at.max(0.0),
+                    clip,
+                    transition_gain: 1.0,
+                    fade_in: 0.0,
+                    fade_out: 0.0,
+                    elapsed: 0.0,
+                }],
+                duration,
+                PreviewTarget::Source,
+                fps,
+                stop,
+                self.frame_tx.clone(),
+                generation,
+                self.source_decoder.clone(),
+                self.repaint_waker(),
             ) {
                 self.status = format!("Не удалось запустить предпросмотр источника: {error}");
                 self.stop_source_playback();
@@ -2971,16 +5092,27 @@ impl KadrixApp {
 
     fn stop_source_playback(&mut self) {
         self.source_playing = false;
-        if let Some(stop) = self.source_stop.take() { stop.store(true, Ordering::Release); }
+        if let Some(stop) = self.source_stop.take() {
+            stop.store(true, Ordering::Release);
+        }
         if let Ok(mut decoder) = self.source_decoder.lock() {
-            if let Some(mut child) = decoder.take() { let _ = child.kill(); let _ = child.wait(); }
+            if let Some(mut child) = decoder.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
         }
         self.source_tick = Instant::now();
     }
 
-
     fn draw_inspector_ui(&mut self, ui: &mut egui::Ui) {
-        let title = match self.workspace { Workspace::Fusion => "Fusion · Узлы", Workspace::Color => "Color · Грейд", Workspace::Fairlight => "Fairlight · Микшер", Workspace::Deliver => "Deliver · Экспорт", Workspace::Photo => "Photo · Изображения", _ => "Инспектор" };
+        let title = match self.workspace {
+            Workspace::Fusion => "Fusion · Узлы",
+            Workspace::Color => "Color · Грейд",
+            Workspace::Fairlight => "Fairlight · Микшер",
+            Workspace::Deliver => "Deliver · Экспорт",
+            Workspace::Photo => "Photo · Изображения",
+            _ => "Инспектор",
+        };
         ui.heading(title);
         ui.separator();
         if self.workspace == Workspace::Fusion {
@@ -2996,7 +5128,10 @@ impl KadrixApp {
         if self.workspace == Workspace::Deliver {
             let has_video = self.has_exportable_video();
             ui.label("Формат вывода: MP4");
-            ui.label(format!("Видео: H.264 · {}×{} · {} FPS", self.width, self.height, self.fps));
+            ui.label(format!(
+                "Видео: H.264 · {}×{} · {} FPS",
+                self.width, self.height, self.fps
+            ));
             ui.label("Аудио: AAC · 48 кГц");
             ui.add_space(6.0);
             ui.label("Профиль кодирования");
@@ -3004,18 +5139,41 @@ impl KadrixApp {
                 .selected_text(self.render_profile.label())
                 .width(ui.available_width())
                 .show_ui(ui, |ui| {
-                    for profile in [media::RenderProfile::Fast, media::RenderProfile::Balanced, media::RenderProfile::Quality] {
+                    for profile in [
+                        media::RenderProfile::Fast,
+                        media::RenderProfile::Balanced,
+                        media::RenderProfile::Quality,
+                    ] {
                         ui.selectable_value(&mut self.render_profile, profile, profile.label());
                     }
                 });
             ui.label(egui::RichText::new("Быстрый профиль выбран по умолчанию, чтобы меньше загружать систему при экспорте 1080p.").size(10.0).color(Color32::from_gray(145)));
             ui.add_space(8.0);
-            if ui.add_enabled(!self.exporting && !self.export_choosing && self.pending_export_path.is_none() && has_video, egui::Button::new("Выбрать файл и начать рендер")).clicked() { self.choose_export(); }
-            if self.export_choosing { ui.label("Выберите место сохранения в диалоге…"); }
+            if ui
+                .add_enabled(
+                    !self.exporting
+                        && !self.export_choosing
+                        && self.pending_export_path.is_none()
+                        && has_video,
+                    egui::Button::new("Выбрать файл и начать рендер"),
+                )
+                .clicked()
+            {
+                self.choose_export();
+            }
+            if self.export_choosing {
+                ui.label("Выберите место сохранения в диалоге…");
+            }
             if self.exporting {
-                let fraction = self.export_progress.lock().map(|progress| *progress).unwrap_or(0.0);
+                let fraction = self
+                    .export_progress
+                    .lock()
+                    .map(|progress| *progress)
+                    .unwrap_or(0.0);
                 if fraction > 0.001 {
-                    ui.label(egui::RichText::new(format!("Рендер: {:.0}%", fraction * 100.0)).strong());
+                    ui.label(
+                        egui::RichText::new(format!("Рендер: {:.0}%", fraction * 100.0)).strong(),
+                    );
                 } else {
                     ui.label("Рендер начался, прогресс появится после первых обработанных кадров…");
                 }
@@ -3024,7 +5182,9 @@ impl KadrixApp {
                 self.export_cancel.store(true, Ordering::Release);
                 self.status = "Останавливаем экспорт и удаляем только временный файл…".into();
             }
-            if !has_video { ui.label("Добавьте доступный видеоклип на дорожку V1–V3."); }
+            if !has_video {
+                ui.label("Добавьте доступный видеоклип на дорожку V1–V3.");
+            }
             ui.label("Слои: V1 снизу, V2 и V3 поверх.");
             ui.label("Рендер запускает системный FFmpeg.");
             if let Some(path) = self.last_export_path.clone().filter(|path| path.is_file()) {
@@ -3032,9 +5192,13 @@ impl KadrixApp {
                 ui.label(format!("Готовый файл: {}", path.display()));
                 ui.horizontal(|ui| {
                     if ui.button("Открыть файл").clicked() {
-                        if let Err(error) = Command::new("xdg-open").arg(&path).spawn() { self.status = format!("Не удалось открыть экспорт: {error}"); }
+                        if let Err(error) = Command::new("xdg-open").arg(&path).spawn() {
+                            self.status = format!("Не удалось открыть экспорт: {error}");
+                        }
                     }
-                    if ui.button("Показать в папке").clicked() { reveal_in_file_manager(&path); }
+                    if ui.button("Показать в папке").clicked() {
+                        reveal_in_file_manager(&path);
+                    }
                 });
             }
             return;
@@ -3043,12 +5207,24 @@ impl KadrixApp {
             ui.label("Выберите клип на таймлайне.");
             return;
         };
-        let Some(index) = self.clips.iter().position(|clip| clip.id == clip_id) else { return; };
+        let Some(index) = self.clips.iter().position(|clip| clip.id == clip_id) else {
+            return;
+        };
         let clip_locked = self.track_locked(self.clips[index].track);
         if clip_locked {
-            ui.colored_label(Color32::from_rgb(224, 183, 93), format!("Дорожка {} заблокирована — правки клипа отключены.", track_label(self.clips[index].track, self.video_tracks)));
+            ui.colored_label(
+                Color32::from_rgb(224, 183, 93),
+                format!(
+                    "Дорожка {} заблокирована — правки клипа отключены.",
+                    track_label(self.clips[index].track, self.video_tracks)
+                ),
+            );
         }
-        let asset = self.media.iter().find(|asset| asset.id == self.clips[index].media_id).cloned();
+        let asset = self
+            .media
+            .iter()
+            .find(|asset| asset.id == self.clips[index].media_id)
+            .cloned();
         if let Some(asset) = asset {
             ui.label(egui::RichText::new(asset.name()).strong());
             ui.label(format!("Длительность источника: {:.2} сек", asset.duration));
@@ -3063,21 +5239,40 @@ impl KadrixApp {
                     "Прокси нет — предпросмотр использует оригинал".to_string()
                 });
                 let mut use_proxies = self.use_proxies;
-                if ui.checkbox(&mut use_proxies, "Использовать прокси, если есть").changed() {
+                if ui
+                    .checkbox(&mut use_proxies, "Использовать прокси, если есть")
+                    .changed()
+                {
                     self.use_proxies = use_proxies;
                     self.project_dirty = true;
                     self.seek_timeline();
                 }
-                let generating_this = self.proxy_media_id == Some(asset.id) && self.proxy_worker.is_some();
+                let generating_this =
+                    self.proxy_media_id == Some(asset.id) && self.proxy_worker.is_some();
                 if generating_this {
-                    let fraction = self.proxy_progress.lock().map(|progress| *progress).unwrap_or(0.0);
+                    let fraction = self
+                        .proxy_progress
+                        .lock()
+                        .map(|progress| *progress)
+                        .unwrap_or(0.0);
                     ui.label(format!("Генерация прокси: {:.0}%", fraction * 100.0));
-                    ui.add(egui::ProgressBar::new(fraction.clamp(0.0, 1.0) as f32).desired_width(180.0));
+                    ui.add(
+                        egui::ProgressBar::new(fraction.clamp(0.0, 1.0) as f32)
+                            .desired_width(180.0),
+                    );
                     if ui.button("Отменить генерацию прокси").clicked() {
                         self.proxy_cancel.store(true, Ordering::Release);
-                        self.status = "Останавливаем генерацию прокси; временный файл будет удалён.".into();
+                        self.status =
+                            "Останавливаем генерацию прокси; временный файл будет удалён.".into();
                     }
-                } else if ui.button(if proxy_exists { "Пересоздать прокси" } else { "Создать прокси (854px, в кэш)" }).clicked() {
+                } else if ui
+                    .button(if proxy_exists {
+                        "Пересоздать прокси"
+                    } else {
+                        "Создать прокси (854px, в кэш)"
+                    })
+                    .clicked()
+                {
                     self.start_proxy_generation(asset.id, proxy_exists);
                 }
             }
@@ -3085,29 +5280,76 @@ impl KadrixApp {
         ui.separator();
         ui.label("Преобразование");
         let mut scale = self.clips[index].scale as f32;
-        if ui.add_enabled(!clip_locked, egui::Slider::new(&mut scale, 0.5..=2.0).text("Масштаб")).changed() {
+        if ui
+            .add_enabled(
+                !clip_locked,
+                egui::Slider::new(&mut scale, 0.5..=2.0).text("Масштаб"),
+            )
+            .changed()
+        {
             self.remember_edit_coalesced();
             self.clips[index].scale = scale as f64;
             self.seek_timeline();
         }
         let mut transform_x = self.clips[index].transform_x as f32;
-        if ui.add_enabled(!clip_locked, egui::Slider::new(&mut transform_x, -100.0..=100.0).text("Смещение X")).changed() { self.remember_edit_coalesced(); self.clips[index].transform_x = transform_x as f64; self.seek_timeline(); }
+        if ui
+            .add_enabled(
+                !clip_locked,
+                egui::Slider::new(&mut transform_x, -100.0..=100.0).text("Смещение X"),
+            )
+            .changed()
+        {
+            self.remember_edit_coalesced();
+            self.clips[index].transform_x = transform_x as f64;
+            self.seek_timeline();
+        }
         let mut transform_y = self.clips[index].transform_y as f32;
-        if ui.add_enabled(!clip_locked, egui::Slider::new(&mut transform_y, -100.0..=100.0).text("Смещение Y")).changed() { self.remember_edit_coalesced(); self.clips[index].transform_y = transform_y as f64; self.seek_timeline(); }
+        if ui
+            .add_enabled(
+                !clip_locked,
+                egui::Slider::new(&mut transform_y, -100.0..=100.0).text("Смещение Y"),
+            )
+            .changed()
+        {
+            self.remember_edit_coalesced();
+            self.clips[index].transform_y = transform_y as f64;
+            self.seek_timeline();
+        }
         let mut rotation = self.clips[index].rotation as f32;
-        if ui.add_enabled(!clip_locked, egui::Slider::new(&mut rotation, -180.0..=180.0).text("Поворот")).changed() { self.remember_edit_coalesced(); self.clips[index].rotation = rotation as f64; self.seek_timeline(); }
+        if ui
+            .add_enabled(
+                !clip_locked,
+                egui::Slider::new(&mut rotation, -180.0..=180.0).text("Поворот"),
+            )
+            .changed()
+        {
+            self.remember_edit_coalesced();
+            self.clips[index].rotation = rotation as f64;
+            self.seek_timeline();
+        }
         ui.separator();
         ui.label("Эффекты клипа");
         let original_effect = self.clips[index].effect;
         let mut selected_effect = original_effect;
         if clip_locked {
-            ui.label(format!("Эффект: {} (дорожка заблокирована)", original_effect.label()));
+            ui.label(format!(
+                "Эффект: {} (дорожка заблокирована)",
+                original_effect.label()
+            ));
         } else {
             egui::ComboBox::from_id_salt(("clip_effect_preset", clip_id))
                 .selected_text(selected_effect.label())
                 .width(ui.available_width())
                 .show_ui(ui, |ui| {
-                    for effect in [media::EffectPreset::None, media::EffectPreset::Monochrome, media::EffectPreset::WarmFilm, media::EffectPreset::CoolTone, media::EffectPreset::Vintage, media::EffectPreset::Sharpen, media::EffectPreset::SoftFocus] {
+                    for effect in [
+                        media::EffectPreset::None,
+                        media::EffectPreset::Monochrome,
+                        media::EffectPreset::WarmFilm,
+                        media::EffectPreset::CoolTone,
+                        media::EffectPreset::Vintage,
+                        media::EffectPreset::Sharpen,
+                        media::EffectPreset::SoftFocus,
+                    ] {
                         ui.selectable_value(&mut selected_effect, effect, effect.label());
                     }
                 });
@@ -3118,37 +5360,101 @@ impl KadrixApp {
             self.seek_timeline();
         }
         let mut intensity = self.clips[index].effect_intensity as f32;
-        if ui.add_enabled(!clip_locked && selected_effect != media::EffectPreset::None, egui::Slider::new(&mut intensity, 0.0..=1.0).text("Сила эффекта")).changed() {
+        if ui
+            .add_enabled(
+                !clip_locked && selected_effect != media::EffectPreset::None,
+                egui::Slider::new(&mut intensity, 0.0..=1.0).text("Сила эффекта"),
+            )
+            .changed()
+        {
             self.remember_edit_coalesced();
             self.clips[index].effect_intensity = intensity as f64;
             self.seek_timeline();
         }
-        ui.label(egui::RichText::new("Обрабатывается FFmpeg при просмотре и экспорте.").size(10.0).color(Color32::from_gray(145)));
+        ui.label(
+            egui::RichText::new("Обрабатывается FFmpeg при просмотре и экспорте.")
+                .size(10.0)
+                .color(Color32::from_gray(145)),
+        );
         if self.workspace == Workspace::Color {
             ui.separator();
             ui.label("Lift / Gamma / Gain");
             ui.horizontal(|ui| {
                 let mut lift = self.clips[index].lift;
-                if color_wheel_widget(ui, "Lift", &mut lift) { self.remember_edit_coalesced(); self.clips[index].lift = lift; self.seek_timeline(); }
+                if color_wheel_widget(ui, "Lift", &mut lift) {
+                    self.remember_edit_coalesced();
+                    self.clips[index].lift = lift;
+                    self.seek_timeline();
+                }
                 let mut gamma = self.clips[index].gamma;
-                if color_wheel_widget(ui, "Gamma", &mut gamma) { self.remember_edit_coalesced(); self.clips[index].gamma = gamma; self.seek_timeline(); }
+                if color_wheel_widget(ui, "Gamma", &mut gamma) {
+                    self.remember_edit_coalesced();
+                    self.clips[index].gamma = gamma;
+                    self.seek_timeline();
+                }
                 let mut gain = self.clips[index].gain;
-                if color_wheel_widget(ui, "Gain", &mut gain) { self.remember_edit_coalesced(); self.clips[index].gain = gain; self.seek_timeline(); }
+                if color_wheel_widget(ui, "Gain", &mut gain) {
+                    self.remember_edit_coalesced();
+                    self.clips[index].gain = gain;
+                    self.seek_timeline();
+                }
             });
             ui.separator();
             ui.label("Коррекция выбранного клипа");
-            self.clip_slider(index, ui, "Яркость", -1.0..=1.0, |clip| clip.brightness, |clip, v| clip.brightness = v);
-            self.clip_slider(index, ui, "Контраст", 0.0..=3.0, |clip| clip.contrast, |clip, v| clip.contrast = v);
-            self.clip_slider(index, ui, "Насыщенность", 0.0..=3.0, |clip| clip.saturation, |clip, v| clip.saturation = v);
+            self.clip_slider(
+                index,
+                ui,
+                "Яркость",
+                -1.0..=1.0,
+                |clip| clip.brightness,
+                |clip, v| clip.brightness = v,
+            );
+            self.clip_slider(
+                index,
+                ui,
+                "Контраст",
+                0.0..=3.0,
+                |clip| clip.contrast,
+                |clip, v| clip.contrast = v,
+            );
+            self.clip_slider(
+                index,
+                ui,
+                "Насыщенность",
+                0.0..=3.0,
+                |clip| clip.saturation,
+                |clip, v| clip.saturation = v,
+            );
         } else if self.workspace == Workspace::Fairlight {
             ui.separator();
-            self.clip_slider(index, ui, "Громкость", 0.0..=2.0, |clip| clip.volume, |clip, v| clip.volume = v);
+            self.clip_slider(
+                index,
+                ui,
+                "Громкость",
+                0.0..=2.0,
+                |clip| clip.volume,
+                |clip, v| clip.volume = v,
+            );
         } else {
             ui.separator();
-            let source_duration = self.media.iter().find(|asset| asset.id == self.clips[index].media_id).map(|asset| asset.duration)
-                .unwrap_or_else(|| { let clip = &self.clips[index]; clip.source_in + clip.duration.max(0.0) * clip_speed_or_one(clip.speed) });
+            let source_duration = self
+                .media
+                .iter()
+                .find(|asset| asset.id == self.clips[index].media_id)
+                .map(|asset| asset.duration)
+                .unwrap_or_else(|| {
+                    let clip = &self.clips[index];
+                    clip.source_in + clip.duration.max(0.0) * clip_speed_or_one(clip.speed)
+                });
             let mut start = self.clips[index].source_in as f32;
-            if ui.add_enabled(!clip_locked, egui::Slider::new(&mut start, 0.0..=(source_duration - 0.05).max(0.0) as f32).text("Начало источника")).changed() {
+            if ui
+                .add_enabled(
+                    !clip_locked,
+                    egui::Slider::new(&mut start, 0.0..=(source_duration - 0.05).max(0.0) as f32)
+                        .text("Начало источника"),
+                )
+                .changed()
+            {
                 let clip_id = self.clips[index].id;
                 match self.apply_clip_source_start(clip_id, start as f64) {
                     Ok(()) => self.seek_timeline(),
@@ -3158,7 +5464,13 @@ impl KadrixApp {
             ui.label(format!("Позиция: {:.2} сек", self.clips[index].start));
             ui.label(format!("Длина: {:.2} сек", self.clips[index].duration));
             let mut speed = self.clips[index].speed as f32;
-            if ui.add_enabled(!clip_locked, egui::Slider::new(&mut speed, 0.25..=4.0).text("Скорость")).changed() {
+            if ui
+                .add_enabled(
+                    !clip_locked,
+                    egui::Slider::new(&mut speed, 0.25..=4.0).text("Скорость"),
+                )
+                .changed()
+            {
                 let clip_id = self.clips[index].id;
                 match self.apply_clip_speed(clip_id, speed as f64, true) {
                     Ok(()) => self.seek_timeline(),
@@ -3168,13 +5480,22 @@ impl KadrixApp {
             ui.separator();
             ui.label("Текстовый титр");
             let mut title = self.clips[index].title.clone();
-            if ui.add_enabled(!clip_locked, egui::TextEdit::singleline(&mut title)).changed() {
+            if ui
+                .add_enabled(!clip_locked, egui::TextEdit::singleline(&mut title))
+                .changed()
+            {
                 self.remember_edit_coalesced();
                 self.clips[index].title = title;
                 self.seek_timeline();
             }
             let mut title_size = self.clips[index].title_size as f32;
-            if ui.add_enabled(!clip_locked, egui::Slider::new(&mut title_size, 16.0..=120.0).text("Размер титра")).changed() {
+            if ui
+                .add_enabled(
+                    !clip_locked,
+                    egui::Slider::new(&mut title_size, 16.0..=120.0).text("Размер титра"),
+                )
+                .changed()
+            {
                 self.remember_edit_coalesced();
                 self.clips[index].title_size = title_size as u32;
                 self.seek_timeline();
@@ -3183,18 +5504,51 @@ impl KadrixApp {
         if linked_counterpart(&self.clips, &self.clips[index], self.video_tracks).is_some() {
             ui.separator();
             ui.label(format!("{} Связанная пара видео/аудио: перемещение, триммы, разрезание, удаление и скорость применяются к обоим клипам.", icons::LINK));
-            if ui.button(format!("{} Разорвать связь", icons::LINK_BREAK)).clicked() { self.unlink_clip(clip_id); }
-            if ui.button(format!("{} Убрать аудио (видео останется без звука)", icons::SPEAKER_X)).clicked() { self.remove_clip_audio(clip_id); }
+            if ui
+                .button(format!("{} Разорвать связь", icons::LINK_BREAK))
+                .clicked()
+            {
+                self.unlink_clip(clip_id);
+            }
+            if ui
+                .button(format!(
+                    "{} Убрать аудио (видео останется без звука)",
+                    icons::SPEAKER_X
+                ))
+                .clicked()
+            {
+                self.remove_clip_audio(clip_id);
+            }
         }
         ui.add_space(12.0);
-        ui.label(egui::RichText::new(&self.status).size(10.0).color(Color32::from_gray(150)));
+        ui.label(
+            egui::RichText::new(&self.status)
+                .size(10.0)
+                .color(Color32::from_gray(150)),
+        );
     }
 
-    fn clip_slider<F, G>(&mut self, index: usize, ui: &mut egui::Ui, label: &str, range: std::ops::RangeInclusive<f32>, get: F, set: G)
-    where F: Fn(&Clip) -> f64, G: Fn(&mut Clip, f64) {
+    fn clip_slider<F, G>(
+        &mut self,
+        index: usize,
+        ui: &mut egui::Ui,
+        label: &str,
+        range: std::ops::RangeInclusive<f32>,
+        get: F,
+        set: G,
+    ) where
+        F: Fn(&Clip) -> f64,
+        G: Fn(&mut Clip, f64),
+    {
         let mut value = get(&self.clips[index]) as f32;
-        let locked = self.clips.get(index).is_some_and(|clip| self.track_locked(clip.track));
-        if ui.add_enabled(!locked, egui::Slider::new(&mut value, range).text(label)).changed() {
+        let locked = self
+            .clips
+            .get(index)
+            .is_some_and(|clip| self.track_locked(clip.track));
+        if ui
+            .add_enabled(!locked, egui::Slider::new(&mut value, range).text(label))
+            .changed()
+        {
             self.remember_edit_coalesced();
             set(&mut self.clips[index], value as f64);
             self.seek_timeline();
@@ -3226,79 +5580,273 @@ impl KadrixApp {
             });
         }
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(format!("{} · {} клипов", self.project_name, self.clips.len())).strong());
+            ui.label(
+                egui::RichText::new(format!(
+                    "{} · {} клипов",
+                    self.project_name,
+                    self.clips.len()
+                ))
+                .strong(),
+            );
             ui.separator();
-            let transport = |ui: &mut egui::Ui, label: &str, hint: &str, width: f32| ui.add_sized([width, 34.0], egui::Button::new(label)).on_hover_text(hint);
-            if transport(ui, icons::SKIP_BACK, "Перейти в начало", 42.0).clicked() { self.stop_playback(); self.playhead = 0.0; self.timeline_offset = 0.0; self.project_dirty = true; self.seek_timeline(); }
-            if transport(ui, "−1 кадр", "На один кадр назад", 62.0).clicked() { self.stop_playback(); self.playhead = (self.playhead - 1.0 / self.fps.max(1) as f64).max(0.0); self.project_dirty = true; self.seek_timeline(); }
-            let play_label = if self.playing { icons::PAUSE } else { icons::PLAY };
-            if transport(ui, play_label, if self.playing { "Пауза монтажа" } else { "Воспроизвести монтаж" }, 42.0).clicked() { self.toggle_playback(); }
-            if transport(ui, "+1 кадр", "На один кадр вперёд", 62.0).clicked() { self.stop_playback(); self.playhead += 1.0 / self.fps.max(1) as f64; self.project_dirty = true; self.seek_timeline(); }
-            if transport(ui, icons::SKIP_FORWARD, "Перейти в конец таймлайна", 42.0).clicked() { self.stop_playback(); self.playhead = self.timeline_duration(); self.project_dirty = true; self.seek_timeline(); }
-            ui.label(egui::RichText::new(format!("{} / {}", format_timecode(self.playhead, self.fps), format_timecode(self.timeline_duration(), self.fps))).monospace().strong())
-                .on_hover_text("Текущее время / длительность монтажа");
+            let transport = |ui: &mut egui::Ui, label: &str, hint: &str, width: f32| {
+                ui.add_sized([width, 34.0], egui::Button::new(label))
+                    .on_hover_text(hint)
+            };
+            if transport(ui, icons::SKIP_BACK, "Перейти в начало", 42.0).clicked() {
+                self.stop_playback();
+                self.playhead = 0.0;
+                self.timeline_offset = 0.0;
+                self.project_dirty = true;
+                self.seek_timeline();
+            }
+            if transport(ui, "−1 кадр", "На один кадр назад", 62.0).clicked() {
+                self.stop_playback();
+                self.playhead = (self.playhead - 1.0 / self.fps.max(1) as f64).max(0.0);
+                self.project_dirty = true;
+                self.seek_timeline();
+            }
+            let play_label = if self.playing {
+                icons::PAUSE
+            } else {
+                icons::PLAY
+            };
+            if transport(
+                ui,
+                play_label,
+                if self.playing {
+                    "Пауза монтажа"
+                } else {
+                    "Воспроизвести монтаж"
+                },
+                42.0,
+            )
+            .clicked()
+            {
+                self.toggle_playback();
+            }
+            if transport(ui, "+1 кадр", "На один кадр вперёд", 62.0).clicked() {
+                self.stop_playback();
+                self.playhead += 1.0 / self.fps.max(1) as f64;
+                self.project_dirty = true;
+                self.seek_timeline();
+            }
+            if transport(ui, icons::SKIP_FORWARD, "Перейти в конец таймлайна", 42.0).clicked()
+            {
+                self.stop_playback();
+                self.playhead = self.timeline_duration();
+                self.project_dirty = true;
+                self.seek_timeline();
+            }
+            ui.label(
+                egui::RichText::new(format!(
+                    "{} / {}",
+                    format_timecode(self.playhead, self.fps),
+                    format_timecode(self.timeline_duration(), self.fps)
+                ))
+                .monospace()
+                .strong(),
+            )
+            .on_hover_text("Текущее время / длительность монтажа");
         });
         ui.separator();
 
-        let source_media = self.selected_media.and_then(|id| self.media.iter().find(|asset| asset.id == id)).cloned();
+        let source_media = self
+            .selected_media
+            .and_then(|id| self.media.iter().find(|asset| asset.id == id))
+            .cloned();
         ui.horizontal_wrapped(|ui| {
-            if ui.selectable_label(self.active_preview == PreviewTarget::Timeline, "Program · Монтаж").on_hover_text("Показать смонтированный таймлайн (Program)").clicked() && self.active_preview != PreviewTarget::Timeline {
-                if self.editor_settings.single_viewer { self.stop_source_playback(); }
+            if ui
+                .selectable_label(
+                    self.active_preview == PreviewTarget::Timeline,
+                    "Program · Монтаж",
+                )
+                .on_hover_text("Показать смонтированный таймлайн (Program)")
+                .clicked()
+                && self.active_preview != PreviewTarget::Timeline
+            {
+                if self.editor_settings.single_viewer {
+                    self.stop_source_playback();
+                }
                 self.active_preview = PreviewTarget::Timeline;
                 self.seek_timeline();
             }
-            if ui.selectable_label(self.active_preview == PreviewTarget::Source, "Source · Источник").on_hover_text("Показать выбранный исходник (Source) с его In/Out").clicked() && self.active_preview != PreviewTarget::Source {
-                if self.editor_settings.single_viewer { self.stop_playback(); }
+            if ui
+                .selectable_label(
+                    self.active_preview == PreviewTarget::Source,
+                    "Source · Источник",
+                )
+                .on_hover_text("Показать выбранный исходник (Source) с его In/Out")
+                .clicked()
+                && self.active_preview != PreviewTarget::Source
+            {
+                if self.editor_settings.single_viewer {
+                    self.stop_playback();
+                }
                 self.active_preview = PreviewTarget::Source;
                 if let Some(asset) = source_media.as_ref().filter(|asset| asset.has_video) {
-                    self.request_frame(PreviewTarget::Source, asset.path.clone(), self.source_playhead, None);
+                    self.request_frame(
+                        PreviewTarget::Source,
+                        asset.path.clone(),
+                        self.source_playhead,
+                        None,
+                    );
                 }
             }
             if self.active_preview == PreviewTarget::Source {
                 ui.separator();
                 if let Some(asset) = source_media.as_ref() {
-                    let play_button = if self.source_playing { icons::PAUSE } else { icons::PLAY };
-                    if ui.add_sized([34.0, 28.0], egui::Button::new(play_button)).on_hover_text(if self.source_playing { "Остановить предпросмотр источника" } else { "Воспроизвести источник" }).clicked() {
-                        if self.source_playing { self.stop_source_playback(); }
-                        else if asset.has_audio || asset.has_video { self.play_source_media(asset.clone(), self.source_playhead, (self.source_out - self.source_playhead).max(0.1)); }
+                    let play_button = if self.source_playing {
+                        icons::PAUSE
+                    } else {
+                        icons::PLAY
+                    };
+                    if ui
+                        .add_sized([34.0, 28.0], egui::Button::new(play_button))
+                        .on_hover_text(if self.source_playing {
+                            "Остановить предпросмотр источника"
+                        } else {
+                            "Воспроизвести источник"
+                        })
+                        .clicked()
+                    {
+                        if self.source_playing {
+                            self.stop_source_playback();
+                        } else if asset.has_audio || asset.has_video {
+                            self.play_source_media(
+                                asset.clone(),
+                                self.source_playhead,
+                                (self.source_out - self.source_playhead).max(0.1),
+                            );
+                        }
                     }
                     let mut at = self.source_playhead.clamp(0.0, asset.duration);
                     let slider_width = (ui.available_width() - 310.0).max(80.0);
-                    if ui.add_sized([slider_width, 24.0], egui::Slider::new(&mut at, 0.0..=asset.duration).show_value(false)).changed() {
+                    if ui
+                        .add_sized(
+                            [slider_width, 24.0],
+                            egui::Slider::new(&mut at, 0.0..=asset.duration).show_value(false),
+                        )
+                        .changed()
+                    {
                         self.stop_source_playback();
                         self.source_playhead = at;
-                        if asset.has_video { self.request_frame(PreviewTarget::Source, asset.path.clone(), at, None); }
+                        if asset.has_video {
+                            self.request_frame(PreviewTarget::Source, asset.path.clone(), at, None);
+                        }
                     }
-                    ui.label(format!("{} / {}", format_duration(self.source_playhead), format_duration(asset.duration)));
-                    if ui.small_button("In").on_hover_text("Установить начало выделения на текущем кадре").clicked() { self.source_in = self.source_playhead; }
-                    if ui.small_button("Out").on_hover_text("Установить конец выделения на текущем кадре").clicked() { self.source_out = self.source_playhead.max(self.source_in + 0.05).min(asset.duration); }
-                    if ui.small_button("Сброс In/Out").on_hover_text("Выбрать весь источник").clicked() { self.source_in = 0.0; self.source_out = asset.duration; }
-                    if ui.small_button("+ Вставить").on_hover_text("Вставить выбранный диапазон на таймлайн").clicked() {
-                        self.add_media_to_timeline(asset.id, if asset.has_video { 0 } else { self.video_tracks }, self.playhead);
+                    ui.label(format!(
+                        "{} / {}",
+                        format_duration(self.source_playhead),
+                        format_duration(asset.duration)
+                    ));
+                    if ui
+                        .small_button("In")
+                        .on_hover_text("Установить начало выделения на текущем кадре")
+                        .clicked()
+                    {
+                        self.source_in = self.source_playhead;
+                    }
+                    if ui
+                        .small_button("Out")
+                        .on_hover_text("Установить конец выделения на текущем кадре")
+                        .clicked()
+                    {
+                        self.source_out = self
+                            .source_playhead
+                            .max(self.source_in + 0.05)
+                            .min(asset.duration);
+                    }
+                    if ui
+                        .small_button("Сброс In/Out")
+                        .on_hover_text("Выбрать весь источник")
+                        .clicked()
+                    {
+                        self.source_in = 0.0;
+                        self.source_out = asset.duration;
+                    }
+                    if ui
+                        .small_button("+ Вставить")
+                        .on_hover_text("Вставить выбранный диапазон на таймлайн")
+                        .clicked()
+                    {
+                        self.add_media_to_timeline(
+                            asset.id,
+                            if asset.has_video {
+                                0
+                            } else {
+                                self.video_tracks
+                            },
+                            self.playhead,
+                        );
                     }
                 } else {
                     ui.label("Выберите файл в медиатеке для просмотра.");
                 }
             } else {
                 ui.separator();
-                ui.label(egui::RichText::new(format!("Курсор монтажа: {}", format_timecode(self.playhead, self.fps))).color(Color32::from_gray(170)));
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Курсор монтажа: {}",
+                        format_timecode(self.playhead, self.fps)
+                    ))
+                    .color(Color32::from_gray(170)),
+                );
             }
         });
-        let active_video_clips: Vec<&Clip> = self.clips.iter()
-            .filter(|clip| clip.track < self.video_tracks && self.playhead >= clip.start && self.playhead < clip.end() && media::video_track_visible(&self.tracks, clip.track, self.video_tracks))
+        let active_video_clips: Vec<&Clip> = self
+            .clips
+            .iter()
+            .filter(|clip| {
+                clip.track < self.video_tracks
+                    && self.playhead >= clip.start
+                    && self.playhead < clip.end()
+                    && media::video_track_visible(&self.tracks, clip.track, self.video_tracks)
+            })
             .collect();
-        let active_video_hidden = self.clips.iter().any(|clip| clip.track < self.video_tracks && self.playhead >= clip.start && self.playhead < clip.end() && !media::video_track_visible(&self.tracks, clip.track, self.video_tracks));
-        let active_video_online = active_video_clips.iter().any(|clip| self.media.iter()
-            .find(|asset| asset.id == clip.media_id).is_some_and(|asset| asset.has_video && asset.path.is_file()));
-        let active_audio = self.clips.iter().any(|clip| clip.track >= self.video_tracks && self.playhead >= clip.start && self.playhead < clip.end());
+        let active_video_hidden = self.clips.iter().any(|clip| {
+            clip.track < self.video_tracks
+                && self.playhead >= clip.start
+                && self.playhead < clip.end()
+                && !media::video_track_visible(&self.tracks, clip.track, self.video_tracks)
+        });
+        let active_video_online = active_video_clips.iter().any(|clip| {
+            self.media
+                .iter()
+                .find(|asset| asset.id == clip.media_id)
+                .is_some_and(|asset| asset.has_video && asset.path.is_file())
+        });
+        let active_audio = self.clips.iter().any(|clip| {
+            clip.track >= self.video_tracks
+                && self.playhead >= clip.start
+                && self.playhead < clip.end()
+        });
         let timeline_has_video = self.clips.iter().any(|clip| clip.track < self.video_tracks);
         let timeline_hint = if active_video_online {
             "Загрузка кадра монтажа…"
-        } else if !active_video_clips.is_empty() && active_video_clips.iter().any(|clip| self.media.iter().all(|asset| asset.id != clip.media_id)) {
+        } else if !active_video_clips.is_empty()
+            && active_video_clips
+                .iter()
+                .any(|clip| self.media.iter().all(|asset| asset.id != clip.media_id))
+        {
             "Исходник клипа не найден в проекте — перепривяжите медиа"
-        } else if !active_video_clips.is_empty() && active_video_clips.iter().any(|clip| self.media.iter().find(|asset| asset.id == clip.media_id).is_some_and(|asset| !asset.path.is_file())) {
+        } else if !active_video_clips.is_empty()
+            && active_video_clips.iter().any(|clip| {
+                self.media
+                    .iter()
+                    .find(|asset| asset.id == clip.media_id)
+                    .is_some_and(|asset| !asset.path.is_file())
+            })
+        {
             "Файл исходника недоступен — перепривяжите медиа или проверьте диск"
-        } else if !active_video_clips.is_empty() && active_video_clips.iter().all(|clip| self.media.iter().find(|asset| asset.id == clip.media_id).is_some_and(|asset| !asset.has_video)) {
+        } else if !active_video_clips.is_empty()
+            && active_video_clips.iter().all(|clip| {
+                self.media
+                    .iter()
+                    .find(|asset| asset.id == clip.media_id)
+                    .is_some_and(|asset| !asset.has_video)
+            })
+        {
             "В активном клипе нет видеодорожки"
         } else if !active_video_clips.is_empty() {
             "Видеоклип выбран; ожидание кадра или ошибка декодирования"
@@ -3312,42 +5860,105 @@ impl KadrixApp {
             "Добавьте видеоклип на таймлайн"
         };
         let source_hint = self.source_preview_error.as_deref().unwrap_or_else(|| {
-            if source_media.as_ref().is_some_and(|asset| !asset.path.is_file()) { "Файл источника недоступен — перепривяжите медиа" }
-            else if source_media.as_ref().is_some_and(|asset| !asset.has_video) { "Выбран аудиофайл — у него нет видеокадра" }
-            else if source_media.is_some() { "Загрузка кадра источника…" }
-            else { "Выберите видео в медиатеке слева" }
+            if source_media
+                .as_ref()
+                .is_some_and(|asset| !asset.path.is_file())
+            {
+                "Файл источника недоступен — перепривяжите медиа"
+            } else if source_media.as_ref().is_some_and(|asset| !asset.has_video) {
+                "Выбран аудиофайл — у него нет видеокадра"
+            } else if source_media.is_some() {
+                "Загрузка кадра источника…"
+            } else {
+                "Выберите видео в медиатеке слева"
+            }
         });
-        let timeline_hint = self.timeline_preview_error.as_deref().unwrap_or(timeline_hint);
+        let timeline_hint = self
+            .timeline_preview_error
+            .as_deref()
+            .unwrap_or(timeline_hint);
         // Чёрный кадр в Program не должен маскироваться под норму:
         // - в gap устаревший чёрный кадр (например, после паузы посреди
         //   пустого участка) сбрасываем, чтобы показалась подсказка выше;
         // - при активных видеоклипах под курсором — предупреждающий оверлей.
-        let program_frame_black = !self.playing && self.timeline_rgba.as_deref().is_some_and(media::frame_is_effectively_black);
+        let program_frame_black = !self.playing
+            && self
+                .timeline_rgba
+                .as_deref()
+                .is_some_and(media::frame_is_effectively_black);
         if program_frame_black && !active_video_online {
             self.timeline_texture = None;
             self.timeline_rgba = None;
         }
-        let program_black_overlay: Option<(&str, u32)> = if program_frame_black && active_video_online {
+        let program_black_overlay: Option<(&str, u32)> = if program_frame_black
+            && active_video_online
+        {
             Some(("Чёрный кадр при активных видеоклипах под курсором: проверьте позицию курсора и доступность исходников (ошибки FFmpeg — в статус-строке)", 12))
-        } else { None };
-        let source_total = source_media.as_ref().map(|asset| asset.duration).unwrap_or(0.0);
-        let source_title = format!("ИСТОЧНИК · {} / {}", format_duration(self.source_playhead), format_duration(source_total));
-        let program_title = format!("МОНТАЖ / PROGRAM · {} / {}", format_timecode(self.playhead, self.fps), format_timecode(self.timeline_duration(), self.fps));
+        } else {
+            None
+        };
+        let source_total = source_media
+            .as_ref()
+            .map(|asset| asset.duration)
+            .unwrap_or(0.0);
+        let source_title = format!(
+            "ИСТОЧНИК · {} / {}",
+            format_duration(self.source_playhead),
+            format_duration(source_total)
+        );
+        let program_title = format!(
+            "МОНТАЖ / PROGRAM · {} / {}",
+            format_timecode(self.playhead, self.fps),
+            format_timecode(self.timeline_duration(), self.fps)
+        );
         let preview_height = (ui.available_height() - 8.0).max(120.0);
-        ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), preview_height), Layout::top_down(Align::Min), |ui| {
-            let dual_view = !self.editor_settings.single_viewer && ui.available_width() >= 760.0;
-            if dual_view {
-                ui.columns(2, |columns| {
-                    self.preview_panel(&mut columns[0], &source_title, self.source_texture.as_ref(), source_hint, None, None);
-                    self.preview_panel(&mut columns[1], &program_title, self.timeline_texture.as_ref(), timeline_hint, program_black_overlay, None);
-                });
-            } else {
-                match self.active_preview {
-                    PreviewTarget::Source => self.preview_panel(ui, &source_title, self.source_texture.as_ref(), source_hint, None, None),
-                    PreviewTarget::Timeline => self.preview_panel(ui, &program_title, self.timeline_texture.as_ref(), timeline_hint, program_black_overlay, None),
+        ui.allocate_ui_with_layout(
+            Vec2::new(ui.available_width(), preview_height),
+            Layout::top_down(Align::Min),
+            |ui| {
+                let dual_view =
+                    !self.editor_settings.single_viewer && ui.available_width() >= 760.0;
+                if dual_view {
+                    ui.columns(2, |columns| {
+                        self.preview_panel(
+                            &mut columns[0],
+                            &source_title,
+                            self.source_texture.as_ref(),
+                            source_hint,
+                            None,
+                            None,
+                        );
+                        self.preview_panel(
+                            &mut columns[1],
+                            &program_title,
+                            self.timeline_texture.as_ref(),
+                            timeline_hint,
+                            program_black_overlay,
+                            None,
+                        );
+                    });
+                } else {
+                    match self.active_preview {
+                        PreviewTarget::Source => self.preview_panel(
+                            ui,
+                            &source_title,
+                            self.source_texture.as_ref(),
+                            source_hint,
+                            None,
+                            None,
+                        ),
+                        PreviewTarget::Timeline => self.preview_panel(
+                            ui,
+                            &program_title,
+                            self.timeline_texture.as_ref(),
+                            timeline_hint,
+                            program_black_overlay,
+                            None,
+                        ),
+                    }
                 }
-            }
-        });
+            },
+        );
     }
 
     fn draw_timeline_panel_ui(&mut self, ui: &mut egui::Ui) {
@@ -3355,60 +5966,143 @@ impl KadrixApp {
         self.timeline_panel(ui, height);
     }
 
-    fn preview_panel(&self, ui: &mut egui::Ui, title: &str, texture: Option<&egui::TextureHandle>, hint: &str, overlay: Option<(&str, u32)>, transform: Option<(f32, f32, f32, f32)>) {
+    fn preview_panel(
+        &self,
+        ui: &mut egui::Ui,
+        title: &str,
+        texture: Option<&egui::TextureHandle>,
+        hint: &str,
+        overlay: Option<(&str, u32)>,
+        transform: Option<(f32, f32, f32, f32)>,
+    ) {
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(title).size(10.0).strong().color(Color32::from_gray(165)));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| { ui.label("Просмотр FFmpeg"); });
+            ui.label(
+                egui::RichText::new(title)
+                    .size(10.0)
+                    .strong()
+                    .color(Color32::from_gray(165)),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label("Просмотр FFmpeg");
+            });
         });
         let height = (ui.available_height() - 20.0).max(100.0);
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
-        ui.painter().rect_filled(rect, 2.0, Color32::from_rgb(13, 15, 18));
+        let (rect, _) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
+        ui.painter()
+            .rect_filled(rect, 2.0, Color32::from_rgb(13, 15, 18));
         if let Some(texture) = texture {
             let image_rect = contain_rect(rect, FRAME_WIDTH as f32 / FRAME_HEIGHT as f32);
             let painter = ui.painter();
             let (scale, offset_x, offset_y, rotation) = transform.unwrap_or((1.0, 0.0, 0.0, 0.0));
-            let center = image_rect.center() + Vec2::new(offset_x * image_rect.width() / 100.0, offset_y * image_rect.height() / 100.0);
+            let center = image_rect.center()
+                + Vec2::new(
+                    offset_x * image_rect.width() / 100.0,
+                    offset_y * image_rect.height() / 100.0,
+                );
             let half = image_rect.size() * (scale.clamp(0.1, 3.0) * 0.5);
-            let angle = rotation.to_radians(); let (sin, cos) = angle.sin_cos();
-            let rotate = |point: Vec2| center + Vec2::new(point.x * cos - point.y * sin, point.x * sin + point.y * cos);
-            let corners = [rotate(Vec2::new(-half.x, -half.y)), rotate(Vec2::new(half.x, -half.y)), rotate(Vec2::new(half.x, half.y)), rotate(Vec2::new(-half.x, half.y))];
+            let angle = rotation.to_radians();
+            let (sin, cos) = angle.sin_cos();
+            let rotate = |point: Vec2| {
+                center + Vec2::new(point.x * cos - point.y * sin, point.x * sin + point.y * cos)
+            };
+            let corners = [
+                rotate(Vec2::new(-half.x, -half.y)),
+                rotate(Vec2::new(half.x, -half.y)),
+                rotate(Vec2::new(half.x, half.y)),
+                rotate(Vec2::new(-half.x, half.y)),
+            ];
             let mut mesh = egui::Mesh::with_texture(texture.id());
-            for (pos, uv) in corners.into_iter().zip([Pos2::new(0.0,0.0), Pos2::new(1.0,0.0), Pos2::new(1.0,1.0), Pos2::new(0.0,1.0)]) { mesh.vertices.push(egui::epaint::Vertex { pos, uv, color: Color32::WHITE }); }
-            mesh.indices.extend_from_slice(&[0,1,2,0,2,3]);
+            for (pos, uv) in corners.into_iter().zip([
+                Pos2::new(0.0, 0.0),
+                Pos2::new(1.0, 0.0),
+                Pos2::new(1.0, 1.0),
+                Pos2::new(0.0, 1.0),
+            ]) {
+                mesh.vertices.push(egui::epaint::Vertex {
+                    pos,
+                    uv,
+                    color: Color32::WHITE,
+                });
+            }
+            mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
             painter.add(egui::Shape::mesh(mesh));
             if let Some((text, size)) = overlay.filter(|(text, _)| !text.trim().is_empty()) {
                 let font = FontId::proportional(size as f32);
                 let galley = painter.layout_no_wrap(text.to_owned(), font.clone(), Color32::WHITE);
                 let center = Pos2::new(image_rect.center().x, image_rect.bottom() - 32.0);
-                let box_rect = Rect::from_center_size(center, galley.size() + Vec2::new(24.0, 12.0));
+                let box_rect =
+                    Rect::from_center_size(center, galley.size() + Vec2::new(24.0, 12.0));
                 painter.rect_filled(box_rect, 4.0, Color32::from_black_alpha(170));
                 painter.text(center, Align2::CENTER_CENTER, text, font, Color32::WHITE);
             }
         } else {
-            ui.painter().text(rect.center(), Align2::CENTER_CENTER, hint, FontId::proportional(13.0), Color32::from_gray(135));
+            ui.painter().text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                hint,
+                FontId::proportional(13.0),
+                Color32::from_gray(135),
+            );
         }
     }
 
     fn timeline_panel(&mut self, ui: &mut egui::Ui, height: f32) {
-        let has_selected_clip = self.selected_clip.and_then(|id| self.clips.iter().find(|clip| clip.id == id)).is_some();
+        let has_selected_clip = self
+            .selected_clip
+            .and_then(|id| self.clips.iter().find(|clip| clip.id == id))
+            .is_some();
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new("ТАЙМЛАЙН").strong());
             ui.separator();
-            let add_video = ui.add_enabled(self.video_tracks < 3, egui::Button::new("+ V"))
-                .on_hover_text(if self.video_tracks < 3 { "Добавить видеодорожку" } else { "Уже добавлены V1–V3" });
-            if add_video.clicked() { self.add_video_track(); }
-            let add_audio = ui.add_enabled(self.audio_tracks < 3, egui::Button::new("+ A"))
-                .on_hover_text(if self.audio_tracks < 3 { "Добавить аудиодорожку" } else { "Уже добавлены A1–A3" });
-            if add_audio.clicked() { self.add_audio_track(); }
+            let add_video = ui
+                .add_enabled(self.video_tracks < 3, egui::Button::new("+ V"))
+                .on_hover_text(if self.video_tracks < 3 {
+                    "Добавить видеодорожку"
+                } else {
+                    "Уже добавлены V1–V3"
+                });
+            if add_video.clicked() {
+                self.add_video_track();
+            }
+            let add_audio = ui
+                .add_enabled(self.audio_tracks < 3, egui::Button::new("+ A"))
+                .on_hover_text(if self.audio_tracks < 3 {
+                    "Добавить аудиодорожку"
+                } else {
+                    "Уже добавлены A1–A3"
+                });
+            if add_audio.clicked() {
+                self.add_audio_track();
+            }
             ui.separator();
-            let zoom_out = ui.add_enabled(self.zoom > 0.251, egui::Button::new("−")).on_hover_text("Уменьшить масштаб таймлайна");
-            if zoom_out.clicked() { self.zoom = (self.zoom / 1.2).max(0.25); }
-            ui.label(format!("{:.0}%", self.zoom * 100.0)).on_hover_text("Масштаб таймлайна");
-            let zoom_in = ui.add_enabled(self.zoom < 19.999, egui::Button::new("+")).on_hover_text("Увеличить масштаб таймлайна");
-            if zoom_in.clicked() { self.zoom = (self.zoom * 1.2).min(20.0); }
-            let scroll_left = ui.add_enabled(self.timeline_offset > 0.0, egui::Button::new("←10с")).on_hover_text("Прокрутить таймлайн влево на 10 секунд");
-            if scroll_left.clicked() { self.timeline_offset = (self.timeline_offset - 10.0).max(0.0); }
-            if ui.small_button("10с→").on_hover_text("Прокрутить таймлайн вправо на 10 секунд").clicked() { self.timeline_offset += 10.0; }
+            let zoom_out = ui
+                .add_enabled(self.zoom > 0.251, egui::Button::new("−"))
+                .on_hover_text("Уменьшить масштаб таймлайна");
+            if zoom_out.clicked() {
+                self.zoom = (self.zoom / 1.2).max(0.25);
+            }
+            ui.label(format!("{:.0}%", self.zoom * 100.0))
+                .on_hover_text("Масштаб таймлайна");
+            let zoom_in = ui
+                .add_enabled(self.zoom < 19.999, egui::Button::new("+"))
+                .on_hover_text("Увеличить масштаб таймлайна");
+            if zoom_in.clicked() {
+                self.zoom = (self.zoom * 1.2).min(20.0);
+            }
+            let scroll_left = ui
+                .add_enabled(self.timeline_offset > 0.0, egui::Button::new("←10с"))
+                .on_hover_text("Прокрутить таймлайн влево на 10 секунд");
+            if scroll_left.clicked() {
+                self.timeline_offset = (self.timeline_offset - 10.0).max(0.0);
+            }
+            if ui
+                .small_button("10с→")
+                .on_hover_text("Прокрутить таймлайн вправо на 10 секунд")
+                .clicked()
+            {
+                self.timeline_offset += 10.0;
+            }
             ui.separator();
             let track_height_label = match self.editor_settings.track_height {
                 48.0 => "Компактно · 48 px",
@@ -3416,22 +6110,39 @@ impl KadrixApp {
                 _ => "Авто",
             };
             ui.menu_button(format!("Дорожки: {track_height_label}"), |ui| {
-                if ui.selectable_label(self.editor_settings.track_height == 0.0, "Авто — дорожки заполняют высоту таймлайна").clicked() {
+                if ui
+                    .selectable_label(
+                        self.editor_settings.track_height == 0.0,
+                        "Авто — дорожки заполняют высоту таймлайна",
+                    )
+                    .clicked()
+                {
                     self.editor_settings.track_height = 0.0;
                     self.mark_editor_settings_changed();
                     ui.close_menu();
                 }
-                if ui.selectable_label(self.editor_settings.track_height == 48.0, "Компактно · 48 px").clicked() {
+                if ui
+                    .selectable_label(
+                        self.editor_settings.track_height == 48.0,
+                        "Компактно · 48 px",
+                    )
+                    .clicked()
+                {
                     self.editor_settings.track_height = 48.0;
                     self.mark_editor_settings_changed();
                     ui.close_menu();
                 }
-                if ui.selectable_label(self.editor_settings.track_height == 84.0, "Крупно · 84 px").clicked() {
+                if ui
+                    .selectable_label(self.editor_settings.track_height == 84.0, "Крупно · 84 px")
+                    .clicked()
+                {
                     self.editor_settings.track_height = 84.0;
                     self.mark_editor_settings_changed();
                     ui.close_menu();
                 }
-            }).response.on_hover_text("Высота дорожек таймлайна");
+            })
+            .response
+            .on_hover_text("Высота дорожек таймлайна");
         });
         ui.horizontal(|ui| {
             ui.label("Правка:");
@@ -3470,33 +6181,64 @@ impl KadrixApp {
             let snap = ui.selectable_label(self.snapping, format!("{} Привязка", icons::MAGNET)).on_hover_text("Привязка к сетке · N");
             if snap.clicked() { self.snapping = !self.snapping; }
         });
-        let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), (height - 54.0).max(120.0)), Sense::click_and_drag());
+        let (rect, response) = ui.allocate_exact_size(
+            Vec2::new(ui.available_width(), (height - 54.0).max(120.0)),
+            Sense::click_and_drag(),
+        );
         self.timeline_rect = Some(rect);
         let painter = ui.painter().with_clip_rect(rect);
         painter.rect_filled(rect, 3.0, Color32::from_rgb(22, 25, 29));
         let label_width = TIMELINE_LABEL_WIDTH;
         let ruler_h = TIMELINE_RULER_HEIGHT;
         let track_count = self.video_tracks + self.audio_tracks;
-        let lane_h = timeline_lane_height(rect.height(), ruler_h, track_count, self.editor_settings.track_height);
+        let lane_h = timeline_lane_height(
+            rect.height(),
+            ruler_h,
+            track_count,
+            self.editor_settings.track_height,
+        );
         let left = rect.left() + label_width;
         let mut pps = 9.0 * self.zoom;
-        let ruler_rect = Rect::from_min_max(Pos2::new(left, rect.top()), Pos2::new(rect.right(), rect.top() + ruler_h));
-        let ruler_response = ui.interact(ruler_rect, ui.id().with("timeline-ruler"), Sense::click_and_drag());
+        let ruler_rect = Rect::from_min_max(
+            Pos2::new(left, rect.top()),
+            Pos2::new(rect.right(), rect.top() + ruler_h),
+        );
+        let ruler_response = ui.interact(
+            ruler_rect,
+            ui.id().with("timeline-ruler"),
+            Sense::click_and_drag(),
+        );
         let scroll = ui.ctx().input(|input| {
             let pointer = input.pointer.hover_pos();
             if pointer.is_some_and(|point| rect.contains(point)) {
-                Some((input.smooth_scroll_delta, input.modifiers.shift, input.modifiers.ctrl || input.modifiers.command, pointer.unwrap()))
-            } else { None }
+                Some((
+                    input.smooth_scroll_delta,
+                    input.modifiers.shift,
+                    input.modifiers.ctrl || input.modifiers.command,
+                    pointer.unwrap(),
+                ))
+            } else {
+                None
+            }
         });
         if let Some((delta, shift, zoom_modifier, pointer)) = scroll {
-            let scroll_x = if delta.x.abs() > 0.1 { delta.x } else if shift || !zoom_modifier { delta.y } else { 0.0 };
+            let scroll_x = if delta.x.abs() > 0.1 {
+                delta.x
+            } else if shift || !zoom_modifier {
+                delta.y
+            } else {
+                0.0
+            };
             if zoom_modifier && delta.y.abs() > 0.1 {
                 let anchor_time = timeline_time_at_x(pointer.x, left, self.timeline_offset, pps);
-                self.zoom = (self.zoom * if delta.y > 0.0 { 1.08 } else { 1.0 / 1.08 }).clamp(0.25, 20.0);
+                self.zoom =
+                    (self.zoom * if delta.y > 0.0 { 1.08 } else { 1.0 / 1.08 }).clamp(0.25, 20.0);
                 pps = 9.0 * self.zoom;
-                self.timeline_offset = (anchor_time - timeline_time_at_x(pointer.x, left, 0.0, pps)).max(0.0);
+                self.timeline_offset =
+                    (anchor_time - timeline_time_at_x(pointer.x, left, 0.0, pps)).max(0.0);
             } else if scroll_x.abs() > 0.1 {
-                self.timeline_offset = (self.timeline_offset - scroll_x as f64 / pps as f64).max(0.0);
+                self.timeline_offset =
+                    (self.timeline_offset - scroll_x as f64 / pps as f64).max(0.0);
             }
         }
         if ruler_response.drag_started() {
@@ -3504,16 +6246,32 @@ impl KadrixApp {
             self.timeline_scrubbing = true;
         }
         let ruler_seek_pointer = ui.ctx().input(|input| input.pointer.interact_pos());
-        if ruler_response.clicked() || ruler_response.dragged() || (self.timeline_scrubbing && ruler_response.hovered() && ui.ctx().input(|input| input.pointer.primary_down())) {
+        if ruler_response.clicked()
+            || ruler_response.dragged()
+            || (self.timeline_scrubbing
+                && ruler_response.hovered()
+                && ui.ctx().input(|input| input.pointer.primary_down()))
+        {
             if let Some(pointer) = ruler_seek_pointer {
-                self.playhead = timeline_time_at_x(pointer.x.clamp(left, rect.right()), left, self.timeline_offset, pps);
+                self.playhead = timeline_time_at_x(
+                    pointer.x.clamp(left, rect.right()),
+                    left,
+                    self.timeline_offset,
+                    pps,
+                );
                 self.project_dirty = true;
                 self.seek_timeline();
             }
         }
-        if ruler_response.drag_stopped() || ui.ctx().input(|input| input.pointer.any_released()) { self.timeline_scrubbing = false; }
-        let major_step = [0.2_f64, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0]
-            .into_iter().find(|step| *step * pps as f64 >= 76.0).unwrap_or(600.0);
+        if ruler_response.drag_stopped() || ui.ctx().input(|input| input.pointer.any_released()) {
+            self.timeline_scrubbing = false;
+        }
+        let major_step = [
+            0.2_f64, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0,
+        ]
+        .into_iter()
+        .find(|step| *step * pps as f64 >= 76.0)
+        .unwrap_or(600.0);
         let minor_step = major_step / 5.0;
         let ruler_visible_end = self.timeline_offset + (rect.right() - left) as f64 / pps as f64;
         let first_tick = (self.timeline_offset / minor_step).floor() as i64;
@@ -3521,114 +6279,404 @@ impl KadrixApp {
         for tick in first_tick..=last_tick {
             let time = tick as f64 * minor_step;
             let x = left + ((time - self.timeline_offset) as f32 * pps);
-            if x < left || x > rect.right() { continue; }
+            if x < left || x > rect.right() {
+                continue;
+            }
             let major = tick.rem_euclid(5) == 0;
             let tick_height = if major { 8.0 } else { 4.0 };
-            painter.line_segment([Pos2::new(x, rect.top() + ruler_h - tick_height), Pos2::new(x, rect.top() + ruler_h)], Stroke::new(1.0_f32, if major { Color32::from_gray(150) } else { Color32::from_gray(95) }));
+            painter.line_segment(
+                [
+                    Pos2::new(x, rect.top() + ruler_h - tick_height),
+                    Pos2::new(x, rect.top() + ruler_h),
+                ],
+                Stroke::new(
+                    1.0_f32,
+                    if major {
+                        Color32::from_gray(150)
+                    } else {
+                        Color32::from_gray(95)
+                    },
+                ),
+            );
             if major {
-                let label = if major_step < 1.0 { format!("{time:.1}s") } else if time < 60.0 { format!("{time:.0}s") } else { format!("{:02}:{:02}", (time / 60.0) as u64, time as u64 % 60) };
-                painter.text(Pos2::new(x + 4.0, rect.top() + 10.0), Align2::LEFT_CENTER, label, FontId::proportional(9.0), Color32::from_gray(175));
+                let label = if major_step < 1.0 {
+                    format!("{time:.1}s")
+                } else if time < 60.0 {
+                    format!("{time:.0}s")
+                } else {
+                    format!("{:02}:{:02}", (time / 60.0) as u64, time as u64 % 60)
+                };
+                painter.text(
+                    Pos2::new(x + 4.0, rect.top() + 10.0),
+                    Align2::LEFT_CENTER,
+                    label,
+                    FontId::proportional(9.0),
+                    Color32::from_gray(175),
+                );
             }
         }
-        painter.rect_filled(Rect::from_min_max(rect.min, Pos2::new(left, rect.top() + ruler_h)), 0.0, Color32::from_rgb(31, 35, 40));
-        painter.text(Pos2::new(rect.left() + 10.0, rect.top() + 10.0), Align2::LEFT_CENTER, "ВРЕМЯ", FontId::proportional(9.0), Color32::from_gray(145));
-        painter.line_segment([Pos2::new(left, rect.top()), Pos2::new(left, rect.bottom())], Stroke::new(1.0_f32, Color32::from_gray(62)));
+        painter.rect_filled(
+            Rect::from_min_max(rect.min, Pos2::new(left, rect.top() + ruler_h)),
+            0.0,
+            Color32::from_rgb(31, 35, 40),
+        );
+        painter.text(
+            Pos2::new(rect.left() + 10.0, rect.top() + 10.0),
+            Align2::LEFT_CENTER,
+            "ВРЕМЯ",
+            FontId::proportional(9.0),
+            Color32::from_gray(145),
+        );
+        painter.line_segment(
+            [Pos2::new(left, rect.top()), Pos2::new(left, rect.bottom())],
+            Stroke::new(1.0_f32, Color32::from_gray(62)),
+        );
         let mut track_action: Option<(usize, u8)> = None;
         for track in 0..track_count {
             let y = rect.top() + ruler_h + track as f32 * lane_h;
-            let lane = Rect::from_min_size(Pos2::new(rect.left(), y), Vec2::new(rect.width(), lane_h));
-            let header = Rect::from_min_size(Pos2::new(rect.left(), y), Vec2::new(label_width, lane_h));
+            let lane =
+                Rect::from_min_size(Pos2::new(rect.left(), y), Vec2::new(rect.width(), lane_h));
+            let header =
+                Rect::from_min_size(Pos2::new(rect.left(), y), Vec2::new(label_width, lane_h));
             let is_video = track < self.video_tracks;
-            let lane_fill = if track % 2 == 0 { Color32::from_rgb(29, 33, 38) } else { Color32::from_rgb(26, 30, 34) };
-            let accent = if is_video { Color32::from_rgb(62, 177, 205) } else { Color32::from_rgb(223, 165, 84) };
+            let lane_fill = if track % 2 == 0 {
+                Color32::from_rgb(29, 33, 38)
+            } else {
+                Color32::from_rgb(26, 30, 34)
+            };
+            let accent = if is_video {
+                Color32::from_rgb(62, 177, 205)
+            } else {
+                Color32::from_rgb(223, 165, 84)
+            };
             painter.rect_filled(lane, 0.0, lane_fill);
             painter.rect_filled(header, 0.0, Color32::from_rgb(32, 36, 41));
             let control = media::control_for(&self.tracks, track);
-            if control.locked { painter.rect_filled(header, 0.0, Color32::from_rgba_unmultiplied(140, 70, 35, 80)); }
-            if if is_video { control.hidden } else { control.muted } {
-                painter.rect_filled(Rect::from_min_size(Pos2::new(left, y), Vec2::new((rect.right() - left).max(0.0), lane_h)), 0.0, Color32::from_black_alpha(85));
+            if control.locked {
+                painter.rect_filled(
+                    header,
+                    0.0,
+                    Color32::from_rgba_unmultiplied(140, 70, 35, 80),
+                );
             }
-            painter.rect_filled(Rect::from_min_size(Pos2::new(rect.left() + 8.0, y + 10.0), Vec2::new(3.0, (lane_h - 20.0).max(6.0))), 2.0, accent);
-            let label = if is_video { format!("V{}", track + 1) } else { format!("A{}", track - self.video_tracks + 1) };
+            if if is_video {
+                control.hidden
+            } else {
+                control.muted
+            } {
+                painter.rect_filled(
+                    Rect::from_min_size(
+                        Pos2::new(left, y),
+                        Vec2::new((rect.right() - left).max(0.0), lane_h),
+                    ),
+                    0.0,
+                    Color32::from_black_alpha(85),
+                );
+            }
+            painter.rect_filled(
+                Rect::from_min_size(
+                    Pos2::new(rect.left() + 8.0, y + 10.0),
+                    Vec2::new(3.0, (lane_h - 20.0).max(6.0)),
+                ),
+                2.0,
+                accent,
+            );
+            let label = if is_video {
+                format!("V{}", track + 1)
+            } else {
+                format!("A{}", track - self.video_tracks + 1)
+            };
             let kind = if is_video { "VIDEO" } else { "AUDIO" };
-            painter.text(Pos2::new(rect.left() + 18.0, y + lane_h * 0.5), Align2::LEFT_CENTER, label, FontId::proportional(12.0), Color32::WHITE);
-            painter.text(Pos2::new(rect.left() + 44.0, y + lane_h * 0.5), Align2::LEFT_CENTER, kind, FontId::proportional(8.0), Color32::from_gray(143));
+            painter.text(
+                Pos2::new(rect.left() + 18.0, y + lane_h * 0.5),
+                Align2::LEFT_CENTER,
+                label,
+                FontId::proportional(12.0),
+                Color32::WHITE,
+            );
+            painter.text(
+                Pos2::new(rect.left() + 44.0, y + lane_h * 0.5),
+                Align2::LEFT_CENTER,
+                kind,
+                FontId::proportional(8.0),
+                Color32::from_gray(143),
+            );
             let button_y = y + 3.0;
             let bx = rect.left() + 82.0;
-            let track_button = |ui: &mut egui::Ui, x: f32, label: &str, active: bool, active_fill: Color32, hint: String| {
-                ui.put(Rect::from_min_size(Pos2::new(x, button_y), Vec2::new(15.0, 16.0)), egui::Button::new(egui::RichText::new(label).size(10.0)).fill(if active { active_fill } else { Color32::from_rgb(52, 58, 64) })).on_hover_text(hint).clicked()
+            let track_button = |ui: &mut egui::Ui,
+                                x: f32,
+                                label: &str,
+                                active: bool,
+                                active_fill: Color32,
+                                hint: String| {
+                ui.put(
+                    Rect::from_min_size(Pos2::new(x, button_y), Vec2::new(15.0, 16.0)),
+                    egui::Button::new(egui::RichText::new(label).size(10.0)).fill(if active {
+                        active_fill
+                    } else {
+                        Color32::from_rgb(52, 58, 64)
+                    }),
+                )
+                .on_hover_text(hint)
+                .clicked()
             };
-            if track_button(ui, bx, if control.locked { icons::LOCK } else { icons::LOCK_OPEN }, control.locked, Color32::from_rgb(170, 100, 40), format!("{}: заблокировать/разблокировать правки дорожки", track_label(track, self.video_tracks))) { track_action = Some((track, 0)); }
-            if track_button(ui, bx + 17.0, if control.muted { icons::SPEAKER_X } else { icons::SPEAKER_HIGH }, control.muted, Color32::from_rgb(170, 60, 50), format!("{}: звук дорожки вкл/выкл (предпросмотр и экспорт)", track_label(track, self.video_tracks))) { track_action = Some((track, 1)); }
-            if track_button(ui, bx + 34.0, "S", control.solo, Color32::from_rgb(170, 60, 50), format!("{}: соло дорожки", track_label(track, self.video_tracks))) { track_action = Some((track, 2)); }
-            if is_video {
-                if track_button(ui, bx + 51.0, if control.hidden { icons::EYE_SLASH } else { icons::EYE }, control.hidden, Color32::from_rgb(170, 60, 50), format!("{}: видимость видео (звук дорожки сохраняется)", track_label(track, self.video_tracks))) { track_action = Some((track, 3)); }
+            if track_button(
+                ui,
+                bx,
+                if control.locked {
+                    icons::LOCK
+                } else {
+                    icons::LOCK_OPEN
+                },
+                control.locked,
+                Color32::from_rgb(170, 100, 40),
+                format!(
+                    "{}: заблокировать/разблокировать правки дорожки",
+                    track_label(track, self.video_tracks)
+                ),
+            ) {
+                track_action = Some((track, 0));
             }
-            painter.line_segment([Pos2::new(rect.left(), y + lane_h), Pos2::new(rect.right(), y + lane_h)], Stroke::new(1.0_f32, Color32::from_gray(45)));
-            painter.line_segment([Pos2::new(left, y), Pos2::new(left, y + lane_h)], Stroke::new(1.0_f32, Color32::from_gray(57)));
+            if track_button(
+                ui,
+                bx + 17.0,
+                if control.muted {
+                    icons::SPEAKER_X
+                } else {
+                    icons::SPEAKER_HIGH
+                },
+                control.muted,
+                Color32::from_rgb(170, 60, 50),
+                format!(
+                    "{}: звук дорожки вкл/выкл (предпросмотр и экспорт)",
+                    track_label(track, self.video_tracks)
+                ),
+            ) {
+                track_action = Some((track, 1));
+            }
+            if track_button(
+                ui,
+                bx + 34.0,
+                "S",
+                control.solo,
+                Color32::from_rgb(170, 60, 50),
+                format!("{}: соло дорожки", track_label(track, self.video_tracks)),
+            ) {
+                track_action = Some((track, 2));
+            }
+            if is_video {
+                if track_button(
+                    ui,
+                    bx + 51.0,
+                    if control.hidden {
+                        icons::EYE_SLASH
+                    } else {
+                        icons::EYE
+                    },
+                    control.hidden,
+                    Color32::from_rgb(170, 60, 50),
+                    format!(
+                        "{}: видимость видео (звук дорожки сохраняется)",
+                        track_label(track, self.video_tracks)
+                    ),
+                ) {
+                    track_action = Some((track, 3));
+                }
+            }
+            painter.line_segment(
+                [
+                    Pos2::new(rect.left(), y + lane_h),
+                    Pos2::new(rect.right(), y + lane_h),
+                ],
+                Stroke::new(1.0_f32, Color32::from_gray(45)),
+            );
+            painter.line_segment(
+                [Pos2::new(left, y), Pos2::new(left, y + lane_h)],
+                Stroke::new(1.0_f32, Color32::from_gray(57)),
+            );
         }
         if let Some((track, action)) = track_action {
-            self.tracks = media::normalize_track_controls(std::mem::take(&mut self.tracks), self.video_tracks + self.audio_tracks);
+            self.tracks = media::normalize_track_controls(
+                std::mem::take(&mut self.tracks),
+                self.video_tracks + self.audio_tracks,
+            );
             if track < self.tracks.len() {
                 self.remember_edit();
                 let (name, enabled) = match action {
-                    0 => { self.tracks[track].locked = !self.tracks[track].locked; ("Замок", self.tracks[track].locked) }
-                    1 => { self.tracks[track].muted = !self.tracks[track].muted; ("Mute", self.tracks[track].muted) }
-                    2 => { self.tracks[track].solo = !self.tracks[track].solo; ("Соло", self.tracks[track].solo) }
-                    _ => { self.tracks[track].hidden = !self.tracks[track].hidden; ("Скрытие видео", self.tracks[track].hidden) }
+                    0 => {
+                        self.tracks[track].locked = !self.tracks[track].locked;
+                        ("Замок", self.tracks[track].locked)
+                    }
+                    1 => {
+                        self.tracks[track].muted = !self.tracks[track].muted;
+                        ("Mute", self.tracks[track].muted)
+                    }
+                    2 => {
+                        self.tracks[track].solo = !self.tracks[track].solo;
+                        ("Соло", self.tracks[track].solo)
+                    }
+                    _ => {
+                        self.tracks[track].hidden = !self.tracks[track].hidden;
+                        ("Скрытие видео", self.tracks[track].hidden)
+                    }
                 };
-                self.status = format!("Дорожка {}: {} — {}.", track_label(track, self.video_tracks), name, if enabled { "включено" } else { "выключено" });
+                self.status = format!(
+                    "Дорожка {}: {} — {}.",
+                    track_label(track, self.video_tracks),
+                    name,
+                    if enabled {
+                        "включено"
+                    } else {
+                        "выключено"
+                    }
+                );
             }
             self.seek_timeline();
         }
         for tick in first_tick..=last_tick {
             let time = tick as f64 * minor_step;
             let x = left + ((time - self.timeline_offset) as f32 * pps);
-            if x < left || x > rect.right() { continue; }
+            if x < left || x > rect.right() {
+                continue;
+            }
             let major = tick.rem_euclid(5) == 0;
-            painter.line_segment([Pos2::new(x, rect.top() + ruler_h), Pos2::new(x, rect.bottom())], Stroke::new(if major { 0.8_f32 } else { 0.5_f32 }, if major { Color32::from_gray(52) } else { Color32::from_gray(37) }));
+            painter.line_segment(
+                [
+                    Pos2::new(x, rect.top() + ruler_h),
+                    Pos2::new(x, rect.bottom()),
+                ],
+                Stroke::new(
+                    if major { 0.8_f32 } else { 0.5_f32 },
+                    if major {
+                        Color32::from_gray(52)
+                    } else {
+                        Color32::from_gray(37)
+                    },
+                ),
+            );
         }
         let external_file_hovered = ui.ctx().input(|input| !input.raw.hovered_files.is_empty());
         let drag_pointer = ui.ctx().input(|input| input.pointer.hover_pos());
         if self.media_drag.is_some() || self.pending_drag_path.is_some() {
-            if let Some(pointer) = drag_pointer.filter(|point| rect.contains(*point) && point.y >= rect.top() + ruler_h && point.x >= left) {
-                let target_track = (((pointer.y - rect.top() - ruler_h) / lane_h).floor() as usize).min(track_count.saturating_sub(1));
-                let target_lane = Rect::from_min_size(Pos2::new(rect.left(), rect.top() + ruler_h + target_track as f32 * lane_h), Vec2::new(rect.width(), lane_h));
-                painter.rect_filled(target_lane, 0.0, Color32::from_rgba_unmultiplied(50, 190, 130, 35));
+            if let Some(pointer) = drag_pointer.filter(|point| {
+                rect.contains(*point) && point.y >= rect.top() + ruler_h && point.x >= left
+            }) {
+                let target_track = (((pointer.y - rect.top() - ruler_h) / lane_h).floor() as usize)
+                    .min(track_count.saturating_sub(1));
+                let target_lane = Rect::from_min_size(
+                    Pos2::new(
+                        rect.left(),
+                        rect.top() + ruler_h + target_track as f32 * lane_h,
+                    ),
+                    Vec2::new(rect.width(), lane_h),
+                );
+                painter.rect_filled(
+                    target_lane,
+                    0.0,
+                    Color32::from_rgba_unmultiplied(50, 190, 130, 35),
+                );
                 let x = pointer.x;
-                painter.line_segment([Pos2::new(x, rect.top() + ruler_h), Pos2::new(x, rect.bottom())], Stroke::new(2.0_f32, Color32::from_rgb(74, 240, 153)));
+                painter.line_segment(
+                    [
+                        Pos2::new(x, rect.top() + ruler_h),
+                        Pos2::new(x, rect.bottom()),
+                    ],
+                    Stroke::new(2.0_f32, Color32::from_rgb(74, 240, 153)),
+                );
             }
         }
         if self.media_drag.is_some() || self.pending_drag_path.is_some() || external_file_hovered {
-            painter.rect_stroke(rect.shrink(1.0), 4.0, Stroke::new(2.0_f32, Color32::from_rgb(76, 198, 226)), egui::StrokeKind::Inside);
-            let hint = if self.media_drag.is_some() || self.pending_drag_path.is_some() { "Отпустите на дорожку — клип появится в этой позиции" } else { "Отпустите файлы для импорта в медиатеку" };
-            painter.text(Pos2::new(rect.center().x, rect.top() + ruler_h + 12.0), Align2::CENTER_CENTER, hint, FontId::proportional(11.0), Color32::from_rgb(115, 219, 242));
+            painter.rect_stroke(
+                rect.shrink(1.0),
+                4.0,
+                Stroke::new(2.0_f32, Color32::from_rgb(76, 198, 226)),
+                egui::StrokeKind::Inside,
+            );
+            let hint = if self.media_drag.is_some() || self.pending_drag_path.is_some() {
+                "Отпустите на дорожку — клип появится в этой позиции"
+            } else {
+                "Отпустите файлы для импорта в медиатеку"
+            };
+            painter.text(
+                Pos2::new(rect.center().x, rect.top() + ruler_h + 12.0),
+                Align2::CENTER_CENTER,
+                hint,
+                FontId::proportional(11.0),
+                Color32::from_rgb(115, 219, 242),
+            );
         }
         if self.pending_drag_path.is_some() && self.media_drag.is_none() {
-            let released_at = ui.ctx().input(|input| input.pointer.any_released().then(|| input.pointer.interact_pos()).flatten());
+            let released_at = ui.ctx().input(|input| {
+                input
+                    .pointer
+                    .any_released()
+                    .then(|| input.pointer.interact_pos())
+                    .flatten()
+            });
             if let Some(pointer) = released_at {
-                if rect.contains(pointer) && pointer.x >= left && pointer.y >= rect.top() + ruler_h {
-                    let track = (((pointer.y - rect.top() - ruler_h) / lane_h).floor() as usize).min(track_count.saturating_sub(1));
-                    let start = (self.timeline_offset + ((pointer.x - left) / pps).max(0.0) as f64).max(0.0);
-                    if let Some(path) = self.pending_drag_path.take() { self.pending_drop_positions.insert(path, (track, start)); }
-                } else { self.pending_drag_path = None; }
+                if rect.contains(pointer) && pointer.x >= left && pointer.y >= rect.top() + ruler_h
+                {
+                    let track = (((pointer.y - rect.top() - ruler_h) / lane_h).floor() as usize)
+                        .min(track_count.saturating_sub(1));
+                    let start = (self.timeline_offset + ((pointer.x - left) / pps).max(0.0) as f64)
+                        .max(0.0);
+                    if let Some(path) = self.pending_drag_path.take() {
+                        self.pending_drop_positions.insert(path, (track, start));
+                    }
+                } else {
+                    self.pending_drag_path = None;
+                }
             }
         }
         if let Some(media_id) = self.media_drag {
-            let released_at = ui.ctx().input(|input| input.pointer.any_released().then(|| input.pointer.interact_pos()).flatten());
+            let released_at = ui.ctx().input(|input| {
+                input
+                    .pointer
+                    .any_released()
+                    .then(|| input.pointer.interact_pos())
+                    .flatten()
+            });
             if let Some(pointer) = released_at {
-                if rect.contains(pointer) && pointer.x >= left && pointer.y >= rect.top() + ruler_h {
-                    if let Some(asset) = self.media.iter().find(|asset| asset.id == media_id).cloned() {
-                        let requested_track = (((pointer.y - rect.top() - ruler_h) / lane_h).floor() as usize).min(track_count.saturating_sub(1));
-                        let track = if asset.has_video { requested_track.min(self.video_tracks.saturating_sub(1)) } else { self.video_tracks + requested_track.saturating_sub(self.video_tracks).min(self.audio_tracks.saturating_sub(1)) };
-                        let mut start = (self.timeline_offset + ((pointer.x - left) / pps).max(0.0) as f64).max(0.0);
+                if rect.contains(pointer) && pointer.x >= left && pointer.y >= rect.top() + ruler_h
+                {
+                    if let Some(asset) = self
+                        .media
+                        .iter()
+                        .find(|asset| asset.id == media_id)
+                        .cloned()
+                    {
+                        let requested_track =
+                            (((pointer.y - rect.top() - ruler_h) / lane_h).floor() as usize)
+                                .min(track_count.saturating_sub(1));
+                        let track = if asset.has_video {
+                            requested_track.min(self.video_tracks.saturating_sub(1))
+                        } else {
+                            self.video_tracks
+                                + requested_track
+                                    .saturating_sub(self.video_tracks)
+                                    .min(self.audio_tracks.saturating_sub(1))
+                        };
+                        let mut start = (self.timeline_offset
+                            + ((pointer.x - left) / pps).max(0.0) as f64)
+                            .max(0.0);
                         if self.snapping {
-                            let target = self.clips.iter().flat_map(|clip| [clip.start, clip.end()])
+                            let target = self
+                                .clips
+                                .iter()
+                                .flat_map(|clip| [clip.start, clip.end()])
                                 .min_by(|a, b| (a - start).abs().total_cmp(&(b - start).abs()));
-                            if let Some(target) = target { if (target - start).abs() < 0.12 { start = target; } }
+                            if let Some(target) = target {
+                                if (target - start).abs() < 0.12 {
+                                    start = target;
+                                }
+                            }
                         }
                         self.selected_media = Some(asset.id);
-                        let relative_track = if asset.has_video { requested_track } else { track - self.video_tracks };
+                        let relative_track = if asset.has_video {
+                            requested_track
+                        } else {
+                            track - self.video_tracks
+                        };
                         self.add_media_to_timeline(asset.id, relative_track, start);
                     }
                 }
@@ -3639,7 +6687,16 @@ impl KadrixApp {
         let mut hit_rects: Vec<(u64, Rect, egui::Response)> = Vec::new();
         let mut clip_action: Option<(u64, u8)> = None;
         let visible_end = self.timeline_offset + (rect.right() - left).max(0.0) as f64 / pps as f64;
-        let clips_snapshot: Vec<Clip> = self.clips.iter().filter(|clip| clip.end() >= self.timeline_offset && clip.start <= visible_end && clip.track < track_count).cloned().collect();
+        let clips_snapshot: Vec<Clip> = self
+            .clips
+            .iter()
+            .filter(|clip| {
+                clip.end() >= self.timeline_offset
+                    && clip.start <= visible_end
+                    && clip.track < track_count
+            })
+            .cloned()
+            .collect();
         let mut timeline_thumbnail_requests = Vec::new();
         for clip in &clips_snapshot {
             let track = clip.track.min(track_count.saturating_sub(1));
@@ -3647,11 +6704,26 @@ impl KadrixApp {
             let x = left + (clip.start - self.timeline_offset) as f32 * pps;
             let width = (clip.duration as f32 * pps).max(16.0);
             let clip_rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(width, lane_h - 8.0));
-            if !clip_rect.intersects(rect) { continue; }
+            if !clip_rect.intersects(rect) {
+                continue;
+            }
             let selected = self.selected_clip == Some(clip.id);
-            let asset_name = self.media.iter().find(|asset| asset.id == clip.media_id).map(Media::name).unwrap_or_else(|| "Источник отсутствует".into());
-            let tint = if track < self.video_tracks { Color32::from_rgb(48, 111, 132) } else { Color32::from_rgb(102, 82, 52) };
-            let tint = if self.track_locked(track) { tint.gamma_multiply(0.55) } else { tint };
+            let asset_name = self
+                .media
+                .iter()
+                .find(|asset| asset.id == clip.media_id)
+                .map(Media::name)
+                .unwrap_or_else(|| "Источник отсутствует".into());
+            let tint = if track < self.video_tracks {
+                Color32::from_rgb(48, 111, 132)
+            } else {
+                Color32::from_rgb(102, 82, 52)
+            };
+            let tint = if self.track_locked(track) {
+                tint.gamma_multiply(0.55)
+            } else {
+                tint
+            };
             painter.rect_filled(clip_rect, 3.0, tint);
             if track < self.video_tracks {
                 if let Some(asset) = self.media.iter().find(|asset| asset.id == clip.media_id) {
@@ -3659,23 +6731,47 @@ impl KadrixApp {
                         let visible_clip = clip_rect.intersect(rect);
                         let image_painter = painter.with_clip_rect(visible_clip);
                         let tile_width = (clip_rect.height() * 16.0 / 9.0).max(28.0);
-                        let first_tile_x = clip_rect.left() + ((visible_clip.left() - clip_rect.left()) / tile_width).floor() * tile_width;
+                        let first_tile_x = clip_rect.left()
+                            + ((visible_clip.left() - clip_rect.left()) / tile_width).floor()
+                                * tile_width;
                         let mut tile_x = first_tile_x;
                         while tile_x < visible_clip.right() {
-                            let tile = Rect::from_min_size(Pos2::new(tile_x, clip_rect.top()), Vec2::new(tile_width, clip_rect.height()));
-                            let clip_offset = ((tile.center().x - clip_rect.left()) / pps).max(0.0) as f64;
+                            let tile = Rect::from_min_size(
+                                Pos2::new(tile_x, clip_rect.top()),
+                                Vec2::new(tile_width, clip_rect.height()),
+                            );
+                            let clip_offset =
+                                ((tile.center().x - clip_rect.left()) / pps).max(0.0) as f64;
                             let source_at = clip.source_in + clip_offset * clip.speed;
-                            let frame_index = timeline_thumbnail_index(source_at, asset.duration, frames.len());
+                            let frame_index =
+                                timeline_thumbnail_index(source_at, asset.duration, frames.len());
                             let bucket = timeline_thumbnail_bucket(source_at, asset.duration);
                             let key = (asset.id, bucket);
                             if let Some(texture) = self.timeline_thumbnails.get(&key) {
-                                image_painter.image(texture.id(), tile, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::from_white_alpha(220));
+                                image_painter.image(
+                                    texture.id(),
+                                    tile,
+                                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                                    Color32::from_white_alpha(220),
+                                );
                             } else {
                                 if let Some(texture) = frames.get(frame_index) {
-                                    image_painter.image(texture.id(), tile, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::from_white_alpha(190));
+                                    image_painter.image(
+                                        texture.id(),
+                                        tile,
+                                        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                                        Color32::from_white_alpha(190),
+                                    );
                                 }
-                                if !self.pending_timeline_thumbnail_keys.contains(&key) && !self.failed_timeline_thumbnail_keys.contains(&key) {
-                                    timeline_thumbnail_requests.push((asset.id, asset.path.clone(), asset.duration, source_at));
+                                if !self.pending_timeline_thumbnail_keys.contains(&key)
+                                    && !self.failed_timeline_thumbnail_keys.contains(&key)
+                                {
+                                    timeline_thumbnail_requests.push((
+                                        asset.id,
+                                        asset.path.clone(),
+                                        asset.duration,
+                                        source_at,
+                                    ));
                                 }
                             }
                             tile_x += tile_width;
@@ -3683,56 +6779,194 @@ impl KadrixApp {
                         painter.rect_filled(clip_rect, 3.0, Color32::from_black_alpha(75));
                     }
                 }
-            } else if let Some(texture) = self.media.iter().find(|asset| asset.id == clip.media_id).and_then(|asset| self.media_waveforms.get(&asset.id)) {
-                let media_duration = self.media.iter().find(|asset| asset.id == clip.media_id).map(|asset| asset.duration).unwrap_or(0.0);
+            } else if let Some(texture) = self
+                .media
+                .iter()
+                .find(|asset| asset.id == clip.media_id)
+                .and_then(|asset| self.media_waveforms.get(&asset.id))
+            {
+                let media_duration = self
+                    .media
+                    .iter()
+                    .find(|asset| asset.id == clip.media_id)
+                    .map(|asset| asset.duration)
+                    .unwrap_or(0.0);
                 let (uv_start, uv_end) = waveform_clip_uv(clip, media_duration);
-                painter.with_clip_rect(clip_rect).image(texture.id(), clip_rect, Rect::from_min_max(Pos2::new(uv_start, 0.0), Pos2::new(uv_end, 1.0)), Color32::WHITE);
+                painter.with_clip_rect(clip_rect).image(
+                    texture.id(),
+                    clip_rect,
+                    Rect::from_min_max(Pos2::new(uv_start, 0.0), Pos2::new(uv_end, 1.0)),
+                    Color32::WHITE,
+                );
             }
             let label_height = clip_rect.height().min(16.0).max(10.0);
-            painter.rect_filled(Rect::from_min_size(clip_rect.min, Vec2::new(clip_rect.width(), label_height)), 2.0, Color32::from_black_alpha(150));
+            painter.rect_filled(
+                Rect::from_min_size(clip_rect.min, Vec2::new(clip_rect.width(), label_height)),
+                2.0,
+                Color32::from_black_alpha(150),
+            );
             let clip_painter = painter.with_clip_rect(clip_rect);
-            clip_painter.text(clip_rect.left_center() + Vec2::new(6.0, -clip_rect.height() * 0.5 + label_height * 0.5), Align2::LEFT_CENTER, asset_name, FontId::proportional(9.0), Color32::WHITE);
+            clip_painter.text(
+                clip_rect.left_center()
+                    + Vec2::new(6.0, -clip_rect.height() * 0.5 + label_height * 0.5),
+                Align2::LEFT_CENTER,
+                asset_name,
+                FontId::proportional(9.0),
+                Color32::WHITE,
+            );
             if clip_rect.width() > 78.0 {
-                clip_painter.text(clip_rect.right_center() + Vec2::new(-5.0, -clip_rect.height() * 0.5 + label_height * 0.5), Align2::RIGHT_CENTER, format!("{:.1}s", clip.duration), FontId::proportional(8.0), Color32::from_gray(205));
+                clip_painter.text(
+                    clip_rect.right_center()
+                        + Vec2::new(-5.0, -clip_rect.height() * 0.5 + label_height * 0.5),
+                    Align2::RIGHT_CENTER,
+                    format!("{:.1}s", clip.duration),
+                    FontId::proportional(8.0),
+                    Color32::from_gray(205),
+                );
             }
-            painter.rect_stroke(clip_rect, 3.0, Stroke::new(if selected { 2.0_f32 } else { 1.0_f32 }, if selected { Color32::from_rgb(225, 245, 255) } else { tint.gamma_multiply(1.2_f32) }), egui::StrokeKind::Inside);
+            painter.rect_stroke(
+                clip_rect,
+                3.0,
+                Stroke::new(
+                    if selected { 2.0_f32 } else { 1.0_f32 },
+                    if selected {
+                        Color32::from_rgb(225, 245, 255)
+                    } else {
+                        tint.gamma_multiply(1.2_f32)
+                    },
+                ),
+                egui::StrokeKind::Inside,
+            );
             if selected && clip_rect.width() >= 12.0 {
                 for handle_x in [clip_rect.left() + 2.0, clip_rect.right() - 4.0] {
-                    let handle = Rect::from_min_size(Pos2::new(handle_x, clip_rect.center().y - 9.0), Vec2::new(2.0, 18.0_f32.min(clip_rect.height() - 8.0).max(6.0)));
+                    let handle = Rect::from_min_size(
+                        Pos2::new(handle_x, clip_rect.center().y - 9.0),
+                        Vec2::new(2.0, 18.0_f32.min(clip_rect.height() - 8.0).max(6.0)),
+                    );
                     painter.rect_filled(handle, 1.0, Color32::WHITE);
                 }
             }
-            if clip_rect.width() >= 24.0 && linked_counterpart(&self.clips, clip, self.video_tracks).is_some() {
+            if clip_rect.width() >= 24.0
+                && linked_counterpart(&self.clips, clip, self.video_tracks).is_some()
+            {
                 let link_center = Pos2::new(clip_rect.right() - 11.0, clip_rect.top() + 9.0);
                 let link_color = Color32::from_rgb(125, 211, 252);
-                painter.rect_stroke(Rect::from_center_size(link_center + Vec2::new(-2.5, 0.0), Vec2::new(8.0, 6.0)), 2.0, Stroke::new(1.2, link_color), egui::StrokeKind::Inside);
-                painter.rect_stroke(Rect::from_center_size(link_center + Vec2::new(2.5, 0.0), Vec2::new(8.0, 6.0)), 2.0, Stroke::new(1.2, link_color), egui::StrokeKind::Inside);
+                painter.rect_stroke(
+                    Rect::from_center_size(link_center + Vec2::new(-2.5, 0.0), Vec2::new(8.0, 6.0)),
+                    2.0,
+                    Stroke::new(1.2, link_color),
+                    egui::StrokeKind::Inside,
+                );
+                painter.rect_stroke(
+                    Rect::from_center_size(link_center + Vec2::new(2.5, 0.0), Vec2::new(8.0, 6.0)),
+                    2.0,
+                    Stroke::new(1.2, link_color),
+                    egui::StrokeKind::Inside,
+                );
             }
-            let clip_response = ui.interact(clip_rect, ui.id().with(("clip-menu", clip.id)), Sense::click_and_drag());
+            let clip_response = ui.interact(
+                clip_rect,
+                ui.id().with(("clip-menu", clip.id)),
+                Sense::click_and_drag(),
+            );
             hit_rects.push((clip.id, clip_rect, clip_response.clone()));
-            if let Some(pointer) = ui.ctx().input(|input| input.pointer.hover_pos()).filter(|pointer| clip_rect.contains(*pointer)) {
-                if pointer.x <= clip_rect.left() + 8.0 || pointer.x >= clip_rect.right() - 8.0 { ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal); }
+            if let Some(pointer) = ui
+                .ctx()
+                .input(|input| input.pointer.hover_pos())
+                .filter(|pointer| clip_rect.contains(*pointer))
+            {
+                if pointer.x <= clip_rect.left() + 8.0 || pointer.x >= clip_rect.right() - 8.0 {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                }
             }
             let clip_linked = linked_counterpart(&self.clips, clip, self.video_tracks).is_some();
-            let clip_media_has_audio = self.media.iter().find(|asset| asset.id == clip.media_id).map(|asset| asset.has_audio).unwrap_or(false);
+            let clip_media_has_audio = self
+                .media
+                .iter()
+                .find(|asset| asset.id == clip.media_id)
+                .map(|asset| asset.has_audio)
+                .unwrap_or(false);
             let clip_is_video_side = clip.track < self.video_tracks;
             let clip_audio_removable = clip_linked || (clip_is_video_side && clip_media_has_audio);
             clip_response.context_menu(|ui| {
                 let muted = clip.volume <= 0.0;
-                if ui.button(format!("{} Разрезать здесь", icons::SCISSORS)).clicked() { clip_action = Some((clip.id, 4)); ui.close_menu(); }
-                if ui.button(format!("{} Удалить со сдвигом (Ripple)", icons::ARROW_FAT_DOWN)).clicked() { clip_action = Some((clip.id, 5)); ui.close_menu(); }
-                if ui.button(format!("{} Дублировать", icons::COPY)).clicked() { clip_action = Some((clip.id, 3)); ui.close_menu(); }
-                if ui.button(format!("{} {}", if muted { icons::SPEAKER_HIGH } else { icons::SPEAKER_X }, if muted { "Включить звук" } else { "Отключить звук" })).clicked() { clip_action = Some((clip.id, 8)); ui.close_menu(); }
-                if ui.button(format!("{} Изменить скорость", icons::GAUGE)).clicked() { clip_action = Some((clip.id, 9)); ui.close_menu(); }
-                if ui.button(format!("{} Удалить", icons::TRASH)).clicked() { clip_action = Some((clip.id, 6)); ui.close_menu(); }
+                if ui
+                    .button(format!("{} Разрезать здесь", icons::SCISSORS))
+                    .clicked()
+                {
+                    clip_action = Some((clip.id, 4));
+                    ui.close_menu();
+                }
+                if ui
+                    .button(format!(
+                        "{} Удалить со сдвигом (Ripple)",
+                        icons::ARROW_FAT_DOWN
+                    ))
+                    .clicked()
+                {
+                    clip_action = Some((clip.id, 5));
+                    ui.close_menu();
+                }
+                if ui.button(format!("{} Дублировать", icons::COPY)).clicked() {
+                    clip_action = Some((clip.id, 3));
+                    ui.close_menu();
+                }
+                if ui
+                    .button(format!(
+                        "{} {}",
+                        if muted {
+                            icons::SPEAKER_HIGH
+                        } else {
+                            icons::SPEAKER_X
+                        },
+                        if muted {
+                            "Включить звук"
+                        } else {
+                            "Отключить звук"
+                        }
+                    ))
+                    .clicked()
+                {
+                    clip_action = Some((clip.id, 8));
+                    ui.close_menu();
+                }
+                if ui
+                    .button(format!("{} Изменить скорость", icons::GAUGE))
+                    .clicked()
+                {
+                    clip_action = Some((clip.id, 9));
+                    ui.close_menu();
+                }
+                if ui.button(format!("{} Удалить", icons::TRASH)).clicked() {
+                    clip_action = Some((clip.id, 6));
+                    ui.close_menu();
+                }
                 if clip_is_video_side && clip_media_has_audio && !clip_linked {
-                    if ui.button(format!("{} Отсоединить аудио", icons::LINK)).clicked() { clip_action = Some((clip.id, 2)); ui.close_menu(); }
+                    if ui
+                        .button(format!("{} Отсоединить аудио", icons::LINK))
+                        .clicked()
+                    {
+                        clip_action = Some((clip.id, 2));
+                        ui.close_menu();
+                    }
                 }
                 if clip_linked {
-                    if ui.button(format!("{} Разорвать связь", icons::LINK_BREAK)).clicked() { clip_action = Some((clip.id, 10)); ui.close_menu(); }
+                    if ui
+                        .button(format!("{} Разорвать связь", icons::LINK_BREAK))
+                        .clicked()
+                    {
+                        clip_action = Some((clip.id, 10));
+                        ui.close_menu();
+                    }
                 }
                 if clip_audio_removable {
-                    if ui.button(format!("{} Убрать аудио с таймлайна", icons::SPEAKER_X)).clicked() { clip_action = Some((clip.id, 11)); ui.close_menu(); }
+                    if ui
+                        .button(format!("{} Убрать аудио с таймлайна", icons::SPEAKER_X))
+                        .clicked()
+                    {
+                        clip_action = Some((clip.id, 11));
+                        ui.close_menu();
+                    }
                 }
             });
         }
@@ -3740,53 +6974,109 @@ impl KadrixApp {
             self.request_timeline_thumbnail(media_id, path, duration, source_at);
         }
         let mut open_transition: Option<u64> = None;
-        let mut adjacent_video_clips: Vec<&Clip> = self.clips.iter()
-            .filter(|clip| clip.track == 0 && self.media.iter().any(|asset| asset.id == clip.media_id && asset.has_video))
+        let mut adjacent_video_clips: Vec<&Clip> = self
+            .clips
+            .iter()
+            .filter(|clip| {
+                clip.track == 0
+                    && self
+                        .media
+                        .iter()
+                        .any(|asset| asset.id == clip.media_id && asset.has_video)
+            })
             .collect();
         adjacent_video_clips.sort_by(|left, right| left.start.total_cmp(&right.start));
         for pair in adjacent_video_clips.windows(2) {
             let (left_clip, right_clip) = (pair[0], pair[1]);
-            if (left_clip.end() - right_clip.start).abs() > 0.02 { continue; }
+            if (left_clip.end() - right_clip.start).abs() > 0.02 {
+                continue;
+            }
             let x = left + ((right_clip.start - self.timeline_offset) as f32 * pps);
-            if x < rect.left() || x > rect.right() { continue; }
+            if x < rect.left() || x > rect.right() {
+                continue;
+            }
             let y = rect.top() + ruler_h + lane_h * 0.5;
             let button_rect = Rect::from_center_size(Pos2::new(x, y), Vec2::splat(24.0));
-            let label = if right_clip.transition_in { icons::CHECK } else { "+" };
-            let button = ui.put(button_rect, egui::Button::new(label))
-                .on_hover_text(if right_clip.transition_in { "Изменить переход" } else { "Добавить переход между клипами" });
-            if button.clicked() { open_transition = Some(right_clip.id); }
+            let label = if right_clip.transition_in {
+                icons::CHECK
+            } else {
+                "+"
+            };
+            let button = ui.put(button_rect, egui::Button::new(label)).on_hover_text(
+                if right_clip.transition_in {
+                    "Изменить переход"
+                } else {
+                    "Добавить переход между клипами"
+                },
+            );
+            if button.clicked() {
+                open_transition = Some(right_clip.id);
+            }
         }
-        if let Some(target) = open_transition { self.transition_target = Some(target); }
+        if let Some(target) = open_transition {
+            self.transition_target = Some(target);
+        }
         if let Some((id, action)) = clip_action {
             self.selected_clip = Some(id);
             match action {
-                1 => if let Some(media_id) = self.clips.iter().find(|clip| clip.id == id).map(|clip| clip.media_id) { self.select_source_media(media_id); },
+                1 => {
+                    if let Some(media_id) = self
+                        .clips
+                        .iter()
+                        .find(|clip| clip.id == id)
+                        .map(|clip| clip.media_id)
+                    {
+                        self.select_source_media(media_id);
+                    }
+                }
                 2 => self.detach_audio(id),
                 3 => self.duplicate_clip(id),
                 4 => self.split_selected(),
                 5 => self.ripple_delete_selected(),
                 6 => self.delete_selected(),
-                7 => if let Some(path) = self.clips.iter().find(|clip| clip.id == id).and_then(|clip| self.media.iter().find(|asset| asset.id == clip.media_id)).map(|asset| asset.path.clone()) { reveal_in_file_manager(&path); },
+                7 => {
+                    if let Some(path) = self
+                        .clips
+                        .iter()
+                        .find(|clip| clip.id == id)
+                        .and_then(|clip| self.media.iter().find(|asset| asset.id == clip.media_id))
+                        .map(|asset| asset.path.clone())
+                    {
+                        reveal_in_file_manager(&path);
+                    }
+                }
                 8 => {
-                    let locked = self.clips.iter().find(|clip| clip.id == id).is_some_and(|clip| self.track_locked(clip.track));
+                    let locked = self
+                        .clips
+                        .iter()
+                        .find(|clip| clip.id == id)
+                        .is_some_and(|clip| self.track_locked(clip.track));
                     if locked {
                         self.status = "Дорожка заблокирована: громкость клипа не изменена.".into();
                     } else {
                         self.remember_edit();
-                        if let Some(clip) = self.clips.iter_mut().find(|clip| clip.id == id) { clip.volume = if clip.volume > 0.0 { 0.0 } else { 1.0 }; }
+                        if let Some(clip) = self.clips.iter_mut().find(|clip| clip.id == id) {
+                            clip.volume = if clip.volume > 0.0 { 0.0 } else { 1.0 };
+                        }
                         self.seek_timeline();
                     }
-                },
+                }
                 9 => {
                     if let Some(clip) = self.clips.iter().find(|clip| clip.id == id).cloned() {
-                        let new_speed = match (clip.speed * 100.0).round() as i32 { 100 => 125, 125 => 150, 150 => 50, _ => 100 } as f64 / 100.0;
+                        let new_speed = match (clip.speed * 100.0).round() as i32 {
+                            100 => 125,
+                            125 => 150,
+                            150 => 50,
+                            _ => 100,
+                        } as f64
+                            / 100.0;
                         match self.apply_clip_speed(id, new_speed, false) {
                             Ok(()) => self.status = format!("Скорость клипа: {:.2}×", new_speed),
                             Err(error) => self.status = error,
                         }
                         self.seek_timeline();
                     }
-                },
+                }
                 10 => self.unlink_clip(id),
                 11 => self.remove_clip_audio(id),
                 _ => {}
@@ -3794,38 +7084,87 @@ impl KadrixApp {
         }
         for marker in &self.markers {
             let x = left + (marker.at - self.timeline_offset) as f32 * pps;
-            if x < left || x > rect.right() { continue; }
+            if x < left || x > rect.right() {
+                continue;
+            }
             let color = Color32::from_rgb(marker.color[0], marker.color[1], marker.color[2]);
-            painter.line_segment([Pos2::new(x, rect.top() + 2.0), Pos2::new(x, rect.bottom())], Stroke::new(1.4_f32, color));
+            painter.line_segment(
+                [Pos2::new(x, rect.top() + 2.0), Pos2::new(x, rect.bottom())],
+                Stroke::new(1.4_f32, color),
+            );
             painter.circle_filled(Pos2::new(x, rect.top() + 3.0), 4.0, color);
-            painter.text(Pos2::new(x + 5.0, rect.top() + 16.0), Align2::LEFT_CENTER, &marker.label, FontId::proportional(9.0), color);
+            painter.text(
+                Pos2::new(x + 5.0, rect.top() + 16.0),
+                Align2::LEFT_CENTER,
+                &marker.label,
+                FontId::proportional(9.0),
+                color,
+            );
         }
         if self.trim_tool != TrimTool::Selection {
-            if let Some(clip) = self.selected_clip.and_then(|id| self.clips.iter().find(|candidate| candidate.id == id)) {
+            if let Some(clip) = self
+                .selected_clip
+                .and_then(|id| self.clips.iter().find(|candidate| candidate.id == id))
+            {
                 let highlight = Color32::from_rgb(245, 197, 66);
                 for edge_time in [clip.start, clip.end()] {
                     let x = left + ((edge_time - self.timeline_offset) as f32 * pps);
                     if x >= left && x <= rect.right() {
-                        painter.line_segment([Pos2::new(x, rect.top() + ruler_h), Pos2::new(x, rect.bottom())], Stroke::new(2.0_f32, highlight));
+                        painter.line_segment(
+                            [
+                                Pos2::new(x, rect.top() + ruler_h),
+                                Pos2::new(x, rect.bottom()),
+                            ],
+                            Stroke::new(2.0_f32, highlight),
+                        );
                     }
                 }
-                painter.text(Pos2::new(left + 6.0, rect.top() + ruler_h + 10.0), Align2::LEFT_CENTER, format!("Инструмент: {}", self.trim_tool.label()), FontId::proportional(10.0), highlight);
+                painter.text(
+                    Pos2::new(left + 6.0, rect.top() + ruler_h + 10.0),
+                    Align2::LEFT_CENTER,
+                    format!("Инструмент: {}", self.trim_tool.label()),
+                    FontId::proportional(10.0),
+                    highlight,
+                );
             }
         }
         let play_x = left + (self.playhead - self.timeline_offset) as f32 * pps;
         let playhead_color = Color32::from_rgb(245, 91, 84);
-        painter.line_segment([Pos2::new(play_x, rect.top()), Pos2::new(play_x, rect.bottom())], Stroke::new(1.5_f32, playhead_color));
+        painter.line_segment(
+            [
+                Pos2::new(play_x, rect.top()),
+                Pos2::new(play_x, rect.bottom()),
+            ],
+            Stroke::new(1.5_f32, playhead_color),
+        );
         if (left..=rect.right()).contains(&play_x) {
             painter.add(egui::Shape::convex_polygon(
-                vec![Pos2::new(play_x - 6.0, rect.top()), Pos2::new(play_x + 6.0, rect.top()), Pos2::new(play_x, rect.top() + 9.0)],
-                playhead_color, Stroke::NONE,
+                vec![
+                    Pos2::new(play_x - 6.0, rect.top()),
+                    Pos2::new(play_x + 6.0, rect.top()),
+                    Pos2::new(play_x, rect.top() + 9.0),
+                ],
+                playhead_color,
+                Stroke::NONE,
             ));
             let badge_center_x = play_x.clamp(left + 43.0, rect.right() - 43.0);
-            let badge = Rect::from_center_size(Pos2::new(badge_center_x, rect.top() + ruler_h * 0.5), Vec2::new(82.0, 17.0));
+            let badge = Rect::from_center_size(
+                Pos2::new(badge_center_x, rect.top() + ruler_h * 0.5),
+                Vec2::new(82.0, 17.0),
+            );
             painter.rect_filled(badge, 3.0, Color32::from_rgb(92, 42, 42));
-            painter.text(badge.center(), Align2::CENTER_CENTER, format_timecode(self.playhead, self.fps), FontId::monospace(9.0), Color32::WHITE);
+            painter.text(
+                badge.center(),
+                Align2::CENTER_CENTER,
+                format_timecode(self.playhead, self.fps),
+                FontId::monospace(9.0),
+                Color32::WHITE,
+            );
         }
-        if let Some((clip_id, clip_rect, _)) = hit_rects.iter().find(|(_, _, clip_response)| clip_response.drag_started()) {
+        if let Some((clip_id, clip_rect, _)) = hit_rects
+            .iter()
+            .find(|(_, _, clip_response)| clip_response.drag_started())
+        {
             if let Some(pointer) = ui.ctx().input(|input| input.pointer.interact_pos()) {
                 if clip_rect.contains(pointer) {
                     let dragged = self.clips.iter().find(|clip| clip.id == *clip_id).cloned();
@@ -3840,7 +7179,16 @@ impl KadrixApp {
                             let near_left = pointer.x < clip_rect.left() + edge;
                             let near_right = pointer.x > clip_rect.right() - edge;
                             let (mode, roll_left_id) = match self.trim_tool {
-                                TrimTool::Selection => (if near_left { DragMode::TrimStart } else if near_right { DragMode::TrimEnd } else { DragMode::Move }, None),
+                                TrimTool::Selection => (
+                                    if near_left {
+                                        DragMode::TrimStart
+                                    } else if near_right {
+                                        DragMode::TrimEnd
+                                    } else {
+                                        DragMode::Move
+                                    },
+                                    None,
+                                ),
                                 TrimTool::Slip => (DragMode::Slip, None),
                                 TrimTool::Slide => (DragMode::Slide, None),
                                 TrimTool::Roll => {
@@ -3854,38 +7202,103 @@ impl KadrixApp {
                                             Some(left) => (DragMode::Roll, Some(left.id)),
                                             None => (DragMode::Move, None),
                                         }
-                                    } else { (DragMode::Move, None) }
+                                    } else {
+                                        (DragMode::Move, None)
+                                    }
                                 }
                             };
-                            let media_duration = |media_id: u64| self.media.iter().find(|asset| asset.id == media_id).map(|asset| asset.duration).unwrap_or(f64::MAX);
-                            let linked = linked_counterpart(&self.clips, &dragged, self.video_tracks).map(|partner| {
-                                (partner.id, DragSnapshot {
-                                    start: partner.start, source_in: partner.source_in, duration: partner.duration,
-                                    speed: partner.speed, track: partner.track, source_duration: media_duration(partner.media_id),
-                                })
-                            });
+                            let media_duration = |media_id: u64| {
+                                self.media
+                                    .iter()
+                                    .find(|asset| asset.id == media_id)
+                                    .map(|asset| asset.duration)
+                                    .unwrap_or(f64::MAX)
+                            };
+                            let linked =
+                                linked_counterpart(&self.clips, &dragged, self.video_tracks).map(
+                                    |partner| {
+                                        (
+                                            partner.id,
+                                            DragSnapshot {
+                                                start: partner.start,
+                                                source_in: partner.source_in,
+                                                duration: partner.duration,
+                                                speed: partner.speed,
+                                                track: partner.track,
+                                                source_duration: media_duration(partner.media_id),
+                                            },
+                                        )
+                                    },
+                                );
                             let baseline = self.clips.clone();
                             self.drag = Some(DragState {
-                                clip_id: *clip_id, mode, pointer_x: pointer.x,
-                                start: dragged.start, source_in: dragged.source_in, duration: dragged.duration, track: dragged.track, linked, baseline, roll_left_id,
+                                clip_id: *clip_id,
+                                mode,
+                                pointer_x: pointer.x,
+                                start: dragged.start,
+                                source_in: dragged.source_in,
+                                duration: dragged.duration,
+                                track: dragged.track,
+                                linked,
+                                baseline,
+                                roll_left_id,
                             });
                         }
                     }
                 }
             }
         }
-        if response.dragged() || hit_rects.iter().any(|(_, _, clip_response)| clip_response.dragged()) {
-            if let (Some(pointer), Some(drag)) = (ui.ctx().input(|input| input.pointer.interact_pos()), self.drag.clone()) {
+        if response.dragged()
+            || hit_rects
+                .iter()
+                .any(|(_, _, clip_response)| clip_response.dragged())
+        {
+            if let (Some(pointer), Some(drag)) = (
+                ui.ctx().input(|input| input.pointer.interact_pos()),
+                self.drag.clone(),
+            ) {
                 if matches!(drag.mode, DragMode::Roll | DragMode::Slip | DragMode::Slide) {
                     let delta = (pointer.x - drag.pointer_x) as f64 / pps as f64;
-                    let media_duration = |media_id: u64| self.media.iter().find(|asset| asset.id == media_id).map(|asset| asset.duration).unwrap_or(f64::MAX);
+                    let media_duration = |media_id: u64| {
+                        self.media
+                            .iter()
+                            .find(|asset| asset.id == media_id)
+                            .map(|asset| asset.duration)
+                            .unwrap_or(f64::MAX)
+                    };
                     let result = match drag.mode {
                         DragMode::Roll => match drag.roll_left_id {
-                            Some(left_id) => roll_edit_at(&drag.baseline, left_id, delta, self.fps, &media_duration, self.video_tracks, &self.tracks),
-                            None => Err("Roll: перетаскивайте клип у стыка со смежным клипом.".into()),
+                            Some(left_id) => roll_edit_at(
+                                &drag.baseline,
+                                left_id,
+                                delta,
+                                self.fps,
+                                &media_duration,
+                                self.video_tracks,
+                                &self.tracks,
+                            ),
+                            None => {
+                                Err("Roll: перетаскивайте клип у стыка со смежным клипом.".into())
+                            }
                         },
-                        DragMode::Slip => slip_clip_by(&drag.baseline, drag.clip_id, delta, self.fps, &media_duration, self.video_tracks, &self.tracks),
-                        _ => slide_clip_by(&drag.baseline, drag.clip_id, delta, self.fps, &media_duration, self.video_tracks, &self.tracks),
+                        DragMode::Slip => slip_clip_by(
+                            &drag.baseline,
+                            drag.clip_id,
+                            delta,
+                            self.fps,
+                            &media_duration,
+                            self.video_tracks,
+                            &self.tracks,
+                        ),
+                        _ => slide_clip_by(
+                            &drag.baseline,
+                            drag.clip_id,
+                            delta,
+                            self.fps,
+                            &media_duration,
+                            self.video_tracks,
+                            &self.tracks,
+                        ),
                     };
                     match result {
                         Ok(clips) => self.clips = clips,
@@ -3894,40 +7307,111 @@ impl KadrixApp {
                 }
             }
         }
-        if response.dragged() || hit_rects.iter().any(|(_, _, clip_response)| clip_response.dragged()) {
-            if let (Some(pointer), Some(drag)) = (ui.ctx().input(|input| input.pointer.interact_pos()), self.drag.clone().filter(|drag| matches!(drag.mode, DragMode::Move | DragMode::TrimStart | DragMode::TrimEnd))) {
+        if response.dragged()
+            || hit_rects
+                .iter()
+                .any(|(_, _, clip_response)| clip_response.dragged())
+        {
+            if let (Some(pointer), Some(drag)) = (
+                ui.ctx().input(|input| input.pointer.interact_pos()),
+                self.drag.clone().filter(|drag| {
+                    matches!(
+                        drag.mode,
+                        DragMode::Move | DragMode::TrimStart | DragMode::TrimEnd
+                    )
+                }),
+            ) {
                 let delta = (pointer.x - drag.pointer_x) as f64 / pps as f64;
-                let source_duration = self.clips.iter().find(|clip| clip.id == drag.clip_id)
+                let source_duration = self
+                    .clips
+                    .iter()
+                    .find(|clip| clip.id == drag.clip_id)
                     .and_then(|clip| self.media.iter().find(|asset| asset.id == clip.media_id))
-                    .map(|asset| asset.duration).unwrap_or(f64::MAX);
+                    .map(|asset| asset.duration)
+                    .unwrap_or(f64::MAX);
                 let mut moved_start = (drag.start + delta).max(0.0);
                 if self.snapping && matches!(drag.mode, DragMode::Move) {
                     let mut targets = vec![0.0, self.playhead];
-                    for other in self.clips.iter().filter(|clip| clip.id != drag.clip_id) { targets.extend([other.start, other.end()]); }
-                    if let Some(target) = targets.into_iter().min_by(|a, b| (a - moved_start).abs().total_cmp(&(b - moved_start).abs())) {
-                        if (target - moved_start).abs() < 0.12 { moved_start = target; }
+                    for other in self.clips.iter().filter(|clip| clip.id != drag.clip_id) {
+                        targets.extend([other.start, other.end()]);
+                    }
+                    if let Some(target) = targets
+                        .into_iter()
+                        .min_by(|a, b| (a - moved_start).abs().total_cmp(&(b - moved_start).abs()))
+                    {
+                        if (target - moved_start).abs() < 0.12 {
+                            moved_start = target;
+                        }
                     }
                 }
                 if let Some(current) = self.clips.iter().find(|clip| clip.id == drag.clip_id) {
                     let current_track = current.track;
-                    let is_video = clip_drag_is_video(self.media.iter().find(|asset| asset.id == current.media_id).map(|asset| asset.has_video), current_track, self.video_tracks);
+                    let is_video = clip_drag_is_video(
+                        self.media
+                            .iter()
+                            .find(|asset| asset.id == current.media_id)
+                            .map(|asset| asset.has_video),
+                        current_track,
+                        self.video_tracks,
+                    );
                     let target_track = if matches!(drag.mode, DragMode::Move) {
-                        let requested = (((pointer.y - rect.top() - ruler_h) / lane_h).floor() as isize).clamp(0, (track_count as isize - 1).max(0)) as usize;
-                        if is_video { requested.min(self.video_tracks.saturating_sub(1)) }
-                        else { self.video_tracks + requested.saturating_sub(self.video_tracks).min(self.audio_tracks.saturating_sub(1)) }
-                    } else { current_track };
-                    let (candidate_start, candidate_source_in, candidate_duration) = match drag.mode {
+                        let requested = (((pointer.y - rect.top() - ruler_h) / lane_h).floor()
+                            as isize)
+                            .clamp(0, (track_count as isize - 1).max(0))
+                            as usize;
+                        if is_video {
+                            requested.min(self.video_tracks.saturating_sub(1))
+                        } else {
+                            self.video_tracks
+                                + requested
+                                    .saturating_sub(self.video_tracks)
+                                    .min(self.audio_tracks.saturating_sub(1))
+                        }
+                    } else {
+                        current_track
+                    };
+                    let (candidate_start, candidate_source_in, candidate_duration) = match drag.mode
+                    {
                         DragMode::Move => (moved_start, drag.source_in, drag.duration),
-                        DragMode::TrimStart => drag_trim_start_values(drag.start, drag.source_in, drag.duration, current.speed, delta),
-                        DragMode::TrimEnd => drag_trim_end_values(drag.start, drag.source_in, drag.duration, current.speed, source_duration, delta),
+                        DragMode::TrimStart => drag_trim_start_values(
+                            drag.start,
+                            drag.source_in,
+                            drag.duration,
+                            current.speed,
+                            delta,
+                        ),
+                        DragMode::TrimEnd => drag_trim_end_values(
+                            drag.start,
+                            drag.source_in,
+                            drag.duration,
+                            current.speed,
+                            source_duration,
+                            delta,
+                        ),
                         // Сюда попадают только Move/Trim (см. фильтр выше);
                         // Roll/Slip/Slide обслуживаются baseline-блоком.
-                        DragMode::Roll | DragMode::Slip | DragMode::Slide => (drag.start, drag.source_in, drag.duration),
+                        DragMode::Roll | DragMode::Slip | DragMode::Slide => {
+                            (drag.start, drag.source_in, drag.duration)
+                        }
                     };
-                    if target_track == 0 && v1_clip_conflicts(&self.clips, drag.clip_id, candidate_start, candidate_duration) {
+                    if target_track == 0
+                        && v1_clip_conflicts(
+                            &self.clips,
+                            drag.clip_id,
+                            candidate_start,
+                            candidate_duration,
+                        )
+                    {
                         self.status = "Эта позиция недоступна: клипы V1 не могут перекрываться. Переместите указатель в свободное место или на V2/V3.".into();
                     } else {
-                        let drag_orig = DragSnapshot { start: drag.start, source_in: drag.source_in, duration: drag.duration, speed: current.speed, track: drag.track, source_duration };
+                        let drag_orig = DragSnapshot {
+                            start: drag.start,
+                            source_in: drag.source_in,
+                            duration: drag.duration,
+                            speed: current.speed,
+                            track: drag.track,
+                            source_duration,
+                        };
                         let mut linked_candidate: Option<(u64, f64, f64, f64, usize)> = None;
                         let mut linked_error: Option<String> = None;
                         if let Some((partner_id, partner_orig)) = drag.linked {
@@ -3945,14 +7429,25 @@ impl KadrixApp {
                         if let Some(error) = linked_error {
                             self.status = error;
                         } else {
-                            if let Some(clip) = self.clips.iter_mut().find(|clip| clip.id == drag.clip_id) {
+                            if let Some(clip) =
+                                self.clips.iter_mut().find(|clip| clip.id == drag.clip_id)
+                            {
                                 clip.track = target_track;
                                 clip.start = candidate_start;
                                 clip.source_in = candidate_source_in;
                                 clip.duration = candidate_duration;
                             }
-                            if let Some((partner_id, partner_start, partner_source_in, partner_duration, partner_track)) = linked_candidate {
-                                if let Some(partner) = self.clips.iter_mut().find(|clip| clip.id == partner_id) {
+                            if let Some((
+                                partner_id,
+                                partner_start,
+                                partner_source_in,
+                                partner_duration,
+                                partner_track,
+                            )) = linked_candidate
+                            {
+                                if let Some(partner) =
+                                    self.clips.iter_mut().find(|clip| clip.id == partner_id)
+                                {
                                     partner.track = partner_track;
                                     partner.start = partner_start;
                                     partner.source_in = partner_source_in;
@@ -3964,81 +7459,213 @@ impl KadrixApp {
                 }
             }
         }
-        if response.drag_stopped() || hit_rects.iter().any(|(_, _, clip_response)| clip_response.drag_stopped()) { self.drag = None; self.seek_timeline(); }
-        if let (Some(id), Some(pointer)) = (self.media_drag, ui.ctx().input(|input| input.pointer.hover_pos())) {
+        if response.drag_stopped()
+            || hit_rects
+                .iter()
+                .any(|(_, _, clip_response)| clip_response.drag_stopped())
+        {
+            self.drag = None;
+            self.seek_timeline();
+        }
+        if let (Some(id), Some(pointer)) = (
+            self.media_drag,
+            ui.ctx().input(|input| input.pointer.hover_pos()),
+        ) {
             if let Some(asset) = self.media.iter().find(|asset| asset.id == id) {
-                let layer = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("media-drag-ghost")));
-                let ghost = Rect::from_min_size(pointer + Vec2::new(16.0, 16.0), Vec2::new(210.0, 44.0));
+                let layer = ui.ctx().layer_painter(egui::LayerId::new(
+                    egui::Order::Tooltip,
+                    egui::Id::new("media-drag-ghost"),
+                ));
+                let ghost =
+                    Rect::from_min_size(pointer + Vec2::new(16.0, 16.0), Vec2::new(210.0, 44.0));
                 layer.rect_filled(ghost, 6.0, Color32::from_rgba_unmultiplied(28, 58, 52, 235));
-                layer.rect_stroke(ghost, 6.0, Stroke::new(1.5_f32, Color32::from_rgb(81, 228, 157)), egui::StrokeKind::Inside);
-                layer.text(ghost.left_center() + Vec2::new(10.0, -5.0), Align2::LEFT_CENTER, asset.name(), FontId::proportional(11.0), Color32::WHITE);
-                layer.text(ghost.left_center() + Vec2::new(10.0, 12.0), Align2::LEFT_CENTER, format!("{} сек", format_duration(asset.duration)), FontId::proportional(9.0), Color32::from_gray(190));
+                layer.rect_stroke(
+                    ghost,
+                    6.0,
+                    Stroke::new(1.5_f32, Color32::from_rgb(81, 228, 157)),
+                    egui::StrokeKind::Inside,
+                );
+                layer.text(
+                    ghost.left_center() + Vec2::new(10.0, -5.0),
+                    Align2::LEFT_CENTER,
+                    asset.name(),
+                    FontId::proportional(11.0),
+                    Color32::WHITE,
+                );
+                layer.text(
+                    ghost.left_center() + Vec2::new(10.0, 12.0),
+                    Align2::LEFT_CENTER,
+                    format!("{} сек", format_duration(asset.duration)),
+                    FontId::proportional(9.0),
+                    Color32::from_gray(190),
+                );
             }
         }
         if self.media_drag.is_none() {
-            if let (Some(path), Some(pointer)) = (self.pending_drag_path.as_ref(), ui.ctx().input(|input| input.pointer.hover_pos())) {
-                let layer = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("browser-drag-ghost")));
-                let ghost = Rect::from_min_size(pointer + Vec2::new(16.0, 16.0), Vec2::new(210.0, 44.0));
+            if let (Some(path), Some(pointer)) = (
+                self.pending_drag_path.as_ref(),
+                ui.ctx().input(|input| input.pointer.hover_pos()),
+            ) {
+                let layer = ui.ctx().layer_painter(egui::LayerId::new(
+                    egui::Order::Tooltip,
+                    egui::Id::new("browser-drag-ghost"),
+                ));
+                let ghost =
+                    Rect::from_min_size(pointer + Vec2::new(16.0, 16.0), Vec2::new(210.0, 44.0));
                 layer.rect_filled(ghost, 6.0, Color32::from_rgba_unmultiplied(28, 58, 52, 235));
-                layer.rect_stroke(ghost, 6.0, Stroke::new(1.5_f32, Color32::from_rgb(81, 228, 157)), egui::StrokeKind::Inside);
-                layer.text(ghost.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER, path.file_name().unwrap_or_default().to_string_lossy(), FontId::proportional(11.0), Color32::WHITE);
-                layer.text(ghost.left_center() + Vec2::new(10.0, 15.0), Align2::LEFT_CENTER, "Подготовка медиа…", FontId::proportional(9.0), Color32::from_gray(190));
+                layer.rect_stroke(
+                    ghost,
+                    6.0,
+                    Stroke::new(1.5_f32, Color32::from_rgb(81, 228, 157)),
+                    egui::StrokeKind::Inside,
+                );
+                layer.text(
+                    ghost.left_center() + Vec2::new(10.0, 0.0),
+                    Align2::LEFT_CENTER,
+                    path.file_name().unwrap_or_default().to_string_lossy(),
+                    FontId::proportional(11.0),
+                    Color32::WHITE,
+                );
+                layer.text(
+                    ghost.left_center() + Vec2::new(10.0, 15.0),
+                    Align2::LEFT_CENTER,
+                    "Подготовка медиа…",
+                    FontId::proportional(9.0),
+                    Color32::from_gray(190),
+                );
             }
         }
-        if response.clicked() || hit_rects.iter().any(|(_, _, clip_response)| clip_response.clicked()) {
-            if let Some(pointer) = ui.ctx().input(|input| input.pointer.interact_pos()).filter(|pointer| pointer.y >= rect.top() + ruler_h && pointer.x >= left) {
+        if response.clicked()
+            || hit_rects
+                .iter()
+                .any(|(_, _, clip_response)| clip_response.clicked())
+        {
+            if let Some(pointer) = ui
+                .ctx()
+                .input(|input| input.pointer.interact_pos())
+                .filter(|pointer| pointer.y >= rect.top() + ruler_h && pointer.x >= left)
+            {
                 self.playhead = timeline_time_at_x(pointer.x, left, self.timeline_offset, pps);
                 self.project_dirty = true;
-                if let Some((id, _, _)) = hit_rects.iter().find(|(_, clip_rect, _)| clip_rect.contains(pointer)) { self.selected_clip = Some(*id); }
+                if let Some((id, _, _)) = hit_rects
+                    .iter()
+                    .find(|(_, clip_rect, _)| clip_rect.contains(pointer))
+                {
+                    self.selected_clip = Some(*id);
+                }
                 self.seek_timeline();
             }
         }
     }
 
-    fn request_frame(&mut self, target: PreviewTarget, path: PathBuf, at: f64, grade: Option<ColorGrade>) {
+    fn request_frame(
+        &mut self,
+        target: PreviewTarget,
+        path: PathBuf,
+        at: f64,
+        grade: Option<ColorGrade>,
+    ) {
         let path = if target == PreviewTarget::Source {
-            self.media.iter().find(|asset| asset.path == path).map(|asset| self.preview_path_for(asset)).unwrap_or(path)
-        } else { path };
-        match target { PreviewTarget::Source => self.source_preview_error = None, PreviewTarget::Timeline => self.timeline_preview_error = None }
+            self.media
+                .iter()
+                .find(|asset| asset.path == path)
+                .map(|asset| self.preview_path_for(asset))
+                .unwrap_or(path)
+        } else {
+            path
+        };
+        match target {
+            PreviewTarget::Source => self.source_preview_error = None,
+            PreviewTarget::Timeline => self.timeline_preview_error = None,
+        }
         let generation = match target {
             PreviewTarget::Source => self.source_generation.fetch_add(1, Ordering::AcqRel) + 1,
             PreviewTarget::Timeline => self.timeline_generation.fetch_add(1, Ordering::AcqRel) + 1,
         };
-        self.frame_requests.push(FrameRequest { target, path, at, generation, grade, layers: Vec::new() });
+        self.frame_requests.push(FrameRequest {
+            target,
+            path,
+            at,
+            generation,
+            grade,
+            layers: Vec::new(),
+        });
     }
 
     fn request_timeline_composite(&mut self, at: f64, layers: Vec<PreviewLayer>) {
         self.timeline_preview_error = None;
         let generation = self.timeline_generation.fetch_add(1, Ordering::AcqRel) + 1;
         self.frame_requests.push(FrameRequest {
-            target: PreviewTarget::Timeline, path: PathBuf::new(), at, generation, grade: None, layers,
+            target: PreviewTarget::Timeline,
+            path: PathBuf::new(),
+            at,
+            generation,
+            grade: None,
+            layers,
         });
     }
 
     fn preview_transition_values(&self, clip: &Clip, at: f64) -> (f64, f64, f64, f64) {
-        let has_previous = self.clips.iter().any(|previous| previous.id != clip.id && previous.track == clip.track && (previous.end() - clip.start).abs() <= 0.02);
-        let fade_in = if clip.transition_in && has_previous { clip.transition_duration.min(clip.duration * 0.5).max(0.01) } else { 0.0 };
-        let fade_out = self.clips.iter().find(|next| next.track == clip.track && next.transition_in && (next.start - clip.end()).abs() <= 0.02)
-            .map(|next| next.transition_duration.min(clip.duration * 0.5).max(0.01)).unwrap_or(0.0);
+        let has_previous = self.clips.iter().any(|previous| {
+            previous.id != clip.id
+                && previous.track == clip.track
+                && (previous.end() - clip.start).abs() <= 0.02
+        });
+        let fade_in = if clip.transition_in && has_previous {
+            clip.transition_duration.min(clip.duration * 0.5).max(0.01)
+        } else {
+            0.0
+        };
+        let fade_out = self
+            .clips
+            .iter()
+            .find(|next| {
+                next.track == clip.track
+                    && next.transition_in
+                    && (next.start - clip.end()).abs() <= 0.02
+            })
+            .map(|next| next.transition_duration.min(clip.duration * 0.5).max(0.01))
+            .unwrap_or(0.0);
         let elapsed = (at - clip.start).max(0.0);
         let mut gain = 1.0_f64;
-        if fade_in > 0.0 && elapsed < fade_in { gain = gain.min((elapsed / fade_in).clamp(0.0, 1.0)); }
-        if fade_out > 0.0 && elapsed > clip.duration - fade_out { gain = gain.min(((clip.duration - elapsed) / fade_out).clamp(0.0, 1.0)); }
+        if fade_in > 0.0 && elapsed < fade_in {
+            gain = gain.min((elapsed / fade_in).clamp(0.0, 1.0));
+        }
+        if fade_out > 0.0 && elapsed > clip.duration - fade_out {
+            gain = gain.min(((clip.duration - elapsed) / fade_out).clamp(0.0, 1.0));
+        }
         (gain, fade_in, fade_out, elapsed)
     }
 
     fn seek_timeline(&mut self) {
-        if self.playing { self.stop_playback(); }
+        if self.playing {
+            self.stop_playback();
+        }
         self.active_preview = PreviewTarget::Timeline;
-        let mut layers: Vec<PreviewLayer> = self.clips.iter()
-            .filter(|clip| clip.track < self.video_tracks && self.playhead >= clip.start && self.playhead < clip.end() && media::video_track_visible(&self.tracks, clip.track, self.video_tracks))
+        let mut layers: Vec<PreviewLayer> = self
+            .clips
+            .iter()
+            .filter(|clip| {
+                clip.track < self.video_tracks
+                    && self.playhead >= clip.start
+                    && self.playhead < clip.end()
+                    && media::video_track_visible(&self.tracks, clip.track, self.video_tracks)
+            })
             .filter_map(|clip| {
-                let asset = self.media.iter().find(|asset| asset.id == clip.media_id && asset.has_video)?;
-                let (transition_gain, fade_in, fade_out, elapsed) = self.preview_transition_values(clip, self.playhead);
+                let asset = self
+                    .media
+                    .iter()
+                    .find(|asset| asset.id == clip.media_id && asset.has_video)?;
+                let (transition_gain, fade_in, fade_out, elapsed) =
+                    self.preview_transition_values(clip, self.playhead);
                 Some(PreviewLayer {
                     path: self.preview_path_for(asset),
                     source_at: clip.source_in + (self.playhead - clip.start) * clip.speed,
-                    clip: clip.clone(), transition_gain, fade_in, fade_out, elapsed,
+                    clip: clip.clone(),
+                    transition_gain,
+                    fade_in,
+                    fade_out,
+                    elapsed,
                 })
             })
             .collect();
@@ -4058,32 +7685,65 @@ impl KadrixApp {
         let label_width = TIMELINE_LABEL_WIDTH;
         let ruler_h = TIMELINE_RULER_HEIGHT;
         let track_count = self.video_tracks + self.audio_tracks;
-        if track_count == 0 || !rect.contains(pointer) || pointer.x < rect.left() + label_width || pointer.y < rect.top() + ruler_h { return None; }
-        let lane_h = timeline_lane_height(rect.height(), ruler_h, track_count, self.editor_settings.track_height);
-        let track = (((pointer.y - rect.top() - ruler_h) / lane_h).floor() as usize).min(track_count - 1);
+        if track_count == 0
+            || !rect.contains(pointer)
+            || pointer.x < rect.left() + label_width
+            || pointer.y < rect.top() + ruler_h
+        {
+            return None;
+        }
+        let lane_h = timeline_lane_height(
+            rect.height(),
+            ruler_h,
+            track_count,
+            self.editor_settings.track_height,
+        );
+        let track =
+            (((pointer.y - rect.top() - ruler_h) / lane_h).floor() as usize).min(track_count - 1);
         let pps = 9.0 * self.zoom;
-        let start = timeline_time_at_x(pointer.x, rect.left() + label_width, self.timeline_offset, pps);
+        let start = timeline_time_at_x(
+            pointer.x,
+            rect.left() + label_width,
+            self.timeline_offset,
+            pps,
+        );
         Some((track, start))
     }
 
     fn choose_relink_file(&mut self, id: u64) {
-        if self.relinking_media.is_some() { return; }
+        if self.relinking_media.is_some() {
+            return;
+        }
         self.relinking_media = Some(id);
         let tx = self.events_tx.clone();
         let repaint = self.repaint_context.clone();
         thread::spawn(move || {
-            let result = rfd::FileDialog::new().pick_file().map(|path| media::probe(id, path));
+            let result = rfd::FileDialog::new()
+                .pick_file()
+                .map(|path| media::probe(id, path));
             let _ = tx.send(AppEvent::MediaRelinked(id, result));
             wake_gui(&repaint);
         });
     }
 
     fn draw_transition_dialog(&mut self, ctx: &egui::Context) {
-        let Some(target_id) = self.transition_target else { return; };
-        let Some(next) = self.clips.iter().find(|clip| clip.id == target_id).cloned() else { self.transition_target = None; return; };
-        let previous = self.clips.iter().filter(|clip| clip.track == next.track && (clip.end() - next.start).abs() <= 0.02)
-            .max_by(|left, right| left.start.total_cmp(&right.start)).cloned();
-        let Some(previous) = previous else { self.transition_target = None; return; };
+        let Some(target_id) = self.transition_target else {
+            return;
+        };
+        let Some(next) = self.clips.iter().find(|clip| clip.id == target_id).cloned() else {
+            self.transition_target = None;
+            return;
+        };
+        let previous = self
+            .clips
+            .iter()
+            .filter(|clip| clip.track == next.track && (clip.end() - next.start).abs() <= 0.02)
+            .max_by(|left, right| left.start.total_cmp(&right.start))
+            .cloned();
+        let Some(previous) = previous else {
+            self.transition_target = None;
+            return;
+        };
         let max_duration = (previous.duration.min(next.duration) * 0.5).clamp(0.05, 2.0);
         let mut duration = next.transition_duration.clamp(0.05, max_duration);
         let mut open = true;
@@ -4106,7 +7766,9 @@ impl KadrixApp {
                 });
                 ui.label(egui::RichText::new("Эффект сохраняется в проекте и применяется в предпросмотре и при экспорте MP4.").size(10.0).color(Color32::from_gray(145)));
             });
-        if close_clicked { open = false; }
+        if close_clicked {
+            open = false;
+        }
         if let Some(enabled) = action {
             self.remember_edit();
             if let Some(clip) = self.clips.iter_mut().find(|clip| clip.id == target_id) {
@@ -4114,7 +7776,11 @@ impl KadrixApp {
                 clip.transition_duration = duration;
             }
             self.project_dirty = true;
-            self.status = if enabled { "Переход добавлен.".into() } else { "Переход удалён.".into() };
+            self.status = if enabled {
+                "Переход добавлен.".into()
+            } else {
+                "Переход удалён.".into()
+            };
             self.seek_timeline();
             self.transition_target = None;
         } else if !open {
@@ -4123,7 +7789,9 @@ impl KadrixApp {
     }
 
     fn draw_missing_media_dialog(&mut self, ctx: &egui::Context) {
-        let Some((id, path)) = self.missing_media.first().cloned() else { return; };
+        let Some((id, path)) = self.missing_media.first().cloned() else {
+            return;
+        };
         egui::Window::new("Нужно найти исходный файл")
             .collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
@@ -4147,11 +7815,21 @@ impl KadrixApp {
         let start_dir = self.browser_path.clone();
         thread::spawn(move || {
             let mut dialog = rfd::FileDialog::new();
-            if start_dir.is_dir() { dialog = dialog.set_directory(&start_dir); }
+            if start_dir.is_dir() {
+                dialog = dialog.set_directory(&start_dir);
+            }
             let paths = dialog
-                .add_filter("Видео и аудио", &["mp4", "mov", "mkv", "webm", "avi", "mpeg", "mpg", "m4v", "mp3", "wav", "flac", "aac", "m4a", "ogg", "opus"])
+                .add_filter(
+                    "Видео и аудио",
+                    &[
+                        "mp4", "mov", "mkv", "webm", "avi", "mpeg", "mpg", "m4v", "mp3", "wav",
+                        "flac", "aac", "m4a", "ogg", "opus",
+                    ],
+                )
                 .pick_files();
-            if let Some(paths) = paths { let _ = tx.send(AppEvent::Files(paths)); }
+            if let Some(paths) = paths {
+                let _ = tx.send(AppEvent::Files(paths));
+            }
             wake_gui(&repaint);
         });
     }
@@ -4162,8 +7840,12 @@ impl KadrixApp {
         let start_dir = self.browser_path.clone();
         thread::spawn(move || {
             let mut dialog = rfd::FileDialog::new();
-            if start_dir.is_dir() { dialog = dialog.set_directory(&start_dir); }
-            if let Some(path) = dialog.pick_folder() { let _ = tx.send(AppEvent::ImportMediaFolder(path)); }
+            if start_dir.is_dir() {
+                dialog = dialog.set_directory(&start_dir);
+            }
+            if let Some(path) = dialog.pick_folder() {
+                let _ = tx.send(AppEvent::ImportMediaFolder(path));
+            }
             wake_gui(&repaint);
         });
     }
@@ -4171,14 +7853,31 @@ impl KadrixApp {
     fn probe_paths(&mut self, paths: Vec<PathBuf>) {
         let mut queued = 0usize;
         for path in paths.into_iter().take(64) {
-            if !path.is_file() || self.media.iter().any(|asset| asset.path == path) || !self.probing_paths.insert(path.clone()) { continue; }
+            if !path.is_file()
+                || self.media.iter().any(|asset| asset.path == path)
+                || !self.probing_paths.insert(path.clone())
+            {
+                continue;
+            }
             let id = self.next_id;
-            match self.background_tasks.try_send(BackgroundTask::Probe(id, path.clone())) {
-                Ok(()) => { self.next_id = self.next_id.saturating_add(1); queued += 1; }
-                Err(_) => { self.probing_paths.remove(&path); self.status = "Очередь импорта заполнена. Подождите завершения анализа.".into(); break; }
+            match self
+                .background_tasks
+                .try_send(BackgroundTask::Probe(id, path.clone()))
+            {
+                Ok(()) => {
+                    self.next_id = self.next_id.saturating_add(1);
+                    queued += 1;
+                }
+                Err(_) => {
+                    self.probing_paths.remove(&path);
+                    self.status = "Очередь импорта заполнена. Подождите завершения анализа.".into();
+                    break;
+                }
             }
         }
-        if queued > 0 { self.status = format!("Анализируем {queued} файл(ов) в фоне…"); }
+        if queued > 0 {
+            self.status = format!("Анализируем {queued} файл(ов) в фоне…");
+        }
     }
 
     fn flush_project_save(&mut self) -> bool {
@@ -4190,10 +7889,17 @@ impl KadrixApp {
         }
         self.saving_project = false;
         self.project_save_queued = false;
-        if !self.project_dirty && !had_pending_save { return true; }
-        if self.active_project_path.is_none() && !self.project_dirty { return true; }
+        if !self.project_dirty && !had_pending_save {
+            return true;
+        }
+        if self.active_project_path.is_none() && !self.project_dirty {
+            return true;
+        }
 
-        let path = self.active_project_path.clone().unwrap_or_else(|| project_path_for_name(&self.project_name));
+        let path = self
+            .active_project_path
+            .clone()
+            .unwrap_or_else(|| project_path_for_name(&self.project_name));
         self.active_project_path = Some(path.clone());
         let document = self.project_document();
         let thumbnail = Some(self.timeline_rgba.clone().unwrap_or_default());
@@ -4222,7 +7928,10 @@ impl KadrixApp {
             let _ = worker.join();
             self.completed_project_save_id = self.completed_project_save_id.max(save_id);
         }
-        let path = self.active_project_path.clone().unwrap_or_else(|| project_path_for_name(&self.project_name));
+        let path = self
+            .active_project_path
+            .clone()
+            .unwrap_or_else(|| project_path_for_name(&self.project_name));
         self.active_project_path = Some(path.clone());
         self.last_autosave = Instant::now();
         self.saving_project = true;
@@ -4235,7 +7944,8 @@ impl KadrixApp {
         let tx = self.events_tx.clone();
         let repaint = self.repaint_context.clone();
         let worker = thread::spawn(move || {
-            let result = write_project_files(&path, &document, thumbnail).map(|_| format!("Проект сохранён: {}", path.display()));
+            let result = write_project_files(&path, &document, thumbnail)
+                .map(|_| format!("Проект сохранён: {}", path.display()));
             let _ = tx.send(AppEvent::ProjectSaved(save_id, result));
             wake_gui(&repaint);
         });
@@ -4243,29 +7953,57 @@ impl KadrixApp {
     }
 
     fn project_document(&self) -> ProjectDocument {
-        ProjectDocument { version: 5, name: self.project_name.clone(), media: self.media.clone(), clips: self.clips.clone(), markers: self.markers.clone(), video_tracks: self.video_tracks, audio_tracks: self.audio_tracks, tracks: self.tracks.clone(), use_proxies: self.use_proxies, width: self.width, height: self.height, fps: self.fps, playhead: self.playhead }
+        ProjectDocument {
+            version: 5,
+            name: self.project_name.clone(),
+            media: self.media.clone(),
+            clips: self.clips.clone(),
+            markers: self.markers.clone(),
+            video_tracks: self.video_tracks,
+            audio_tracks: self.audio_tracks,
+            tracks: self.tracks.clone(),
+            use_proxies: self.use_proxies,
+            width: self.width,
+            height: self.height,
+            fps: self.fps,
+            playhead: self.playhead,
+        }
     }
 
     fn open_project(&mut self) {
-        if self.project_open_in_flight { return; }
-        if self.screen == AppScreen::Editor && !self.flush_project_save() { return; }
+        if self.project_open_in_flight {
+            return;
+        }
+        if self.screen == AppScreen::Editor && !self.flush_project_save() {
+            return;
+        }
         self.project_open_in_flight = true;
         let tx = self.events_tx.clone();
         let repaint = self.repaint_context.clone();
         thread::spawn(move || {
-            let result = rfd::FileDialog::new().add_filter("Проект Kadrix", &["json", "kadrix"]).pick_file()
+            let result = rfd::FileDialog::new()
+                .add_filter("Проект Kadrix", &["json", "kadrix"])
+                .pick_file()
                 .map(|path| read_project_document(&path).map(|document| (document, path)));
             match result {
-                Some(result) => { let _ = tx.send(AppEvent::ProjectLoaded(result)); }
-                None => { let _ = tx.send(AppEvent::ProjectOpenCancelled); }
+                Some(result) => {
+                    let _ = tx.send(AppEvent::ProjectLoaded(result));
+                }
+                None => {
+                    let _ = tx.send(AppEvent::ProjectOpenCancelled);
+                }
             }
             wake_gui(&repaint);
         });
     }
 
     fn open_project_path(&mut self, path: PathBuf) {
-        if self.project_open_in_flight { return; }
-        if self.screen == AppScreen::Editor && !self.flush_project_save() { return; }
+        if self.project_open_in_flight {
+            return;
+        }
+        if self.screen == AppScreen::Editor && !self.flush_project_save() {
+            return;
+        }
         self.project_open_in_flight = true;
         let tx = self.events_tx.clone();
         let repaint = self.repaint_context.clone();
@@ -4280,13 +8018,37 @@ impl KadrixApp {
         self.missing_media.clear();
         self.project_name = "Новый проект".into();
         self.active_project_path = Some(unique_project_path(&self.project_name));
-        self.media.clear(); self.clips.clear(); self.markers.clear(); self.next_id = 1;
-        self.media_thumbnails.clear(); self.clear_timeline_thumbnail_cache(None); self.thumbnail_order.clear(); self.thumbnail_waiting.clear(); self.pending_thumbnail_ids.clear();
-        self.media_waveforms.clear(); self.waveform_waiting.clear(); self.pending_waveform_ids.clear();
-        self.selected_media = None; self.selected_clip = None; self.active_preview = PreviewTarget::Timeline; self.timeline_texture = None; self.timeline_rgba = None;
-        self.playhead = 0.0; self.timeline_offset = 0.0; self.video_tracks = 1; self.audio_tracks = 1; self.tracks = vec![TrackControl::default(), TrackControl::default()]; self.use_proxies = false; self.edit_mode = EditMode::Overwrite; self.trim_tool = TrimTool::Selection;
-        self.width = 1920; self.height = 1080; self.fps = 24;
-        self.undo_stack.clear(); self.redo_stack.clear(); self.last_coalesced_edit = None;
+        self.media.clear();
+        self.clips.clear();
+        self.markers.clear();
+        self.next_id = 1;
+        self.media_thumbnails.clear();
+        self.clear_timeline_thumbnail_cache(None);
+        self.thumbnail_order.clear();
+        self.thumbnail_waiting.clear();
+        self.pending_thumbnail_ids.clear();
+        self.media_waveforms.clear();
+        self.waveform_waiting.clear();
+        self.pending_waveform_ids.clear();
+        self.selected_media = None;
+        self.selected_clip = None;
+        self.active_preview = PreviewTarget::Timeline;
+        self.timeline_texture = None;
+        self.timeline_rgba = None;
+        self.playhead = 0.0;
+        self.timeline_offset = 0.0;
+        self.video_tracks = 1;
+        self.audio_tracks = 1;
+        self.tracks = vec![TrackControl::default(), TrackControl::default()];
+        self.use_proxies = false;
+        self.edit_mode = EditMode::Overwrite;
+        self.trim_tool = TrimTool::Selection;
+        self.width = 1920;
+        self.height = 1080;
+        self.fps = 24;
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+        self.last_coalesced_edit = None;
         self.last_autosave = Instant::now();
         self.project_dirty = false;
         self.status = "Новый проект готов к монтажу.".into();
@@ -4295,17 +8057,45 @@ impl KadrixApp {
 
     fn create_configured_project(&mut self) {
         self.missing_media.clear();
-        let presets = [(1920,1080), (3840,2160), (1080,1920), (1080,1080)];
-        let (width,height) = presets[self.create_preset.min(presets.len()-1)];
+        let presets = [(1920, 1080), (3840, 2160), (1080, 1920), (1080, 1080)];
+        let (width, height) = presets[self.create_preset.min(presets.len() - 1)];
         let name = self.create_project_name.trim();
-        self.project_name = if name.is_empty() { "Новый проект".into() } else { name.to_owned() };
-        self.width = width; self.height = height; self.fps = self.create_fps;
-        self.media.clear(); self.clips.clear(); self.markers.clear(); self.next_id = 1;
-        self.media_thumbnails.clear(); self.clear_timeline_thumbnail_cache(None); self.thumbnail_order.clear(); self.thumbnail_waiting.clear(); self.pending_thumbnail_ids.clear();
-        self.media_waveforms.clear(); self.waveform_waiting.clear(); self.pending_waveform_ids.clear();
-        self.selected_media = None; self.selected_clip = None; self.active_preview = PreviewTarget::Timeline; self.timeline_texture = None; self.timeline_rgba = None;
-        self.playhead = 0.0; self.timeline_offset = 0.0; self.video_tracks = 1; self.audio_tracks = 1; self.tracks = vec![TrackControl::default(), TrackControl::default()]; self.use_proxies = false; self.edit_mode = EditMode::Overwrite; self.trim_tool = TrimTool::Selection;
-        self.undo_stack.clear(); self.redo_stack.clear(); self.last_coalesced_edit = None;
+        self.project_name = if name.is_empty() {
+            "Новый проект".into()
+        } else {
+            name.to_owned()
+        };
+        self.width = width;
+        self.height = height;
+        self.fps = self.create_fps;
+        self.media.clear();
+        self.clips.clear();
+        self.markers.clear();
+        self.next_id = 1;
+        self.media_thumbnails.clear();
+        self.clear_timeline_thumbnail_cache(None);
+        self.thumbnail_order.clear();
+        self.thumbnail_waiting.clear();
+        self.pending_thumbnail_ids.clear();
+        self.media_waveforms.clear();
+        self.waveform_waiting.clear();
+        self.pending_waveform_ids.clear();
+        self.selected_media = None;
+        self.selected_clip = None;
+        self.active_preview = PreviewTarget::Timeline;
+        self.timeline_texture = None;
+        self.timeline_rgba = None;
+        self.playhead = 0.0;
+        self.timeline_offset = 0.0;
+        self.video_tracks = 1;
+        self.audio_tracks = 1;
+        self.tracks = vec![TrackControl::default(), TrackControl::default()];
+        self.use_proxies = false;
+        self.edit_mode = EditMode::Overwrite;
+        self.trim_tool = TrimTool::Selection;
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+        self.last_coalesced_edit = None;
         self.active_project_path = Some(unique_project_path(&self.project_name));
         self.screen = AppScreen::Editor;
         self.create_project_open = false;
@@ -4315,8 +8105,11 @@ impl KadrixApp {
     }
 
     fn return_to_projects(&mut self, ctx: &egui::Context) {
-        if !self.flush_project_save() { return; }
-        self.stop_playback(); self.stop_source_playback();
+        if !self.flush_project_save() {
+            return;
+        }
+        self.stop_playback();
+        self.stop_source_playback();
         self.screen = AppScreen::Projects;
         self.projects_loaded = false;
         self.refresh_project_cards(ctx);
@@ -4324,14 +8117,17 @@ impl KadrixApp {
 
     fn has_exportable_video(&self) -> bool {
         self.clips.iter().any(|clip| {
-            clip.track < self.video_tracks && self.media.iter().any(|asset| {
-                asset.id == clip.media_id && asset.has_video && asset.path.is_file()
-            })
+            clip.track < self.video_tracks
+                && self.media.iter().any(|asset| {
+                    asset.id == clip.media_id && asset.has_video && asset.path.is_file()
+                })
         })
     }
 
     fn choose_export(&mut self) {
-        if self.exporting || self.export_choosing || self.pending_export_path.is_some() { return; }
+        if self.exporting || self.export_choosing || self.pending_export_path.is_some() {
+            return;
+        }
         if !self.has_exportable_video() {
             self.status = "Добавьте доступный видеоклип на дорожку V1–V3 перед экспортом.".into();
             return;
@@ -4341,18 +8137,24 @@ impl KadrixApp {
         let tx = self.events_tx.clone();
         let repaint = self.repaint_context.clone();
         thread::spawn(move || {
-            let path = rfd::FileDialog::new().add_filter("Видео MP4", &["mp4"]).set_file_name("kadrix-export.mp4").save_file();
+            let path = rfd::FileDialog::new()
+                .add_filter("Видео MP4", &["mp4"])
+                .set_file_name("kadrix-export.mp4")
+                .save_file();
             let _ = tx.send(AppEvent::ExportPathSelected(path));
             wake_gui(&repaint);
         });
     }
 
     fn draw_export_overwrite_dialog(&mut self, ctx: &egui::Context) {
-        let Some(path) = self.pending_export_path.clone() else { return; };
+        let Some(path) = self.pending_export_path.clone() else {
+            return;
+        };
         let mut action = None;
         egui::Window::new("Подтвердить замену файла")
             .id(egui::Id::new("export-overwrite-confirmation"))
-            .collapsible(false).resizable(false)
+            .collapsible(false)
+            .resizable(false)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
                 ui.set_min_width(400.0);
@@ -4360,8 +8162,12 @@ impl KadrixApp {
                 ui.label(egui::RichText::new(path.display().to_string()).strong());
                 ui.label("Заменить его только после успешного завершения нового экспорта?");
                 ui.horizontal(|ui| {
-                    if ui.button("Заменить после экспорта").clicked() { action = Some(true); }
-                    if ui.button("Отмена").clicked() { action = Some(false); }
+                    if ui.button("Заменить после экспорта").clicked() {
+                        action = Some(true);
+                    }
+                    if ui.button("Отмена").clicked() {
+                        action = Some(false);
+                    }
                 });
             });
         if let Some(approved) = action {
@@ -4375,7 +8181,9 @@ impl KadrixApp {
     }
 
     fn start_export_to(&mut self, path: PathBuf) {
-        if self.exporting { return; }
+        if self.exporting {
+            return;
+        }
         if path.is_dir() {
             self.status = "Не удалось начать экспорт: выбрана папка вместо файла.".into();
             return;
@@ -4383,7 +8191,9 @@ impl KadrixApp {
         self.exporting = true;
         self.last_export_path = None;
         self.export_cancel.store(false, Ordering::Release);
-        if let Ok(mut progress) = self.export_progress.lock() { *progress = 0.0; }
+        if let Ok(mut progress) = self.export_progress.lock() {
+            *progress = 0.0;
+        }
         self.status = "Подготовка MP4-экспорта…".into();
         let clips = self.clips.clone();
         let assets = self.media.clone();
@@ -4401,10 +8211,27 @@ impl KadrixApp {
             let _ = tx.send(AppEvent::ExportStarted);
             wake_gui(&repaint);
             let progress_slot = export_progress.clone();
-            let progress_callback: Arc<dyn Fn(f64) + Send + Sync> = Arc::new(move |fraction: f64| {
-                if let Ok(mut exported) = progress_slot.lock() { *exported = fraction; }
-            });
-            let result = media::render_mp4(&clips, &assets, width, height, fps, video_tracks, audio_tracks, &tracks, render_profile, &path, process_slot, cancel, progress_callback);
+            let progress_callback: Arc<dyn Fn(f64) + Send + Sync> =
+                Arc::new(move |fraction: f64| {
+                    if let Ok(mut exported) = progress_slot.lock() {
+                        *exported = fraction;
+                    }
+                });
+            let result = media::render_mp4(
+                &clips,
+                &assets,
+                width,
+                height,
+                fps,
+                video_tracks,
+                audio_tracks,
+                &tracks,
+                render_profile,
+                &path,
+                process_slot,
+                cancel,
+                progress_callback,
+            );
             let output_path = result.is_ok().then_some(path);
             let _ = tx.send(AppEvent::ExportFinished(result, output_path));
             wake_gui(&repaint);
@@ -4413,65 +8240,183 @@ impl KadrixApp {
     }
 
     fn shortcut_pressed(&self, ctx: &egui::Context, command: &str) -> bool {
-        let Some(binding) = self.editor_settings.shortcuts.iter().find(|binding| binding.command == command) else { return false; };
-        let active_context = user_settings::command(command).map(|item| item.context).unwrap_or("Общее");
+        let Some(binding) = self
+            .editor_settings
+            .shortcuts
+            .iter()
+            .find(|binding| binding.command == command)
+        else {
+            return false;
+        };
+        let active_context = user_settings::command(command)
+            .map(|item| item.context)
+            .unwrap_or("Общее");
         if (active_context == "Источник" && self.active_preview != PreviewTarget::Source)
-            || (active_context == "Таймлайн" && self.active_preview != PreviewTarget::Timeline) { return false; }
-        let Some(key) = shortcut_key(&binding.key) else { return false; };
+            || (active_context == "Таймлайн" && self.active_preview != PreviewTarget::Timeline)
+        {
+            return false;
+        }
+        let Some(key) = shortcut_key(&binding.key) else {
+            return false;
+        };
         ctx.input(|input| {
             let control = input.modifiers.ctrl || input.modifiers.command;
-            input.key_pressed(key) && user_settings::binding_matches(binding, &format!("{key:?}"), control, input.modifiers.shift, input.modifiers.alt)
+            input.key_pressed(key)
+                && user_settings::binding_matches(
+                    binding,
+                    &format!("{key:?}"),
+                    control,
+                    input.modifiers.shift,
+                    input.modifiers.alt,
+                )
         })
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
-        if !user_settings::dispatch_allowed(ctx.wants_keyboard_input(), false) { return; }
-        if self.settings_window_open {
-            if ctx.input(|input| input.key_pressed(egui::Key::F1)) { self.settings_window_open = false; }
+        if !user_settings::dispatch_allowed(ctx.wants_keyboard_input(), false) {
             return;
         }
-        let modal_open = self.create_project_open || self.rename_project.is_some() || self.delete_project.is_some()
-            || self.transition_target.is_some() || self.export_choosing || self.pending_export_path.is_some()
-            || self.project_load_error.is_some() || self.relinking_media.is_some() || self.project_open_in_flight
+        if self.settings_window_open {
+            if ctx.input(|input| input.key_pressed(egui::Key::F1)) {
+                self.settings_window_open = false;
+            }
+            return;
+        }
+        let modal_open = self.create_project_open
+            || self.rename_project.is_some()
+            || self.delete_project.is_some()
+            || self.transition_target.is_some()
+            || self.export_choosing
+            || self.pending_export_path.is_some()
+            || self.project_load_error.is_some()
+            || self.relinking_media.is_some()
+            || self.project_open_in_flight
             || !self.missing_media.is_empty();
-        if !user_settings::dispatch_allowed(false, modal_open) { return; }
-        if ctx.input(|input| input.key_pressed(egui::Key::F1)) { self.settings_window_open = true; return; }
-        if self.shortcut_pressed(ctx, "save_project") { self.save_project(); }
-        if self.shortcut_pressed(ctx, "import_media") { self.choose_media(); }
-        if self.shortcut_pressed(ctx, "play_pause") { self.toggle_active_playback(); }
-        if self.shortcut_pressed(ctx, "mark_in") { self.source_in = self.source_playhead; }
+        if !user_settings::dispatch_allowed(false, modal_open) {
+            return;
+        }
+        if ctx.input(|input| input.key_pressed(egui::Key::F1)) {
+            self.settings_window_open = true;
+            return;
+        }
+        if self.shortcut_pressed(ctx, "save_project") {
+            self.save_project();
+        }
+        if self.shortcut_pressed(ctx, "import_media") {
+            self.choose_media();
+        }
+        if self.shortcut_pressed(ctx, "play_pause") {
+            self.toggle_active_playback();
+        }
+        if self.shortcut_pressed(ctx, "mark_in") {
+            self.source_in = self.source_playhead;
+        }
         if self.shortcut_pressed(ctx, "mark_out") {
-            if let Some(asset) = self.selected_media.and_then(|id| self.media.iter().find(|asset| asset.id == id)) {
-                self.source_out = self.source_playhead.max(self.source_in + 0.05).min(asset.duration);
+            if let Some(asset) = self
+                .selected_media
+                .and_then(|id| self.media.iter().find(|asset| asset.id == id))
+            {
+                self.source_out = self
+                    .source_playhead
+                    .max(self.source_in + 0.05)
+                    .min(asset.duration);
             }
         }
-        if self.shortcut_pressed(ctx, "timeline_start") { self.stop_playback(); self.playhead = 0.0; self.timeline_offset = 0.0; self.project_dirty = true; self.seek_timeline(); }
-        if self.shortcut_pressed(ctx, "timeline_end") { self.stop_playback(); self.playhead = self.timeline_duration(); self.project_dirty = true; self.seek_timeline(); }
-        if self.shortcut_pressed(ctx, "frame_back") { self.stop_playback(); self.playhead = (self.playhead - 1.0 / self.fps.max(1) as f64).max(0.0); self.project_dirty = true; self.seek_timeline(); }
-        if self.shortcut_pressed(ctx, "frame_forward") { self.stop_playback(); self.playhead += 1.0 / self.fps.max(1) as f64; self.project_dirty = true; self.seek_timeline(); }
-        if self.shortcut_pressed(ctx, "split_clip") { self.split_selected(); }
-        if self.shortcut_pressed(ctx, "ripple_delete") { self.ripple_delete_selected(); }
-        else if self.shortcut_pressed(ctx, "delete_clip") { self.delete_selected(); }
-        if self.shortcut_pressed(ctx, "trim_start") { self.ripple_trim_start(); }
-        if self.shortcut_pressed(ctx, "trim_end") { self.ripple_trim_end(); }
-        if self.shortcut_pressed(ctx, "toggle_snap") { self.snapping = !self.snapping; }
-        if self.shortcut_pressed(ctx, "edit_mode_insert") { self.edit_mode = EditMode::Insert; self.status = "Режим размещения: Insert — новые клипы раздвигают затронутые дорожки в точке курсора.".into(); }
-        if self.shortcut_pressed(ctx, "edit_mode_overwrite") { self.edit_mode = EditMode::Overwrite; self.status = "Режим размещения: Overwrite — новые клипы заменяют диапазон на затронутых дорожках.".into(); }
-        if self.shortcut_pressed(ctx, "tool_selection") { self.trim_tool = TrimTool::Selection; }
-        if self.shortcut_pressed(ctx, "tool_roll") { self.trim_tool = TrimTool::Roll; }
-        if self.shortcut_pressed(ctx, "tool_slip") { self.trim_tool = TrimTool::Slip; }
-        if self.shortcut_pressed(ctx, "tool_slide") { self.trim_tool = TrimTool::Slide; }
-        if self.shortcut_pressed(ctx, "roll_prev") { self.apply_trim_delta(TrimTool::Roll, -1); }
-        if self.shortcut_pressed(ctx, "roll_next") { self.apply_trim_delta(TrimTool::Roll, 1); }
-        if self.shortcut_pressed(ctx, "slip_prev") { self.apply_trim_delta(TrimTool::Slip, -1); }
-        if self.shortcut_pressed(ctx, "slip_next") { self.apply_trim_delta(TrimTool::Slip, 1); }
-        if self.shortcut_pressed(ctx, "slide_prev") { self.apply_trim_delta(TrimTool::Slide, -1); }
-        if self.shortcut_pressed(ctx, "slide_next") { self.apply_trim_delta(TrimTool::Slide, 1); }
-        if self.shortcut_pressed(ctx, "add_marker") { self.add_marker(); }
-        if self.shortcut_pressed(ctx, "undo") { self.undo(); }
-        if self.shortcut_pressed(ctx, "redo") { self.redo(); }
-        if self.shortcut_pressed(ctx, "zoom_in") { self.zoom = (self.zoom * 1.15).min(20.0); }
-        if self.shortcut_pressed(ctx, "zoom_out") { self.zoom = (self.zoom / 1.15).max(0.25); }
+        if self.shortcut_pressed(ctx, "timeline_start") {
+            self.stop_playback();
+            self.playhead = 0.0;
+            self.timeline_offset = 0.0;
+            self.project_dirty = true;
+            self.seek_timeline();
+        }
+        if self.shortcut_pressed(ctx, "timeline_end") {
+            self.stop_playback();
+            self.playhead = self.timeline_duration();
+            self.project_dirty = true;
+            self.seek_timeline();
+        }
+        if self.shortcut_pressed(ctx, "frame_back") {
+            self.stop_playback();
+            self.playhead = (self.playhead - 1.0 / self.fps.max(1) as f64).max(0.0);
+            self.project_dirty = true;
+            self.seek_timeline();
+        }
+        if self.shortcut_pressed(ctx, "frame_forward") {
+            self.stop_playback();
+            self.playhead += 1.0 / self.fps.max(1) as f64;
+            self.project_dirty = true;
+            self.seek_timeline();
+        }
+        if self.shortcut_pressed(ctx, "split_clip") {
+            self.split_selected();
+        }
+        if self.shortcut_pressed(ctx, "ripple_delete") {
+            self.ripple_delete_selected();
+        } else if self.shortcut_pressed(ctx, "delete_clip") {
+            self.delete_selected();
+        }
+        if self.shortcut_pressed(ctx, "trim_start") {
+            self.ripple_trim_start();
+        }
+        if self.shortcut_pressed(ctx, "trim_end") {
+            self.ripple_trim_end();
+        }
+        if self.shortcut_pressed(ctx, "toggle_snap") {
+            self.snapping = !self.snapping;
+        }
+        if self.shortcut_pressed(ctx, "edit_mode_insert") {
+            self.edit_mode = EditMode::Insert;
+            self.status = "Режим размещения: Insert — новые клипы раздвигают затронутые дорожки в точке курсора.".into();
+        }
+        if self.shortcut_pressed(ctx, "edit_mode_overwrite") {
+            self.edit_mode = EditMode::Overwrite;
+            self.status = "Режим размещения: Overwrite — новые клипы заменяют диапазон на затронутых дорожках.".into();
+        }
+        if self.shortcut_pressed(ctx, "tool_selection") {
+            self.trim_tool = TrimTool::Selection;
+        }
+        if self.shortcut_pressed(ctx, "tool_roll") {
+            self.trim_tool = TrimTool::Roll;
+        }
+        if self.shortcut_pressed(ctx, "tool_slip") {
+            self.trim_tool = TrimTool::Slip;
+        }
+        if self.shortcut_pressed(ctx, "tool_slide") {
+            self.trim_tool = TrimTool::Slide;
+        }
+        if self.shortcut_pressed(ctx, "roll_prev") {
+            self.apply_trim_delta(TrimTool::Roll, -1);
+        }
+        if self.shortcut_pressed(ctx, "roll_next") {
+            self.apply_trim_delta(TrimTool::Roll, 1);
+        }
+        if self.shortcut_pressed(ctx, "slip_prev") {
+            self.apply_trim_delta(TrimTool::Slip, -1);
+        }
+        if self.shortcut_pressed(ctx, "slip_next") {
+            self.apply_trim_delta(TrimTool::Slip, 1);
+        }
+        if self.shortcut_pressed(ctx, "slide_prev") {
+            self.apply_trim_delta(TrimTool::Slide, -1);
+        }
+        if self.shortcut_pressed(ctx, "slide_next") {
+            self.apply_trim_delta(TrimTool::Slide, 1);
+        }
+        if self.shortcut_pressed(ctx, "add_marker") {
+            self.add_marker();
+        }
+        if self.shortcut_pressed(ctx, "undo") {
+            self.undo();
+        }
+        if self.shortcut_pressed(ctx, "redo") {
+            self.redo();
+        }
+        if self.shortcut_pressed(ctx, "zoom_in") {
+            self.zoom = (self.zoom * 1.15).min(20.0);
+        }
+        if self.shortcut_pressed(ctx, "zoom_out") {
+            self.zoom = (self.zoom / 1.15).max(0.25);
+        }
         if self.shortcut_pressed(ctx, "fit_timeline") {
             self.timeline_offset = 0.0;
             let duration = self.timeline_duration().max(1.0);
@@ -4479,8 +8424,24 @@ impl KadrixApp {
         }
     }
 
-    fn edit_snapshot(&self) -> (Vec<Clip>, Vec<TimelineMarker>, Option<u64>, usize, usize, Vec<TrackControl>) {
-        (self.clips.clone(), self.markers.clone(), self.selected_clip, self.video_tracks, self.audio_tracks, self.tracks.clone())
+    fn edit_snapshot(
+        &self,
+    ) -> (
+        Vec<Clip>,
+        Vec<TimelineMarker>,
+        Option<u64>,
+        usize,
+        usize,
+        Vec<TrackControl>,
+    ) {
+        (
+            self.clips.clone(),
+            self.markers.clone(),
+            self.selected_clip,
+            self.video_tracks,
+            self.audio_tracks,
+            self.tracks.clone(),
+        )
     }
 
     fn remember_edit(&mut self) {
@@ -4493,7 +8454,13 @@ impl KadrixApp {
 
     fn remember_edit_coalesced(&mut self) {
         let now = Instant::now();
-        if self.last_coalesced_edit.map(|last| now.duration_since(last) < std::time::Duration::from_millis(180)).unwrap_or(false) { return; }
+        if self
+            .last_coalesced_edit
+            .map(|last| now.duration_since(last) < std::time::Duration::from_millis(180))
+            .unwrap_or(false)
+        {
+            return;
+        }
         self.remember_edit();
         self.last_coalesced_edit = Some(now);
     }
@@ -4501,17 +8468,37 @@ impl KadrixApp {
     fn trim_history(&mut self) {
         let snapshot_items = self.clips.len().saturating_add(self.markers.len()).max(1);
         let limit = (10_000 / snapshot_items).clamp(1, 40);
-        while self.undo_stack.len() > limit { self.undo_stack.remove(0); }
-        while self.redo_stack.len() > limit { self.redo_stack.remove(0); }
+        while self.undo_stack.len() > limit {
+            self.undo_stack.remove(0);
+        }
+        while self.redo_stack.len() > limit {
+            self.redo_stack.remove(0);
+        }
     }
 
     fn split_selected(&mut self) {
-        let Some(id) = self.selected_clip else { return; };
-        let Some(clip) = self.clips.iter().find(|clip| clip.id == id).cloned() else { return; };
+        let Some(id) = self.selected_clip else {
+            return;
+        };
+        let Some(clip) = self.clips.iter().find(|clip| clip.id == id).cloned() else {
+            return;
+        };
         let has_partner = linked_counterpart(&self.clips, &clip, self.video_tracks).is_some();
-        if let Some(error) = self.ambiguous_link_error_for(&clip) { self.status = error; return; }
-        if let Some(error) = self.clip_edit_error(&clip) { self.status = error; return; }
-        let Some(outcome) = split_clip_with_linked(&self.clips, id, self.playhead, self.next_id, self.video_tracks) else {
+        if let Some(error) = self.ambiguous_link_error_for(&clip) {
+            self.status = error;
+            return;
+        }
+        if let Some(error) = self.clip_edit_error(&clip) {
+            self.status = error;
+            return;
+        }
+        let Some(outcome) = split_clip_with_linked(
+            &self.clips,
+            id,
+            self.playhead,
+            self.next_id,
+            self.video_tracks,
+        ) else {
             self.status = if has_partner {
                 "Курсор должен находиться внутри обоих связанных клипов.".into()
             } else {
@@ -4523,16 +8510,30 @@ impl KadrixApp {
         self.next_id = self.next_id.saturating_add(outcome.consumed_ids);
         self.clips = outcome.clips;
         self.selected_clip = Some(outcome.right_id);
-        self.status = if outcome.consumed_ids > 1 { "Связанная пара разрезана в позиции курсора.".into() } else { "Клип разделён.".into() };
+        self.status = if outcome.consumed_ids > 1 {
+            "Связанная пара разрезана в позиции курсора.".into()
+        } else {
+            "Клип разделён.".into()
+        };
         self.seek_timeline();
     }
 
     fn delete_selected(&mut self) {
-        let Some(id) = self.selected_clip else { return; };
-        let Some(clip) = self.clips.iter().find(|clip| clip.id == id).cloned() else { return; };
+        let Some(id) = self.selected_clip else {
+            return;
+        };
+        let Some(clip) = self.clips.iter().find(|clip| clip.id == id).cloned() else {
+            return;
+        };
         let ids = linked_delete_ids(&self.clips, &clip, self.video_tracks);
-        if let Some(error) = self.ambiguous_link_error_for(&clip) { self.status = error; return; }
-        if let Some(error) = self.clip_edit_error(&clip) { self.status = error; return; }
+        if let Some(error) = self.ambiguous_link_error_for(&clip) {
+            self.status = error;
+            return;
+        }
+        if let Some(error) = self.clip_edit_error(&clip) {
+            self.status = error;
+            return;
+        }
         let has_partner = ids.len() > 1;
         self.remember_edit();
         self.clips.retain(|clip| !ids.contains(&clip.id));
@@ -4546,50 +8547,91 @@ impl KadrixApp {
     }
 
     fn ripple_delete_selected(&mut self) {
-        let Some(id) = self.selected_clip else { return; };
-        let Some(removed) = self.clips.iter().find(|clip| clip.id == id).cloned() else { return; };
-        if let Some(error) = self.ambiguous_link_error_for(&removed) { self.status = error; return; }
+        let Some(id) = self.selected_clip else {
+            return;
+        };
+        let Some(removed) = self.clips.iter().find(|clip| clip.id == id).cloned() else {
+            return;
+        };
+        if let Some(error) = self.ambiguous_link_error_for(&removed) {
+            self.status = error;
+            return;
+        }
         let partner = linked_counterpart(&self.clips, &removed, self.video_tracks).cloned();
-        if let Some(error) = self.clip_edit_error(&removed) { self.status = error; return; }
+        if let Some(error) = self.clip_edit_error(&removed) {
+            self.status = error;
+            return;
+        }
         if let Some(partner) = &partner {
-            if (partner.start - removed.start).abs() > 1e-9 || (partner.end() - removed.end()).abs() > 1e-9 {
+            if (partner.start - removed.start).abs() > 1e-9
+                || (partner.end() - removed.end()).abs() > 1e-9
+            {
                 self.status = "У связанной пары разные границы — ripple-удаление со сдвигом невозможно без рассинхронизации. Разорвите связь и удалите клипы по отдельности.".into();
                 return;
             }
         }
         let mut ids = vec![id];
-        if let Some(partner) = &partner { ids.push(partner.id); }
+        if let Some(partner) = &partner {
+            ids.push(partner.id);
+        }
         let has_partner = ids.len() > 1;
         self.remember_edit();
         self.clips.retain(|clip| !ids.contains(&clip.id));
-        for clip in self.clips.iter_mut().filter(|clip| clip.start >= removed.end() - 0.001) {
+        for clip in self
+            .clips
+            .iter_mut()
+            .filter(|clip| clip.start >= removed.end() - 0.001)
+        {
             clip.start = (clip.start - removed.duration).max(0.0);
         }
-        self.markers.retain(|marker| marker.at < removed.start || marker.at >= removed.end());
-        for marker in self.markers.iter_mut().filter(|marker| marker.at >= removed.end()) { marker.at -= removed.duration; }
-        if self.playhead >= removed.end() { self.playhead -= removed.duration; }
-        else if self.playhead >= removed.start { self.playhead = removed.start; }
+        self.markers
+            .retain(|marker| marker.at < removed.start || marker.at >= removed.end());
+        for marker in self
+            .markers
+            .iter_mut()
+            .filter(|marker| marker.at >= removed.end())
+        {
+            marker.at -= removed.duration;
+        }
+        if self.playhead >= removed.end() {
+            self.playhead -= removed.duration;
+        } else if self.playhead >= removed.start {
+            self.playhead = removed.start;
+        }
         self.selected_clip = None;
-        self.status = if has_partner { "Связанная пара удалена, таймлайн схлопнут.".into() } else { "Клип удалён, дорожка схлопнута.".into() };
+        self.status = if has_partner {
+            "Связанная пара удалена, таймлайн схлопнут.".into()
+        } else {
+            "Клип удалён, дорожка схлопнута.".into()
+        };
         self.seek_timeline();
     }
 
     fn ripple_trim_start(&mut self) {
-        let Some(id) = self.selected_clip else { return; };
-        let Some(index) = self.clips.iter().position(|clip| clip.id == id) else { return; };
+        let Some(id) = self.selected_clip else {
+            return;
+        };
+        let Some(index) = self.clips.iter().position(|clip| clip.id == id) else {
+            return;
+        };
         let clip = self.clips[index].clone();
-        let Some((cut, new_source_in, new_duration)) = trimmed_start_at(&clip, self.playhead) else {
+        let Some((cut, new_source_in, new_duration)) = trimmed_start_at(&clip, self.playhead)
+        else {
             self.status = "Курсор должен находиться внутри клипа для Q.".into();
             return;
         };
-        if let Some(error) = self.clip_edit_error(&clip) { self.status = error; return; }
+        if let Some(error) = self.clip_edit_error(&clip) {
+            self.status = error;
+            return;
+        }
         let partner = linked_counterpart(&self.clips, &clip, self.video_tracks).cloned();
         let mut partner_values: Option<(f64, f64)> = None;
         if let Some(partner) = &partner {
             match counterpart_trimmed_start_values(&clip, partner, self.playhead) {
                 Some(values) => partner_values = Some(values),
                 None => {
-                    self.status = "Курсор должен находиться внутри обоих связанных клипов (Q).".into();
+                    self.status =
+                        "Курсор должен находиться внутри обоих связанных клипов (Q).".into();
                     return;
                 }
             }
@@ -4597,26 +8639,43 @@ impl KadrixApp {
         self.remember_edit();
         self.clips[index].source_in = new_source_in;
         self.clips[index].duration = new_duration;
-        if let (Some(partner), Some((partner_source_in, partner_duration))) = (&partner, partner_values) {
+        if let (Some(partner), Some((partner_source_in, partner_duration))) =
+            (&partner, partner_values)
+        {
             if let Some(partner_index) = self.clips.iter().position(|clip| clip.id == partner.id) {
                 self.clips[partner_index].source_in = partner_source_in;
                 self.clips[partner_index].duration = partner_duration;
             }
         }
-        for later in self.clips.iter_mut().filter(|other| other.id != id && other.start >= clip.end() - 0.001) {
+        for later in self
+            .clips
+            .iter_mut()
+            .filter(|other| other.id != id && other.start >= clip.end() - 0.001)
+        {
             later.start = (later.start - cut).max(0.0);
         }
         let trim_at = clip.start + cut;
-        self.markers.retain(|marker| marker.at < clip.start || marker.at >= trim_at);
-        for marker in self.markers.iter_mut().filter(|marker| marker.at >= trim_at) { marker.at -= cut; }
+        self.markers
+            .retain(|marker| marker.at < clip.start || marker.at >= trim_at);
+        for marker in self
+            .markers
+            .iter_mut()
+            .filter(|marker| marker.at >= trim_at)
+        {
+            marker.at -= cut;
+        }
         self.playhead = (self.playhead - cut).max(clip.start);
         self.status = "Начало обрезано в позиции курсора с ripple-сдвигом.".into();
         self.seek_timeline();
     }
 
     fn ripple_trim_end(&mut self) {
-        let Some(id) = self.selected_clip else { return; };
-        let Some(index) = self.clips.iter().position(|clip| clip.id == id) else { return; };
+        let Some(id) = self.selected_clip else {
+            return;
+        };
+        let Some(index) = self.clips.iter().position(|clip| clip.id == id) else {
+            return;
+        };
         let clip = self.clips[index].clone();
         let keep = self.playhead - clip.start;
         if keep < 0.05 || keep >= clip.duration - 0.05 {
@@ -4624,14 +8683,18 @@ impl KadrixApp {
             return;
         }
         let removed_tail = clip.duration - keep;
-        if let Some(error) = self.clip_edit_error(&clip) { self.status = error; return; }
+        if let Some(error) = self.clip_edit_error(&clip) {
+            self.status = error;
+            return;
+        }
         let partner = linked_counterpart(&self.clips, &clip, self.video_tracks).cloned();
         let mut partner_keep: Option<f64> = None;
         if let Some(partner) = &partner {
             match counterpart_trim_end_keep(&clip, partner, self.playhead) {
                 Some(partner_keep_value) => partner_keep = Some(partner_keep_value),
                 None => {
-                    self.status = "Курсор должен находиться внутри обоих связанных клипов (W).".into();
+                    self.status =
+                        "Курсор должен находиться внутри обоих связанных клипов (W).".into();
                     return;
                 }
             }
@@ -4643,30 +8706,61 @@ impl KadrixApp {
                 self.clips[partner_index].duration = partner_keep;
             }
         }
-        for later in self.clips.iter_mut().filter(|other| other.id != id && other.start >= clip.end() - 0.001) {
+        for later in self
+            .clips
+            .iter_mut()
+            .filter(|other| other.id != id && other.start >= clip.end() - 0.001)
+        {
             later.start = (later.start - removed_tail).max(0.0);
         }
         let trim_at = self.playhead;
         let old_end = clip.end();
-        self.markers.retain(|marker| marker.at < trim_at || marker.at >= old_end);
-        for marker in self.markers.iter_mut().filter(|marker| marker.at >= old_end) { marker.at -= removed_tail; }
+        self.markers
+            .retain(|marker| marker.at < trim_at || marker.at >= old_end);
+        for marker in self
+            .markers
+            .iter_mut()
+            .filter(|marker| marker.at >= old_end)
+        {
+            marker.at -= removed_tail;
+        }
         self.status = "Конец обрезан в позиции курсора с ripple-сдвигом.".into();
         self.seek_timeline();
     }
 
     fn add_marker(&mut self) {
-        let colors = [[56, 189, 248], [250, 204, 21], [248, 113, 113], [192, 132, 252], [74, 222, 128]];
+        let colors = [
+            [56, 189, 248],
+            [250, 204, 21],
+            [248, 113, 113],
+            [192, 132, 252],
+            [74, 222, 128],
+        ];
         let number = next_marker_number(&self.markers);
         self.remember_edit();
-        self.markers.push(TimelineMarker { at: self.playhead.max(0.0), label: format!("M{number}"), color: colors[(number - 1) % colors.len()] });
-        self.status = format!("Маркер M{number} добавлен на {:.2} сек.", self.playhead.max(0.0));
+        self.markers.push(TimelineMarker {
+            at: self.playhead.max(0.0),
+            label: format!("M{number}"),
+            color: colors[(number - 1) % colors.len()],
+        });
+        self.status = format!(
+            "Маркер M{number} добавлен на {:.2} сек.",
+            self.playhead.max(0.0)
+        );
     }
 
     fn undo(&mut self) {
         if let Some(previous) = self.undo_stack.pop() {
             self.project_dirty = true;
             self.redo_stack.push(self.edit_snapshot());
-            (self.clips, self.markers, self.selected_clip, self.video_tracks, self.audio_tracks, self.tracks) = previous;
+            (
+                self.clips,
+                self.markers,
+                self.selected_clip,
+                self.video_tracks,
+                self.audio_tracks,
+                self.tracks,
+            ) = previous;
             self.trim_history();
             self.seek_timeline();
         }
@@ -4676,7 +8770,14 @@ impl KadrixApp {
         if let Some(next) = self.redo_stack.pop() {
             self.project_dirty = true;
             self.undo_stack.push(self.edit_snapshot());
-            (self.clips, self.markers, self.selected_clip, self.video_tracks, self.audio_tracks, self.tracks) = next;
+            (
+                self.clips,
+                self.markers,
+                self.selected_clip,
+                self.video_tracks,
+                self.audio_tracks,
+                self.tracks,
+            ) = next;
             self.trim_history();
             self.seek_timeline();
         }
@@ -4684,9 +8785,22 @@ impl KadrixApp {
 
     fn toggle_active_playback(&mut self) {
         if self.active_preview == PreviewTarget::Source {
-            if self.source_playing { self.stop_source_playback(); }
-            else if let Some(asset) = self.selected_media.and_then(|id| self.media.iter().find(|asset| asset.id == id && (asset.has_audio || asset.has_video))).cloned() {
-                self.play_source_media(asset, self.source_playhead, (self.source_out - self.source_playhead).max(0.1));
+            if self.source_playing {
+                self.stop_source_playback();
+            } else if let Some(asset) = self
+                .selected_media
+                .and_then(|id| {
+                    self.media
+                        .iter()
+                        .find(|asset| asset.id == id && (asset.has_audio || asset.has_video))
+                })
+                .cloned()
+            {
+                self.play_source_media(
+                    asset,
+                    self.source_playhead,
+                    (self.source_out - self.source_playhead).max(0.1),
+                );
             }
         } else {
             self.toggle_playback();
@@ -4694,7 +8808,9 @@ impl KadrixApp {
     }
 
     fn toggle_playback(&mut self) {
-        if self.playing { self.stop_playback(); } else {
+        if self.playing {
+            self.stop_playback();
+        } else {
             self.stop_source_playback();
             self.active_preview = PreviewTarget::Timeline;
             self.playing = true;
@@ -4709,52 +8825,120 @@ impl KadrixApp {
     fn advance_playback(&mut self) {
         let now = Instant::now();
         if self.playing {
-            self.playhead += now.duration_since(self.last_tick).as_secs_f64().clamp(0.0, 1.0);
+            self.playhead += now
+                .duration_since(self.last_tick)
+                .as_secs_f64()
+                .clamp(0.0, 1.0);
             self.project_dirty = true;
-            if self.playhead > self.timeline_offset + 35.0 { self.timeline_offset = self.playhead - 30.0; }
+            if self.playhead > self.timeline_offset + 35.0 {
+                self.timeline_offset = self.playhead - 30.0;
+            }
             let (video_ids, audio_ids) = self.playback_clip_signatures(self.playhead);
-            if video_ids != self.playback_clip_ids || audio_ids != self.playback_audio_clip_ids { self.start_playback_for_cursor(); }
-            if self.playback_clip_ids.is_empty() && self.playback_audio_clip_ids.is_empty() && self.playhead > self.timeline_duration() { self.stop_playback(); }
+            if video_ids != self.playback_clip_ids || audio_ids != self.playback_audio_clip_ids {
+                self.start_playback_for_cursor();
+            }
+            if self.playback_clip_ids.is_empty()
+                && self.playback_audio_clip_ids.is_empty()
+                && self.playhead > self.timeline_duration()
+            {
+                self.stop_playback();
+            }
         }
         self.last_tick = now;
     }
 
     fn timeline_duration(&self) -> f64 {
-        self.clips.iter().filter(|clip| clip.track < self.video_tracks + self.audio_tracks).map(Clip::end).fold(0.0, f64::max)
+        self.clips
+            .iter()
+            .filter(|clip| clip.track < self.video_tracks + self.audio_tracks)
+            .map(Clip::end)
+            .fold(0.0, f64::max)
     }
 
     fn active_playback_clips(&self, at: f64) -> Vec<Clip> {
-        let mut active: Vec<Clip> = self.clips.iter().filter(|clip| {
-            if at < clip.start || at >= clip.end() { return false; }
-            let Some(asset) = self.media.iter().find(|asset| asset.id == clip.media_id && asset.path.is_file()) else { return false; };
-            if clip.track < self.video_tracks { asset.has_video || asset.has_audio }
-            else { clip.track < self.video_tracks + self.audio_tracks && asset.has_audio }
-        }).cloned().collect();
-        active.sort_by(|left, right| left.track.cmp(&right.track).then_with(|| left.start.total_cmp(&right.start)));
+        let mut active: Vec<Clip> = self
+            .clips
+            .iter()
+            .filter(|clip| {
+                if at < clip.start || at >= clip.end() {
+                    return false;
+                }
+                let Some(asset) = self
+                    .media
+                    .iter()
+                    .find(|asset| asset.id == clip.media_id && asset.path.is_file())
+                else {
+                    return false;
+                };
+                if clip.track < self.video_tracks {
+                    asset.has_video || asset.has_audio
+                } else {
+                    clip.track < self.video_tracks + self.audio_tracks && asset.has_audio
+                }
+            })
+            .cloned()
+            .collect();
+        active.sort_by(|left, right| {
+            left.track
+                .cmp(&right.track)
+                .then_with(|| left.start.total_cmp(&right.start))
+        });
         active
     }
 
     fn playback_clip_signatures(&self, at: f64) -> (Vec<u64>, Vec<u64>) {
         let active = self.active_playback_clips(at);
-        let video_ids = active.iter()
-            .filter(|clip| clip.track < self.video_tracks && media::video_track_visible(&self.tracks, clip.track, self.video_tracks) && self.media.iter().any(|asset| asset.id == clip.media_id && asset.has_video))
-            .map(|clip| clip.id).collect();
-        let audio_ids = active.iter()
-            .filter(|clip| clip.volume > 0.0001 && media::track_audio_audible(&self.tracks, clip.track, self.video_tracks) && self.media.iter().any(|asset| asset.id == clip.media_id && asset.has_audio))
-            .map(|clip| clip.id).collect();
+        let video_ids = active
+            .iter()
+            .filter(|clip| {
+                clip.track < self.video_tracks
+                    && media::video_track_visible(&self.tracks, clip.track, self.video_tracks)
+                    && self
+                        .media
+                        .iter()
+                        .any(|asset| asset.id == clip.media_id && asset.has_video)
+            })
+            .map(|clip| clip.id)
+            .collect();
+        let audio_ids = active
+            .iter()
+            .filter(|clip| {
+                clip.volume > 0.0001
+                    && media::track_audio_audible(&self.tracks, clip.track, self.video_tracks)
+                    && self
+                        .media
+                        .iter()
+                        .any(|asset| asset.id == clip.media_id && asset.has_audio)
+            })
+            .map(|clip| clip.id)
+            .collect();
         (video_ids, audio_ids)
     }
 
     fn active_video_layers(&self, at: f64) -> Vec<PreviewLayer> {
-        let mut layers: Vec<PreviewLayer> = self.clips.iter()
-            .filter(|clip| clip.track < self.video_tracks && at >= clip.start && at < clip.end() && media::video_track_visible(&self.tracks, clip.track, self.video_tracks))
+        let mut layers: Vec<PreviewLayer> = self
+            .clips
+            .iter()
+            .filter(|clip| {
+                clip.track < self.video_tracks
+                    && at >= clip.start
+                    && at < clip.end()
+                    && media::video_track_visible(&self.tracks, clip.track, self.video_tracks)
+            })
             .filter_map(|clip| {
-                let asset = self.media.iter().find(|asset| asset.id == clip.media_id && asset.has_video && asset.path.is_file())?;
-                let (transition_gain, fade_in, fade_out, elapsed) = self.preview_transition_values(clip, at);
+                let asset = self.media.iter().find(|asset| {
+                    asset.id == clip.media_id && asset.has_video && asset.path.is_file()
+                })?;
+                let (transition_gain, fade_in, fade_out, elapsed) =
+                    self.preview_transition_values(clip, at);
                 Some(PreviewLayer {
                     path: self.preview_path_for(asset),
                     source_at: clip.source_in + (at - clip.start) * clip.speed,
-                    clip: clip.clone(), transition_gain, fade_in, fade_out, elapsed,
+                    clip: clip.clone(),
+                    transition_gain,
+                    fade_in,
+                    fade_out,
+                    elapsed,
                 })
             })
             .collect();
@@ -4767,13 +8951,17 @@ impl KadrixApp {
         let (video_ids, audio_ids) = self.playback_clip_signatures(self.playhead);
         let video_changed = video_ids != self.playback_clip_ids;
         let audio_changed = audio_ids != self.playback_audio_clip_ids;
-        if !video_changed && !audio_changed { return; }
+        if !video_changed && !audio_changed {
+            return;
+        }
         self.playback_clip_ids = video_ids;
         self.playback_audio_clip_ids = audio_ids;
 
         if video_changed {
             self.stop_video_playback_stream();
-            let boundary = self.clips.iter()
+            let boundary = self
+                .clips
+                .iter()
                 .filter(|clip| clip.track < self.video_tracks)
                 .flat_map(|clip| [clip.start, clip.end()])
                 .filter(|time| *time > self.playhead + 0.0001)
@@ -4784,8 +8972,15 @@ impl KadrixApp {
             let stopped = Arc::new(AtomicBool::new(false));
             self.playback_stop = Some(stopped.clone());
             if let Err(error) = media::start_playback_decoder(
-                self.active_video_layers(self.playhead), segment_duration, PreviewTarget::Timeline, self.fps,
-                stopped, self.frame_tx.clone(), generation, self.playback_decoder.clone(), self.repaint_waker(),
+                self.active_video_layers(self.playhead),
+                segment_duration,
+                PreviewTarget::Timeline,
+                self.fps,
+                stopped,
+                self.frame_tx.clone(),
+                generation,
+                self.playback_decoder.clone(),
+                self.repaint_waker(),
             ) {
                 self.status = format!("Не удалось запустить предпросмотр: {error}");
             }
@@ -4793,29 +8988,79 @@ impl KadrixApp {
 
         if audio_changed {
             let active_audio: HashSet<u64> = self.playback_audio_clip_ids.iter().copied().collect();
-            let stale_audio: Vec<u64> = self.audio_players.keys().filter(|id| !active_audio.contains(id)).copied().collect();
+            let stale_audio: Vec<u64> = self
+                .audio_players
+                .keys()
+                .filter(|id| !active_audio.contains(id))
+                .copied()
+                .collect();
             for id in stale_audio {
-                if let Some(mut player) = self.audio_players.remove(&id) { let _ = player.kill(); let _ = player.wait(); }
+                if let Some(mut player) = self.audio_players.remove(&id) {
+                    let _ = player.kill();
+                    let _ = player.wait();
+                }
             }
-            let audible_clips: Vec<Clip> = active_clips.into_iter()
-                .filter(|clip| clip.volume > 0.0001 && media::track_audio_audible(&self.tracks, clip.track, self.video_tracks))
+            let audible_clips: Vec<Clip> = active_clips
+                .into_iter()
+                .filter(|clip| {
+                    clip.volume > 0.0001
+                        && media::track_audio_audible(&self.tracks, clip.track, self.video_tracks)
+                })
                 .collect();
             for clip in audible_clips {
-                if self.audio_players.contains_key(&clip.id) { continue; }
-                let Some(asset) = self.media.iter().find(|asset| asset.id == clip.media_id && asset.has_audio) else { continue; };
+                if self.audio_players.contains_key(&clip.id) {
+                    continue;
+                }
+                let Some(asset) = self
+                    .media
+                    .iter()
+                    .find(|asset| asset.id == clip.media_id && asset.has_audio)
+                else {
+                    continue;
+                };
                 let source_at = clip.source_in + (self.playhead - clip.start).max(0.0) * clip.speed;
                 let remaining = (clip.end() - self.playhead).max(0.05) * clip.speed;
                 let seek = format!("{source_at:.3}");
                 let duration = format!("{remaining:.3}");
                 let audio_transition = if clip.track == 0 && asset.has_video {
-                    let (_, fade_in, fade_out, elapsed) = self.preview_transition_values(&clip, self.playhead);
+                    let (_, fade_in, fade_out, elapsed) =
+                        self.preview_transition_values(&clip, self.playhead);
                     media::audio_transition_gain_filter(clip.duration, elapsed, fade_in, fade_out)
-                } else { String::new() };
-                let audio_filter = format!("atempo={:.3},volume={:.3}{audio_transition}", clip.speed.clamp(0.5, 2.0), clip.volume.clamp(0.0, 2.0));
-                match Command::new("ffplay").args(["-nodisp", "-autoexit", "-loglevel", "error", "-ss", &seek, "-t", &duration, "-af", &audio_filter])
-                    .arg(&asset.path).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
-                    Ok(child) => { self.audio_players.insert(clip.id, child); },
-                    Err(error) => self.status = format!("Видео запущено; аудио одного из клипов недоступно (ffplay): {error}"),
+                } else {
+                    String::new()
+                };
+                let audio_filter = format!(
+                    "atempo={:.3},volume={:.3}{audio_transition}",
+                    clip.speed.clamp(0.5, 2.0),
+                    clip.volume.clamp(0.0, 2.0)
+                );
+                match Command::new("ffplay")
+                    .args([
+                        "-nodisp",
+                        "-autoexit",
+                        "-loglevel",
+                        "error",
+                        "-ss",
+                        &seek,
+                        "-t",
+                        &duration,
+                        "-af",
+                        &audio_filter,
+                    ])
+                    .arg(&asset.path)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                {
+                    Ok(child) => {
+                        self.audio_players.insert(clip.id, child);
+                    }
+                    Err(error) => {
+                        self.status = format!(
+                            "Видео запущено; аудио одного из клипов недоступно (ffplay): {error}"
+                        )
+                    }
                 }
             }
         }
@@ -4823,18 +9068,30 @@ impl KadrixApp {
 
     fn repaint_waker(&self) -> Arc<dyn Fn() + Send + Sync> {
         let context = self.repaint_context.clone();
-        Arc::new(move || { if let Some(context) = &context { context.request_repaint(); } })
+        Arc::new(move || {
+            if let Some(context) = &context {
+                context.request_repaint();
+            }
+        })
     }
 
     fn stop_video_playback_stream(&mut self) {
-        if let Some(stop) = self.playback_stop.take() { stop.store(true, Ordering::Release); }
+        if let Some(stop) = self.playback_stop.take() {
+            stop.store(true, Ordering::Release);
+        }
         if let Ok(mut decoder) = self.playback_decoder.lock() {
-            if let Some(mut child) = decoder.take() { let _ = child.kill(); let _ = child.wait(); }
+            if let Some(mut child) = decoder.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
         }
     }
 
     fn stop_audio_playback_streams(&mut self) {
-        for (_, mut child) in self.audio_players.drain() { let _ = child.kill(); let _ = child.wait(); }
+        for (_, mut child) in self.audio_players.drain() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
 
     fn stop_playback_streams(&mut self) {
@@ -4861,18 +9118,34 @@ fn color_wheel_widget(ui: &mut egui::Ui, label: &str, grade: &mut [f64; 3]) -> b
         for segment in 0..36 {
             let start = std::f32::consts::TAU * segment as f32 / 36.0;
             let end = std::f32::consts::TAU * (segment + 1) as f32 / 36.0;
-            let points = vec![center, center + Vec2::angled(start) * radius, center + Vec2::angled(end) * radius];
-            painter.add(egui::Shape::convex_polygon(points, hue_color(segment as f32 / 36.0), Stroke::NONE));
+            let points = vec![
+                center,
+                center + Vec2::angled(start) * radius,
+                center + Vec2::angled(end) * radius,
+            ];
+            painter.add(egui::Shape::convex_polygon(
+                points,
+                hue_color(segment as f32 / 36.0),
+                Stroke::NONE,
+            ));
         }
         painter.circle_filled(center, radius * 0.23, Color32::from_rgb(31, 35, 40));
-        painter.circle_stroke(center, radius, Stroke::new(1.0_f32, Color32::from_gray(150)));
+        painter.circle_stroke(
+            center,
+            radius,
+            Stroke::new(1.0_f32, Color32::from_gray(150)),
+        );
         if response.dragged() || response.clicked() {
             if let Some(pointer) = response.interact_pointer_pos() {
                 let offset = pointer - center;
                 let nx = (offset.x / radius).clamp(-1.0, 1.0);
                 let ny = (offset.y / radius).clamp(-1.0, 1.0);
                 if nx * nx + ny * ny <= 1.0 {
-                    *grade = [(0.55 * nx - 0.25 * ny) as f64, (-0.55 * nx - 0.25 * ny) as f64, (0.5 * ny) as f64];
+                    *grade = [
+                        (0.55 * nx - 0.25 * ny) as f64,
+                        (-0.55 * nx - 0.25 * ny) as f64,
+                        (0.5 * ny) as f64,
+                    ];
                     changed = true;
                 }
             }
@@ -4881,7 +9154,11 @@ fn color_wheel_widget(ui: &mut egui::Ui, label: &str, grade: &mut [f64; 3]) -> b
         let ny = (grade[2] as f32 * 2.0).clamp(-1.0, 1.0);
         let marker = center + Vec2::new(nx, ny) * radius * 0.78;
         painter.circle_filled(marker, 4.0, Color32::WHITE);
-        painter.circle_stroke(marker, 5.5, Stroke::new(1.0_f32, Color32::from_rgb(20, 24, 28)));
+        painter.circle_stroke(
+            marker,
+            5.5,
+            Stroke::new(1.0_f32, Color32::from_rgb(20, 24, 28)),
+        );
     });
     changed
 }
@@ -4893,42 +9170,101 @@ fn hue_color(hue: f32) -> Color32 {
     let q = 1.0 - fraction * 0.84;
     let t = 0.16 + fraction * 0.84;
     let (r, g, b) = match value % 6 {
-        0 => (1.0, t, p), 1 => (q, 1.0, p), 2 => (p, 1.0, t),
-        3 => (p, q, 1.0), 4 => (t, p, 1.0), _ => (1.0, p, q),
+        0 => (1.0, t, p),
+        1 => (q, 1.0, p),
+        2 => (p, 1.0, t),
+        3 => (p, q, 1.0),
+        4 => (t, p, 1.0),
+        _ => (1.0, p, q),
     };
     Color32::from_rgb((r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8)
 }
 
 fn contain_rect(bounds: Rect, aspect: f32) -> Rect {
     let mut size = bounds.size();
-    if size.x / size.y > aspect { size.x = size.y * aspect; }
-    else { size.y = size.x / aspect; }
+    if size.x / size.y > aspect {
+        size.x = size.y * aspect;
+    } else {
+        size.y = size.x / aspect;
+    }
     Rect::from_center_size(bounds.center(), size)
 }
 
 fn looks_like_project_file(path: &Path) -> bool {
-    let name = path.file_name().and_then(|value| value.to_str()).unwrap_or("").to_ascii_lowercase();
-    if name.ends_with(".kadrix.json") || path.extension().and_then(|value| value.to_str()).is_some_and(|extension| extension.eq_ignore_ascii_case("kadrix")) { return true; }
-    if !path.extension().and_then(|value| value.to_str()).is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
-        || std::fs::metadata(path).map(|metadata| metadata.len() > 16 * 1024 * 1024).unwrap_or(true) { return false; }
-    std::fs::read(path).ok().and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-        .is_some_and(|value| value.get("version").is_some() && value.get("name").is_some() && value.get("media").is_some() && value.get("clips").is_some())
+    let name = path
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if name.ends_with(".kadrix.json")
+        || path
+            .extension()
+            .and_then(|value| value.to_str())
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("kadrix"))
+    {
+        return true;
+    }
+    if !path
+        .extension()
+        .and_then(|value| value.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
+        || std::fs::metadata(path)
+            .map(|metadata| metadata.len() > 16 * 1024 * 1024)
+            .unwrap_or(true)
+    {
+        return false;
+    }
+    std::fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .is_some_and(|value| {
+            value.get("version").is_some()
+                && value.get("name").is_some()
+                && value.get("media").is_some()
+                && value.get("clips").is_some()
+        })
 }
 
 fn projects_directory() -> PathBuf {
-    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join("KadrixProjects")
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default()
+        .join("KadrixProjects")
 }
 
-fn project_path_for_name(name: &str) -> PathBuf { unique_project_path(name) }
+fn project_path_for_name(name: &str) -> PathBuf {
+    unique_project_path(name)
+}
 
 fn unique_project_path(name: &str) -> PathBuf {
     let root = projects_directory();
-    let clean: String = name.trim().chars().map(|ch| if ch.is_alphanumeric() || matches!(ch, ' ' | '-' | '_' | '.') { ch } else { '_' }).collect();
+    let clean: String = name
+        .trim()
+        .chars()
+        .map(|ch| {
+            if ch.is_alphanumeric() || matches!(ch, ' ' | '-' | '_' | '.') {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect();
     let clean = clean.trim_matches(|ch| ch == ' ' || ch == '.').to_owned();
-    let base = if clean.is_empty() { "Новый проект" } else { &clean };
+    let base = if clean.is_empty() {
+        "Новый проект"
+    } else {
+        &clean
+    };
     let first = root.join(format!("{base}.kadrix.json"));
-    if !first.exists() { return first; }
-    for n in 2..10000 { let candidate = root.join(format!("{base} ({n}).kadrix.json")); if !candidate.exists() { return candidate; } }
+    if !first.exists() {
+        return first;
+    }
+    for n in 2..10000 {
+        let candidate = root.join(format!("{base} ({n}).kadrix.json"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
     root.join(format!("{base}-{}.kadrix.json", std::process::id()))
 }
 
@@ -4938,20 +9274,28 @@ fn project_thumbnail_path(path: &Path) -> Option<PathBuf> {
 }
 
 fn recent_projects_file() -> PathBuf {
-    let config = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from)
+    let config = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
         .unwrap_or_else(|| PathBuf::from("."));
     config.join("kadrix-studio").join("recent_projects.json")
 }
 
 fn read_recent_projects() -> Vec<PathBuf> {
-    std::fs::read(recent_projects_file()).ok().and_then(|bytes| serde_json::from_slice::<Vec<PathBuf>>(&bytes).ok()).unwrap_or_default()
+    std::fs::read(recent_projects_file())
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Vec<PathBuf>>(&bytes).ok())
+        .unwrap_or_default()
 }
 
 fn write_recent_projects(paths: &[PathBuf]) {
     let file = recent_projects_file();
-    if let Some(parent) = file.parent() { let _ = std::fs::create_dir_all(parent); }
-    if let Ok(bytes) = serde_json::to_vec_pretty(paths) { let _ = std::fs::write(file, bytes); }
+    if let Some(parent) = file.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(bytes) = serde_json::to_vec_pretty(paths) {
+        let _ = std::fs::write(file, bytes);
+    }
 }
 
 fn record_recent_project(path: &Path) {
@@ -4964,7 +9308,11 @@ fn record_recent_project(path: &Path) {
 
 fn replace_recent_project(old: &Path, new: &Path) {
     let mut paths = read_recent_projects();
-    for item in &mut paths { if item == old { *item = new.to_path_buf(); } }
+    for item in &mut paths {
+        if item == old {
+            *item = new.to_path_buf();
+        }
+    }
     paths.retain(|item| item.exists());
     paths.dedup();
     write_recent_projects(&paths);
@@ -4985,19 +9333,38 @@ fn read_project_document(path: &Path) -> Result<ProjectDocument, String> {
             return Err(format!("файл проекта слишком большой: {} МБ (медиа должны подключаться по ссылкам, а не встраиваться)", metadata.len() / 1024 / 1024));
         }
     }
-    let bytes = std::fs::read(path).map_err(|error| format!("не удалось прочитать проект: {error}"))?;
+    let bytes =
+        std::fs::read(path).map_err(|error| format!("не удалось прочитать проект: {error}"))?;
     serde_json::from_slice(&bytes).map_err(|error| format!("неверный файл проекта: {error}"))
 }
 
-fn write_project_files(path: &Path, document: &ProjectDocument, thumbnail: Option<Vec<u8>>) -> Result<(), String> {
-    if let Some(parent) = path.parent() { std::fs::create_dir_all(parent).map_err(|error| error.to_string())?; }
+fn write_project_files(
+    path: &Path,
+    document: &ProjectDocument,
+    thumbnail: Option<Vec<u8>>,
+) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
     let bytes = serde_json::to_vec_pretty(document).map_err(|error| error.to_string())?;
     let temporary = path.with_extension("kadrix-tmp");
     std::fs::write(&temporary, bytes).map_err(|error| error.to_string())?;
     std::fs::rename(&temporary, path).map_err(|error| error.to_string())?;
     let rgba = thumbnail.or_else(|| {
-        let clip = document.clips.iter().filter(|clip| document.media.iter().any(|asset| asset.id == clip.media_id && asset.has_video)).min_by(|a,b| a.start.total_cmp(&b.start))?;
-        let asset = document.media.iter().find(|asset| asset.id == clip.media_id)?;
+        let clip = document
+            .clips
+            .iter()
+            .filter(|clip| {
+                document
+                    .media
+                    .iter()
+                    .any(|asset| asset.id == clip.media_id && asset.has_video)
+            })
+            .min_by(|a, b| a.start.total_cmp(&b.start))?;
+        let asset = document
+            .media
+            .iter()
+            .find(|asset| asset.id == clip.media_id)?;
         media::decode_frame(&asset.path, clip.source_in).ok()
     });
     // Обложка — дополнение к уже сохранённому проекту: её сбой не должен
@@ -5005,8 +9372,12 @@ fn write_project_files(path: &Path, document: &ProjectDocument, thumbnail: Optio
     if let Some(rgba) = rgba {
         let expected = FRAME_WIDTH * FRAME_HEIGHT * 4;
         if rgba.len() == expected {
-            if let Some(image) = image::RgbaImage::from_raw(FRAME_WIDTH as u32, FRAME_HEIGHT as u32, rgba) {
-                if let Some(thumb_path) = project_thumbnail_path(path) { let _ = image.save(&thumb_path); }
+            if let Some(image) =
+                image::RgbaImage::from_raw(FRAME_WIDTH as u32, FRAME_HEIGHT as u32, rgba)
+            {
+                if let Some(thumb_path) = project_thumbnail_path(path) {
+                    let _ = image.save(&thumb_path);
+                }
             }
         }
     }
@@ -5019,41 +9390,108 @@ fn discover_projects() -> Vec<(PathBuf, String, u64)> {
     if paths.len() < 500 {
         if let Ok(entries) = std::fs::read_dir(projects_directory()) {
             for entry in entries.flatten() {
-                if paths.len() >= 500 { break; }
+                if paths.len() >= 500 {
+                    break;
+                }
                 let path = entry.path();
-                if path.is_file() && path.file_name().and_then(|name| name.to_str()).map(|name| name.ends_with(".kadrix.json") || name.ends_with(".json")).unwrap_or(false) { paths.push(path); }
+                if path.is_file()
+                    && path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .map(|name| name.ends_with(".kadrix.json") || name.ends_with(".json"))
+                        .unwrap_or(false)
+                {
+                    paths.push(path);
+                }
             }
         }
     }
     let mut unique: Vec<(PathBuf, std::time::SystemTime, u64)> = Vec::new();
     for path in paths {
-        if unique.iter().any(|(existing, _, _)| existing == &path) { continue; }
-        let modified_time = std::fs::metadata(&path).and_then(|meta| meta.modified()).unwrap_or(std::time::UNIX_EPOCH);
-        let modified_order = modified_time.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+        if unique.iter().any(|(existing, _, _)| existing == &path) {
+            continue;
+        }
+        let modified_time = std::fs::metadata(&path)
+            .and_then(|meta| meta.modified())
+            .unwrap_or(std::time::UNIX_EPOCH);
+        let modified_order = modified_time
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
         unique.push((path, modified_time, modified_order));
     }
     let dates = format_system_times(&unique.iter().map(|(_, time, _)| *time).collect::<Vec<_>>());
-    unique.into_iter().zip(dates).map(|((path, _, order), date)| (path, date, order)).collect()
+    unique
+        .into_iter()
+        .zip(dates)
+        .map(|((path, _, order), date)| (path, date, order))
+        .collect()
 }
 
 fn format_system_times(times: &[std::time::SystemTime]) -> Vec<String> {
-    if times.is_empty() { return Vec::new(); }
-    let input = times.iter().map(|time| format!("@{}", time.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs())).collect::<Vec<_>>().join("\n") + "\n";
+    if times.is_empty() {
+        return Vec::new();
+    }
+    let input = times
+        .iter()
+        .map(|time| {
+            format!(
+                "@{}",
+                time.duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
     let formatted = (|| {
-        let mut child = Command::new("date").args(["-f", "-", "+%d.%m.%Y %H:%M"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
-        if let Some(mut stdin) = child.stdin.take() { std::io::Write::write_all(&mut stdin, input.as_bytes()).ok()?; }
+        let mut child = Command::new("date")
+            .args(["-f", "-", "+%d.%m.%Y %H:%M"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        if let Some(mut stdin) = child.stdin.take() {
+            std::io::Write::write_all(&mut stdin, input.as_bytes()).ok()?;
+        }
         let output = child.wait_with_output().ok()?;
-        if !output.status.success() { return None; }
-        Some(String::from_utf8_lossy(&output.stdout).lines().map(str::to_owned).collect::<Vec<_>>())
+        if !output.status.success() {
+            return None;
+        }
+        Some(
+            String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .map(str::to_owned)
+                .collect::<Vec<_>>(),
+        )
     })();
-    formatted.filter(|values| values.len() == times.len()).unwrap_or_else(|| times.iter().map(|time| {
-        format!("{} сек. от начала эпохи", time.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs())
-    }).collect())
+    formatted
+        .filter(|values| values.len() == times.len())
+        .unwrap_or_else(|| {
+            times
+                .iter()
+                .map(|time| {
+                    format!(
+                        "{} сек. от начала эпохи",
+                        time.duration_since(std::time::UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_secs()
+                    )
+                })
+                .collect()
+        })
 }
 
 fn open_bounded_project_thumbnail(path: &Path) -> Option<image::RgbaImage> {
     let (width, height) = image::image_dimensions(path).ok()?;
-    if width == 0 || height == 0 || width > 8192 || height > 8192 || u64::from(width) * u64::from(height) > 9_000_000 {
+    if width == 0
+        || height == 0
+        || width > 8192
+        || height > 8192
+        || u64::from(width) * u64::from(height) > 9_000_000
+    {
         return None;
     }
     image::open(path).ok().map(|image| image.to_rgba8())
@@ -5061,29 +9499,83 @@ fn open_bounded_project_thumbnail(path: &Path) -> Option<image::RgbaImage> {
 
 fn load_project_thumbnail(path: &Path) -> Option<Vec<u8>> {
     let image = open_bounded_project_thumbnail(path)?;
-    Some(image::imageops::resize(&image, THUMBNAIL_WIDTH as u32, THUMBNAIL_HEIGHT as u32, image::imageops::FilterType::Triangle).into_raw())
+    Some(
+        image::imageops::resize(
+            &image,
+            THUMBNAIL_WIDTH as u32,
+            THUMBNAIL_HEIGHT as u32,
+            image::imageops::FilterType::Triangle,
+        )
+        .into_raw(),
+    )
 }
 
 fn scan_project_cards() -> Vec<ProjectScanCard> {
     let mut cards = Vec::new();
     for (path, modified, modified_order) in discover_projects() {
-        let (name, width, height, fps, clips, thumbnail, problem) = match read_project_document(&path) {
-            Ok(document) => {
-                let thumbnail = if cards.len() < MAX_THUMBNAILS {
-                    project_thumbnail_path(&path).and_then(|thumb| load_project_thumbnail(&thumb))
-                } else { None };
-                (document.name, document.width, document.height, document.fps, document.clips.len(), thumbnail, None)
-            }
-            Err(error) => (path.file_stem().unwrap_or_default().to_string_lossy().into_owned(), 0, 0, 0, 0, None, Some(format!("Файл недоступен или повреждён: {error}"))),
+        let (name, width, height, fps, clips, thumbnail, problem) =
+            match read_project_document(&path) {
+                Ok(document) => {
+                    let thumbnail = if cards.len() < MAX_THUMBNAILS {
+                        project_thumbnail_path(&path)
+                            .and_then(|thumb| load_project_thumbnail(&thumb))
+                    } else {
+                        None
+                    };
+                    (
+                        document.name,
+                        document.width,
+                        document.height,
+                        document.fps,
+                        document.clips.len(),
+                        thumbnail,
+                        None,
+                    )
+                }
+                Err(error) => (
+                    path.file_stem()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    None,
+                    Some(format!("Файл недоступен или повреждён: {error}")),
+                ),
+            };
+        let modified = if path.exists() {
+            modified
+        } else {
+            "Файл не найден".to_owned()
         };
-        let modified = if path.exists() { modified } else { "Файл не найден".to_owned() };
-        cards.push(ProjectScanCard { path, name, width, height, fps, clips, modified, modified_order, thumbnail, problem });
+        cards.push(ProjectScanCard {
+            path,
+            name,
+            width,
+            height,
+            fps,
+            clips,
+            modified,
+            modified_order,
+            thumbnail,
+            problem,
+        });
     }
     cards
 }
 
 fn project_preset_label(index: usize) -> &'static str {
-    ["16:9 YouTube · 1920×1080", "16:9 4K UHD · 3840×2160", "9:16 Shorts / Reels / TikTok · 1080×1920", "1:1 Квадрат · 1080×1080"].get(index).copied().unwrap_or("16:9 YouTube · 1920×1080")
+    [
+        "16:9 YouTube · 1920×1080",
+        "16:9 4K UHD · 3840×2160",
+        "9:16 Shorts / Reels / TikTok · 1080×1920",
+        "1:1 Квадрат · 1080×1080",
+    ]
+    .get(index)
+    .copied()
+    .unwrap_or("16:9 YouTube · 1920×1080")
 }
 
 /// Разрешение стандартной пользовательской папки через XDG user-dirs.dirs
@@ -5093,13 +9585,17 @@ fn project_preset_label(index: usize) -> &'static str {
 fn user_dir(key: &str, fallback_name: &str) -> Option<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from)?;
     if let Some(dirs) = xdg_user_dirs(&home) {
-        if let Some(dir) = dirs.get(key) { return Some(dir.clone()); }
+        if let Some(dir) = dirs.get(key) {
+            return Some(dir.clone());
+        }
     }
     Some(home.join(fallback_name))
 }
 
 fn xdg_user_dirs(home: &Path) -> Option<HashMap<String, PathBuf>> {
-    let config_home = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|path| path.is_absolute())
+    let config_home = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
         .unwrap_or_else(|| home.join(".config"));
     let content = std::fs::read_to_string(config_home.join("user-dirs.dirs")).ok()?;
     Some(parse_xdg_user_dirs(&content, Some(home)))
@@ -5111,80 +9607,174 @@ fn parse_xdg_user_dirs(content: &str, home: Option<&Path>) -> HashMap<String, Pa
     let mut dirs = HashMap::new();
     for line in content.lines() {
         let line = line.trim();
-        if line.is_empty() || line.starts_with('#') { continue; }
-        let Some((key, value)) = line.split_once('=') else { continue; };
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
         let key = key.trim();
-        if !key.starts_with("XDG_") || !key.ends_with("_DIR") { continue; }
+        if !key.starts_with("XDG_") || !key.ends_with("_DIR") {
+            continue;
+        }
         let mut value = value.trim().trim_matches('"').to_string();
         if let Some(rest) = value.strip_prefix("$HOME") {
-            if let Some(home) = home { value = format!("{}{rest}", home.display()); }
+            if let Some(home) = home {
+                value = format!("{}{rest}", home.display());
+            }
         }
-        if !value.is_empty() { dirs.insert(key.to_string(), PathBuf::from(value)); }
+        if !value.is_empty() {
+            dirs.insert(key.to_string(), PathBuf::from(value));
+        }
     }
     dirs
 }
 
-fn dirs_music() -> Option<PathBuf> { user_dir("XDG_MUSIC_DIR", "Music") }
-fn dirs_pictures() -> Option<PathBuf> { user_dir("XDG_PICTURES_DIR", "Pictures") }
-fn projects_root() -> PathBuf { std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join("KadrixProjects") }
+fn dirs_music() -> Option<PathBuf> {
+    user_dir("XDG_MUSIC_DIR", "Music")
+}
+fn dirs_pictures() -> Option<PathBuf> {
+    user_dir("XDG_PICTURES_DIR", "Pictures")
+}
+fn projects_root() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default()
+        .join("KadrixProjects")
+}
 
-fn dirs_video() -> Option<PathBuf> { user_dir("XDG_VIDEOS_DIR", "Videos") }
-fn dirs_downloads() -> Option<PathBuf> { user_dir("XDG_DOWNLOAD_DIR", "Downloads") }
+fn dirs_video() -> Option<PathBuf> {
+    user_dir("XDG_VIDEOS_DIR", "Videos")
+}
+fn dirs_downloads() -> Option<PathBuf> {
+    user_dir("XDG_DOWNLOAD_DIR", "Downloads")
+}
 
 fn save_dropped_bytes(name: String, bytes: &[u8]) -> PathBuf {
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    let safe_name = Path::new(&name).file_name().unwrap_or_default().to_string_lossy();
-    let path = std::env::temp_dir().join(format!("nexora-drop-{}-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed), safe_name));
-    if let Err(error) = std::fs::write(&path, bytes) { eprintln!("Не удалось сохранить перетаскиваемый файл: {error}"); }
+    let safe_name = Path::new(&name)
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy();
+    let path = std::env::temp_dir().join(format!(
+        "nexora-drop-{}-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed),
+        safe_name
+    ));
+    if let Err(error) = std::fs::write(&path, bytes) {
+        eprintln!("Не удалось сохранить перетаскиваемый файл: {error}");
+    }
     path
 }
 
 fn clipboard_media_paths() -> Vec<PathBuf> {
-    let output = Command::new("wl-paste").args(["--no-newline", "--type", "text/uri-list"]).output()
-        .ok().filter(|output| output.status.success() && !output.stdout.is_empty())
-        .or_else(|| Command::new("xclip").args(["-selection", "clipboard", "-o", "-t", "text/uri-list"]).output().ok().filter(|o| o.status.success() && !o.stdout.is_empty()))
-        .or_else(|| Command::new("xclip").args(["-selection", "clipboard", "-o"]).output().ok().filter(|o| o.status.success()))
-        .or_else(|| Command::new("wl-paste").args(["--no-newline"]).output().ok().filter(|o| o.status.success()));
-    let Some(output) = output else { return Vec::new(); };
-    String::from_utf8_lossy(&output.stdout).lines().filter_map(|line| {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') || line == "copy" || line == "cut" { return None; }
-        let decoded = if let Some(uri) = line.strip_prefix("file://") { percent_decode(uri) } else { percent_decode(line) };
-        let path = PathBuf::from(decoded);
-        (path.is_file() && is_media_path(&path)).then_some(path)
-    }).collect()
+    let output = Command::new("wl-paste")
+        .args(["--no-newline", "--type", "text/uri-list"])
+        .output()
+        .ok()
+        .filter(|output| output.status.success() && !output.stdout.is_empty())
+        .or_else(|| {
+            Command::new("xclip")
+                .args(["-selection", "clipboard", "-o", "-t", "text/uri-list"])
+                .output()
+                .ok()
+                .filter(|o| o.status.success() && !o.stdout.is_empty())
+        })
+        .or_else(|| {
+            Command::new("xclip")
+                .args(["-selection", "clipboard", "-o"])
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+        })
+        .or_else(|| {
+            Command::new("wl-paste")
+                .args(["--no-newline"])
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+        });
+    let Some(output) = output else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') || line == "copy" || line == "cut" {
+                return None;
+            }
+            let decoded = if let Some(uri) = line.strip_prefix("file://") {
+                percent_decode(uri)
+            } else {
+                percent_decode(line)
+            };
+            let path = PathBuf::from(decoded);
+            (path.is_file() && is_media_path(&path)).then_some(path)
+        })
+        .collect()
 }
 
 fn percent_decode(input: &str) -> String {
-    let bytes = input.as_bytes(); let mut out = Vec::with_capacity(bytes.len()); let mut i = 0;
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let (Some(a), Some(b)) = ((bytes[i+1] as char).to_digit(16), (bytes[i+2] as char).to_digit(16)) { out.push((a * 16 + b) as u8); i += 3; continue; }
+            if let (Some(a), Some(b)) = (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            ) {
+                out.push((a * 16 + b) as u8);
+                i += 3;
+                continue;
+            }
         }
-        out.push(bytes[i]); i += 1;
+        out.push(bytes[i]);
+        i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
 }
 
 fn collect_media_files(root: &Path, limit: usize) -> Vec<PathBuf> {
-    fn visit(path: &Path, depth: usize, limit: usize, budget: &mut usize, files: &mut Vec<PathBuf>) {
-        if depth > 5 || files.len() >= limit || *budget == 0 { return; }
-        let Ok(entries) = std::fs::read_dir(path) else { return; };
+    fn visit(
+        path: &Path,
+        depth: usize,
+        limit: usize,
+        budget: &mut usize,
+        files: &mut Vec<PathBuf>,
+    ) {
+        if depth > 5 || files.len() >= limit || *budget == 0 {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(path) else {
+            return;
+        };
         let mut entries: Vec<_> = entries.flatten().take(512).collect();
         entries.sort_by_key(|entry| entry.file_name());
         for entry in entries {
-            if files.len() >= limit || *budget == 0 { break; }
+            if files.len() >= limit || *budget == 0 {
+                break;
+            }
             *budget -= 1;
-            let Ok(kind) = entry.file_type() else { continue; };
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
             let entry_path = entry.path();
-            if kind.is_dir() { visit(&entry_path, depth + 1, limit, budget, files); }
-            else if kind.is_file() && is_media_path(&entry_path) { files.push(entry_path); }
+            if kind.is_dir() {
+                visit(&entry_path, depth + 1, limit, budget, files);
+            } else if kind.is_file() && is_media_path(&entry_path) {
+                files.push(entry_path);
+            }
         }
     }
 
     let mut files = Vec::new();
     let mut budget = 4096;
-    if root.is_dir() && limit > 0 { visit(root, 0, limit.min(64), &mut budget, &mut files); }
+    if root.is_dir() && limit > 0 {
+        visit(root, 0, limit.min(64), &mut budget, &mut files);
+    }
     files
 }
 
@@ -5192,31 +9782,50 @@ fn collect_media_files(root: &Path, limit: usize) -> Vec<PathBuf> {
 /// не-папку, нечитаемую папку и пустую (или без медиа) — вместо молча
 /// пустой области. Путь всегда виден в интерфейсе над списком.
 fn browser_empty_hint(path: &Path, entry_count: usize, scan_in_flight: bool) -> Option<String> {
-    if entry_count > 0 || scan_in_flight { return None; }
+    if entry_count > 0 || scan_in_flight {
+        return None;
+    }
     if !path.exists() {
         Some(format!("Папка не существует: {}\nВ тестовом/изолированном окружении HOME и XDG могут указывать на временный каталог — это ожидаемо, личные файлы не затрагиваются. Выберите папку кнопкой «Открыть папку».", path.display()))
     } else if !path.is_dir() {
         Some(format!("Это не папка: {}", path.display()))
     } else if std::fs::read_dir(path).is_err() {
-        Some(format!("Не удалось прочитать папку (нет доступа): {}", path.display()))
+        Some(format!(
+            "Не удалось прочитать папку (нет доступа): {}",
+            path.display()
+        ))
     } else {
         Some("В этой папке нет медиафайлов (показаны только папки и медиа). Выберите другую папку или перетащите в окно файлы для импорта.".into())
     }
 }
 
 fn scan_folder(path: &Path) -> Vec<BrowserEntry> {
-    let Ok(entries) = std::fs::read_dir(path) else { return Vec::new(); };
+    let Ok(entries) = std::fs::read_dir(path) else {
+        return Vec::new();
+    };
     let mut directories = Vec::with_capacity(150);
     let mut files = Vec::with_capacity(300);
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with('.') { continue; }
+        if name.starts_with('.') {
+            continue;
+        }
         let path = entry.path();
         let is_dir = entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false);
         if is_dir {
-            if directories.len() < 150 { directories.push(BrowserEntry { path, name, is_dir: true }); }
+            if directories.len() < 150 {
+                directories.push(BrowserEntry {
+                    path,
+                    name,
+                    is_dir: true,
+                });
+            }
         } else if is_media_path(&path) && files.len() < 300 {
-            files.push(BrowserEntry { path, name, is_dir: false });
+            files.push(BrowserEntry {
+                path,
+                name,
+                is_dir: false,
+            });
         }
     }
     directories.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
@@ -5227,12 +9836,36 @@ fn scan_folder(path: &Path) -> Vec<BrowserEntry> {
 }
 
 fn is_media_path(path: &Path) -> bool {
-    matches!(path.extension().and_then(|ext| ext.to_str()).unwrap_or("").to_ascii_lowercase().as_str(),
-        "mp4" | "mov" | "mkv" | "webm" | "avi" | "mpeg" | "mpg" | "m4v" | "mp3" | "wav" | "flac" | "aac" | "m4a" | "ogg" | "opus")
+    matches!(
+        path.extension()
+            .and_then(|ext| ext.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .as_str(),
+        "mp4"
+            | "mov"
+            | "mkv"
+            | "webm"
+            | "avi"
+            | "mpeg"
+            | "mpg"
+            | "m4v"
+            | "mp3"
+            | "wav"
+            | "flac"
+            | "aac"
+            | "m4a"
+            | "ogg"
+            | "opus"
+    )
 }
 
 fn reveal_in_file_manager(path: &Path) {
-    let folder = if path.is_dir() { path } else { path.parent().unwrap_or(path) };
+    let folder = if path.is_dir() {
+        path
+    } else {
+        path.parent().unwrap_or(path)
+    };
     let _ = Command::new("xdg-open").arg(folder).spawn();
 }
 
@@ -5249,33 +9882,71 @@ fn destination_must_be_confirmed(path: &Path) -> bool {
 }
 
 fn v1_clip_conflicts(clips: &[Clip], moving_id: u64, start: f64, duration: f64) -> bool {
-    if !start.is_finite() || !duration.is_finite() || start < 0.0 || duration <= 0.0 { return true; }
+    if !start.is_finite() || !duration.is_finite() || start < 0.0 || duration <= 0.0 {
+        return true;
+    }
     let end = start + duration;
-    if !end.is_finite() { return true; }
-    clips.iter().filter(|clip| clip.track == 0 && clip.id != moving_id).any(|other| {
-        if !other.start.is_finite() || !other.duration.is_finite() || other.duration <= 0.0 { return true; }
-        start < other.end() - 0.001 && end > other.start + 0.001
-    })
+    if !end.is_finite() {
+        return true;
+    }
+    clips
+        .iter()
+        .filter(|clip| clip.track == 0 && clip.id != moving_id)
+        .any(|other| {
+            if !other.start.is_finite() || !other.duration.is_finite() || other.duration <= 0.0 {
+                return true;
+            }
+            start < other.end() - 0.001 && end > other.start + 0.001
+        })
 }
 
 fn track_label(track: usize, video_tracks: usize) -> String {
-    if track < video_tracks { format!("V{}", track + 1) } else { format!("A{}", track - video_tracks + 1) }
+    if track < video_tracks {
+        format!("V{}", track + 1)
+    } else {
+        format!("A{}", track - video_tracks + 1)
+    }
 }
 
 fn start_audio_player(path: PathBuf, at: f64, duration: f64) -> Option<Child> {
     let seek = format!("{:.3}", at.max(0.0));
     let duration = format!("{:.3}", duration.max(0.05));
-    Command::new("ffplay").args(["-nodisp", "-autoexit", "-loglevel", "error", "-ss", &seek, "-t", &duration])
-        .arg(path).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().ok()
+    Command::new("ffplay")
+        .args([
+            "-nodisp",
+            "-autoexit",
+            "-loglevel",
+            "error",
+            "-ss",
+            &seek,
+            "-t",
+            &duration,
+        ])
+        .arg(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()
 }
 
 fn wake_gui(context: &Option<egui::Context>) {
-    if let Some(context) = context { context.request_repaint(); }
+    if let Some(context) = context {
+        context.request_repaint();
+    }
 }
 
-fn set_texture(ctx: &egui::Context, slot: &mut Option<egui::TextureHandle>, name: &str, image: egui::ColorImage) {
-    if let Some(texture) = slot { texture.set(image, egui::TextureOptions::LINEAR); }
-    else { *slot = Some(ctx.load_texture(name, image, egui::TextureOptions::LINEAR)); }
+fn set_texture(
+    ctx: &egui::Context,
+    slot: &mut Option<egui::TextureHandle>,
+    name: &str,
+    image: egui::ColorImage,
+) {
+    if let Some(texture) = slot {
+        texture.set(image, egui::TextureOptions::LINEAR);
+    } else {
+        *slot = Some(ctx.load_texture(name, image, egui::TextureOptions::LINEAR));
+    }
 }
 
 fn format_timecode(seconds: f64, fps: u32) -> String {
@@ -5283,46 +9954,80 @@ fn format_timecode(seconds: f64, fps: u32) -> String {
     let total_frames = (seconds.max(0.0) * fps as f64).floor() as u64;
     let total_seconds = total_frames / fps;
     let frame = total_frames % fps;
-    format!("{:02}:{:02}:{:02}:{:02}", total_seconds / 3_600, (total_seconds / 60) % 60, total_seconds % 60, frame)
+    format!(
+        "{:02}:{:02}:{:02}:{:02}",
+        total_seconds / 3_600,
+        (total_seconds / 60) % 60,
+        total_seconds % 60,
+        frame
+    )
 }
 
 fn main() -> eframe::Result<()> {
     let mut options = eframe::NativeOptions::default();
-    let mut viewport = options.viewport.clone()
+    let mut viewport = options
+        .viewport
+        .clone()
         .with_app_id("kadrix-studio")
         .with_inner_size([1440.0, 900.0])
         .with_min_inner_size([960.0, 640.0]);
     if let Ok(icon_image) = image::load_from_memory(include_bytes!("../assets/icon.png")) {
         let rgba = icon_image.into_rgba8();
-        viewport = viewport.with_icon(egui::IconData { width: rgba.width(), height: rgba.height(), rgba: rgba.into_raw() });
+        viewport = viewport.with_icon(egui::IconData {
+            width: rgba.width(),
+            height: rgba.height(),
+            rgba: rgba.into_raw(),
+        });
     }
     options.viewport = viewport;
-    eframe::run_native("NexoraStudio", options, Box::new(|cc| {
-        let mut fonts = egui::FontDefinitions::default();
-        egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
-        cc.egui_ctx.set_fonts(fonts);
-        egui_extras::install_image_loaders(&cc.egui_ctx);
-        let mut visuals = egui::Visuals::dark();
-        visuals.panel_fill = Color32::from_rgb(29, 32, 37);
-        visuals.window_fill = Color32::from_rgb(29, 32, 37);
-        visuals.extreme_bg_color = Color32::from_rgb(18, 20, 23);
-        visuals.widgets.inactive.bg_fill = Color32::from_rgb(43, 47, 53);
-        visuals.widgets.hovered.bg_fill = Color32::from_rgb(56, 65, 71);
-        visuals.widgets.active.bg_fill = Color32::from_rgb(46, 112, 101);
-        cc.egui_ctx.set_visuals(visuals);
-        Ok(Box::new(KadrixApp::default()))
-    }))
+    eframe::run_native(
+        "NexoraStudio",
+        options,
+        Box::new(|cc| {
+            let mut fonts = egui::FontDefinitions::default();
+            egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
+            cc.egui_ctx.set_fonts(fonts);
+            egui_extras::install_image_loaders(&cc.egui_ctx);
+            let mut visuals = egui::Visuals::dark();
+            visuals.panel_fill = Color32::from_rgb(29, 32, 37);
+            visuals.window_fill = Color32::from_rgb(29, 32, 37);
+            visuals.extreme_bg_color = Color32::from_rgb(18, 20, 23);
+            visuals.widgets.inactive.bg_fill = Color32::from_rgb(43, 47, 53);
+            visuals.widgets.hovered.bg_fill = Color32::from_rgb(56, 65, 71);
+            visuals.widgets.active.bg_fill = Color32::from_rgb(46, 112, 101);
+            cc.egui_ctx.set_visuals(visuals);
+            Ok(Box::new(KadrixApp::default()))
+        }),
+    )
 }
 
 #[cfg(test)]
 mod project_tests {
-    use super::{added_media_clips, collect_media_files, counterpart_source_start_values, counterpart_trim_end_keep, counterpart_trimmed_start_values, destination_must_be_confirmed, drag_trim_end_values, drag_trim_start_values, format_timecode, ambiguous_link_error, insert_clips_at, link_group_issues, linked_counterpart, linked_delete_ids, linked_drag_candidate, linked_partner_lookup, browser_empty_hint, looks_like_project_file, next_marker_number, overwrite_clips_range, parse_xdg_user_dirs, quantize_frame_time, read_project_document, retimed_duration, retimed_pair_durations, roll_edit_at, shift_audio_tracks_for_video_insertion, slide_clip_by, slip_clip_by, source_start_trim, split_clip_at, split_clip_with_linked, timeline_lane_height, timeline_time_at_x, timeline_x_at_time, timeline_thumbnail_bucket, timeline_thumbnail_index, trimmed_start_at, v1_clip_conflicts, waveform_clip_uv, Clip, DragMode, EditMode, TrimTool, TrackControl, clip_drag_is_video, DragSnapshot, KadrixApp, Media, PartnerLookup, ProjectDocument, TimelineMarker, Workspace};
+    use super::{
+        added_media_clips, ambiguous_link_error, browser_empty_hint, clip_drag_is_video,
+        collect_media_files, counterpart_source_start_values, counterpart_trim_end_keep,
+        counterpart_trimmed_start_values, destination_must_be_confirmed, drag_trim_end_values,
+        drag_trim_start_values, format_timecode, insert_clips_at, link_group_issues,
+        linked_counterpart, linked_delete_ids, linked_drag_candidate, linked_partner_lookup,
+        looks_like_project_file, next_marker_number, overwrite_clips_range, parse_xdg_user_dirs,
+        quantize_frame_time, read_project_document, retimed_duration, retimed_pair_durations,
+        roll_edit_at, shift_audio_tracks_for_video_insertion, slide_clip_by, slip_clip_by,
+        source_start_trim, split_clip_at, split_clip_with_linked, timeline_lane_height,
+        timeline_thumbnail_bucket, timeline_thumbnail_index, timeline_time_at_x,
+        timeline_x_at_time, trimmed_start_at, v1_clip_conflicts, waveform_clip_uv, Clip, DragMode,
+        DragSnapshot, EditMode, KadrixApp, Media, PartnerLookup, ProjectDocument, TimelineMarker,
+        TrackControl, TrimTool, Workspace,
+    };
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     fn temp_project_path() -> PathBuf {
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        std::env::temp_dir().join(format!("kadrix-project-test-{}-{}.json", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)))
+        std::env::temp_dir().join(format!(
+            "kadrix-project-test-{}-{}.json",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ))
     }
 
     #[test]
@@ -5337,11 +10042,31 @@ mod project_tests {
     #[test]
     fn v1_collision_rules_allow_adjacency_but_reject_overlap_and_invalid_times() {
         let clip = Clip {
-            id: 1, media_id: 1, track: 0, start: 2.0, source_in: 0.0, duration: 2.0, speed: 1.0,
-            volume: 1.0, scale: 1.0, transform_x: 0.0, transform_y: 0.0, rotation: 0.0,
-            brightness: 0.0, contrast: 1.0, saturation: 1.0, effect: super::media::EffectPreset::None, effect_intensity: 1.0,
-            lift: [0.0; 3], gamma: [0.0; 3], gain: [0.0; 3], title: String::new(), title_size: 64,
-            transition_in: false, transition_duration: 0.5, link_group: None,
+            id: 1,
+            media_id: 1,
+            track: 0,
+            start: 2.0,
+            source_in: 0.0,
+            duration: 2.0,
+            speed: 1.0,
+            volume: 1.0,
+            scale: 1.0,
+            transform_x: 0.0,
+            transform_y: 0.0,
+            rotation: 0.0,
+            brightness: 0.0,
+            contrast: 1.0,
+            saturation: 1.0,
+            effect: super::media::EffectPreset::None,
+            effect_intensity: 1.0,
+            lift: [0.0; 3],
+            gamma: [0.0; 3],
+            gain: [0.0; 3],
+            title: String::new(),
+            title_size: 64,
+            transition_in: false,
+            transition_duration: 0.5,
+            link_group: None,
         };
         let clips = [clip];
         assert!(!v1_clip_conflicts(&clips, 2, 0.0, 2.0));
@@ -5372,33 +10097,89 @@ mod project_tests {
     fn folder_import_respects_file_limit() {
         let root = temp_project_path().with_extension("media-folder-limit");
         std::fs::create_dir_all(&root).unwrap();
-        for name in ["a.mp4", "b.wav", "c.mov"] { std::fs::write(root.join(name), b"test").unwrap(); }
+        for name in ["a.mp4", "b.wav", "c.mov"] {
+            std::fs::write(root.join(name), b"test").unwrap();
+        }
         assert_eq!(collect_media_files(&root, 2).len(), 2);
         let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
     fn project_json_round_trip_keeps_favorites_clip_position_and_effect() {
-        let asset = Media { id: 7, path: PathBuf::from("/tmp/test-video.mp4"), duration: 12.0, width: 1920, height: 1080, fps: 24.0, has_video: true, has_audio: true, favorite: true };
+        let asset = Media {
+            id: 7,
+            path: PathBuf::from("/tmp/test-video.mp4"),
+            duration: 12.0,
+            width: 1920,
+            height: 1080,
+            fps: 24.0,
+            has_video: true,
+            has_audio: true,
+            favorite: true,
+        };
         let clip = Clip {
-            id: 11, media_id: 7, track: 0, start: 3.25, source_in: 1.0, duration: 4.5, speed: 1.0,
-            volume: 1.0, scale: 1.0, transform_x: 0.0, transform_y: 0.0, rotation: 0.0,
-            brightness: 0.1, contrast: 1.1, saturation: 0.9, effect: super::media::EffectPreset::Vintage, effect_intensity: 0.7,
-            lift: [0.0; 3], gamma: [0.0; 3], gain: [0.0; 3], title: String::new(), title_size: 64,
-            transition_in: true, transition_duration: 0.75, link_group: None,
+            id: 11,
+            media_id: 7,
+            track: 0,
+            start: 3.25,
+            source_in: 1.0,
+            duration: 4.5,
+            speed: 1.0,
+            volume: 1.0,
+            scale: 1.0,
+            transform_x: 0.0,
+            transform_y: 0.0,
+            rotation: 0.0,
+            brightness: 0.1,
+            contrast: 1.1,
+            saturation: 0.9,
+            effect: super::media::EffectPreset::Vintage,
+            effect_intensity: 0.7,
+            lift: [0.0; 3],
+            gamma: [0.0; 3],
+            gain: [0.0; 3],
+            title: String::new(),
+            title_size: 64,
+            transition_in: true,
+            transition_duration: 0.75,
+            link_group: None,
         };
         let project = ProjectDocument {
-            version: 5, name: "Material round trip".into(), media: vec![asset], clips: vec![clip], markers: Vec::new(),
-            video_tracks: 1, audio_tracks: 1,
-            tracks: vec![TrackControl { locked: true, muted: false, solo: false, hidden: true }, TrackControl { locked: false, muted: true, solo: true, hidden: false }],
+            version: 5,
+            name: "Material round trip".into(),
+            media: vec![asset],
+            clips: vec![clip],
+            markers: Vec::new(),
+            video_tracks: 1,
+            audio_tracks: 1,
+            tracks: vec![
+                TrackControl {
+                    locked: true,
+                    muted: false,
+                    solo: false,
+                    hidden: true,
+                },
+                TrackControl {
+                    locked: false,
+                    muted: true,
+                    solo: true,
+                    hidden: false,
+                },
+            ],
             use_proxies: true,
-            width: 1920, height: 1080, fps: 24, playhead: 3.25,
+            width: 1920,
+            height: 1080,
+            fps: 24,
+            playhead: 3.25,
         };
         let json = serde_json::to_vec(&project).unwrap();
         let reloaded: ProjectDocument = serde_json::from_slice(&json).unwrap();
         assert!(reloaded.media[0].favorite);
         assert_eq!(reloaded.clips[0].start, 3.25);
-        assert_eq!(reloaded.clips[0].effect, super::media::EffectPreset::Vintage);
+        assert_eq!(
+            reloaded.clips[0].effect,
+            super::media::EffectPreset::Vintage
+        );
         assert_eq!(reloaded.version, 5);
         assert!(reloaded.tracks[0].locked && reloaded.tracks[0].hidden);
         assert!(reloaded.tracks[1].muted && reloaded.tracks[1].solo);
@@ -5409,7 +10190,11 @@ mod project_tests {
     #[test]
     fn loads_legacy_project_with_omitted_track_and_resolution_defaults() {
         let path = temp_project_path();
-        std::fs::write(&path, r#"{"version":1,"name":"Existing project","media":[],"clips":[],"playhead":0.5}"#).unwrap();
+        std::fs::write(
+            &path,
+            r#"{"version":1,"name":"Existing project","media":[],"clips":[],"playhead":0.5}"#,
+        )
+        .unwrap();
         let project = read_project_document(&path).unwrap();
         let _ = std::fs::remove_file(path);
         assert_eq!(project.name, "Existing project");
@@ -5435,7 +10220,11 @@ mod project_tests {
     #[test]
     fn detects_a_dropped_kadrix_project_file() {
         let path = temp_project_path();
-        std::fs::write(&path, r#"{"version":4,"name":"Dropped","media":[],"clips":[],"playhead":0.0}"#).unwrap();
+        std::fs::write(
+            &path,
+            r#"{"version":4,"name":"Dropped","media":[],"clips":[],"playhead":0.0}"#,
+        )
+        .unwrap();
         assert!(looks_like_project_file(&path));
         let _ = std::fs::remove_file(path);
     }
@@ -5449,14 +10238,23 @@ mod project_tests {
         let x = timeline_x_at_time(target, origin, offset, pps);
         let restored = timeline_time_at_x(x, origin, offset, pps);
         assert!((restored - target).abs() < 0.0001);
-        assert_eq!(timeline_time_at_x(origin - 20.0, origin, offset, pps), offset);
-        assert_eq!(timeline_time_at_x(origin + 50.0, origin, offset, 0.0), offset);
+        assert_eq!(
+            timeline_time_at_x(origin - 20.0, origin, offset, pps),
+            offset
+        );
+        assert_eq!(
+            timeline_time_at_x(origin + 50.0, origin, offset, 0.0),
+            offset
+        );
     }
 
     #[test]
     fn workspace_selection_serializes_and_defaults_unknown_values_to_edit() {
         for (workspace, _, _) in Workspace::ALL {
-            assert_eq!(Workspace::from_settings_key(workspace.settings_key()), workspace);
+            assert_eq!(
+                Workspace::from_settings_key(workspace.settings_key()),
+                workspace
+            );
         }
         assert_eq!(Workspace::from_settings_key("unknown"), Workspace::Edit);
     }
@@ -5481,14 +10279,43 @@ mod project_tests {
     #[test]
     fn adding_video_track_shifts_existing_audio_tracks_without_moving_video_clips() {
         let make_clip = |id, track| Clip {
-            id, media_id: id, track, start: 0.0, source_in: 0.0, duration: 1.0, speed: 1.0,
-            volume: 1.0, scale: 1.0, transform_x: 0.0, transform_y: 0.0, rotation: 0.0,
-            brightness: 0.0, contrast: 1.0, saturation: 1.0, effect: super::media::EffectPreset::None, effect_intensity: 1.0, lift: [0.0; 3], gamma: [0.0; 3], gain: [0.0; 3],
-            title: String::new(), title_size: 64, transition_in: false, transition_duration: 0.5, link_group: None,
+            id,
+            media_id: id,
+            track,
+            start: 0.0,
+            source_in: 0.0,
+            duration: 1.0,
+            speed: 1.0,
+            volume: 1.0,
+            scale: 1.0,
+            transform_x: 0.0,
+            transform_y: 0.0,
+            rotation: 0.0,
+            brightness: 0.0,
+            contrast: 1.0,
+            saturation: 1.0,
+            effect: super::media::EffectPreset::None,
+            effect_intensity: 1.0,
+            lift: [0.0; 3],
+            gamma: [0.0; 3],
+            gain: [0.0; 3],
+            title: String::new(),
+            title_size: 64,
+            transition_in: false,
+            transition_duration: 0.5,
+            link_group: None,
         };
-        let mut clips = vec![make_clip(1, 0), make_clip(2, 1), make_clip(3, 2), make_clip(4, 4)];
+        let mut clips = vec![
+            make_clip(1, 0),
+            make_clip(2, 1),
+            make_clip(3, 2),
+            make_clip(4, 4),
+        ];
         shift_audio_tracks_for_video_insertion(&mut clips, 1, 2);
-        assert_eq!(clips.iter().map(|clip| clip.track).collect::<Vec<_>>(), vec![0, 2, 3, 4]);
+        assert_eq!(
+            clips.iter().map(|clip| clip.track).collect::<Vec<_>>(),
+            vec![0, 2, 3, 4]
+        );
     }
 
     #[test]
@@ -5508,11 +10335,31 @@ mod project_tests {
 
     fn speed_test_clip(start: f64, source_in: f64, duration: f64, speed: f64) -> Clip {
         Clip {
-            id: 1, media_id: 7, track: 0, start, source_in, duration, speed,
-            volume: 1.0, scale: 1.0, transform_x: 0.0, transform_y: 0.0, rotation: 0.0,
-            brightness: 0.0, contrast: 1.0, saturation: 1.0, effect: super::media::EffectPreset::None, effect_intensity: 1.0,
-            lift: [0.0; 3], gamma: [0.0; 3], gain: [0.0; 3], title: String::new(), title_size: 64,
-            transition_in: true, transition_duration: 0.5, link_group: None,
+            id: 1,
+            media_id: 7,
+            track: 0,
+            start,
+            source_in,
+            duration,
+            speed,
+            volume: 1.0,
+            scale: 1.0,
+            transform_x: 0.0,
+            transform_y: 0.0,
+            rotation: 0.0,
+            brightness: 0.0,
+            contrast: 1.0,
+            saturation: 1.0,
+            effect: super::media::EffectPreset::None,
+            effect_intensity: 1.0,
+            lift: [0.0; 3],
+            gamma: [0.0; 3],
+            gain: [0.0; 3],
+            title: String::new(),
+            title_size: 64,
+            transition_in: true,
+            transition_duration: 0.5,
+            link_group: None,
         }
     }
 
@@ -5578,7 +10425,17 @@ mod project_tests {
     }
 
     fn import_test_asset(has_video: bool, has_audio: bool) -> Media {
-        Media { id: 7, path: PathBuf::from("imported.mp4"), duration: 12.0, width: 1920, height: 1080, fps: 30.0, has_video, has_audio, favorite: false }
+        Media {
+            id: 7,
+            path: PathBuf::from("imported.mp4"),
+            duration: 12.0,
+            width: 1920,
+            height: 1080,
+            fps: 30.0,
+            has_video,
+            has_audio,
+            favorite: false,
+        }
     }
 
     #[test]
@@ -5588,7 +10445,10 @@ mod project_tests {
         assert_eq!(clips.len(), 2);
         assert_eq!((clips[0].id, clips[0].track, clips[0].volume), (10, 0, 0.0));
         assert_eq!((clips[1].id, clips[1].track, clips[1].volume), (11, 1, 1.0));
-        assert_eq!((clips[1].start, clips[1].source_in, clips[1].duration), (3.0, 1.0, 4.0));
+        assert_eq!(
+            (clips[1].start, clips[1].source_in, clips[1].duration),
+            (3.0, 1.0, 4.0)
+        );
         assert_eq!(clips[0].link_group, Some(10));
         assert_eq!(clips[1].link_group, Some(10));
         assert!(linked_counterpart(&clips, &clips[0], 1).is_some());
@@ -5615,8 +10475,14 @@ mod project_tests {
     fn linked_counterpart_matches_by_group_only() {
         let asset = import_test_asset(true, true);
         let mut clips = added_media_clips(&asset, 0, 3.0, 1.0, 4.0, 1, 1, 10);
-        assert_eq!(linked_counterpart(&clips, &clips[0], 1).map(|clip| clip.id), Some(11));
-        assert_eq!(linked_counterpart(&clips, &clips[1], 1).map(|clip| clip.id), Some(10));
+        assert_eq!(
+            linked_counterpart(&clips, &clips[0], 1).map(|clip| clip.id),
+            Some(11)
+        );
+        assert_eq!(
+            linked_counterpart(&clips, &clips[1], 1).map(|clip| clip.id),
+            Some(10)
+        );
         // Группа — единственный критерий: расхождение параметров не отменяет связь.
         clips[1].duration = 2.0;
         assert!(linked_counterpart(&clips, &clips[0], 1).is_some());
@@ -5650,11 +10516,24 @@ mod project_tests {
         assert_eq!(outcome.consumed_ids, 2);
         assert_eq!(outcome.right_id, 12);
         assert_eq!(outcome.clips.len(), 4);
-        let by_id = |id: u64| outcome.clips.iter().find(|clip| clip.id == id).unwrap().clone();
+        let by_id = |id: u64| {
+            outcome
+                .clips
+                .iter()
+                .find(|clip| clip.id == id)
+                .unwrap()
+                .clone()
+        };
         assert_eq!((by_id(10).duration, by_id(10).link_group), (2.0, Some(10)));
         assert_eq!((by_id(11).duration, by_id(11).link_group), (2.0, Some(10)));
-        assert_eq!((by_id(12).start, by_id(12).duration, by_id(12).link_group), (2.0, 2.0, Some(12)));
-        assert_eq!((by_id(13).start, by_id(13).duration, by_id(13).link_group), (2.0, 2.0, Some(12)));
+        assert_eq!(
+            (by_id(12).start, by_id(12).duration, by_id(12).link_group),
+            (2.0, 2.0, Some(12))
+        );
+        assert_eq!(
+            (by_id(13).start, by_id(13).duration, by_id(13).link_group),
+            (2.0, 2.0, Some(12))
+        );
         // Входной вектор не тронут: отказ/успех чистой функции не мутирует вход.
         assert_eq!(clips.len(), 2);
         assert_eq!(clips[0].duration, 4.0);
@@ -5682,30 +10561,72 @@ mod project_tests {
 
     #[test]
     fn linked_drag_trim_start_refuses_when_partner_clamp_diverges() {
-        let orig = DragSnapshot { start: 5.0, source_in: 5.0, duration: 4.0, speed: 1.0, track: 0, source_duration: 12.0 };
-        let same = DragSnapshot { start: 5.0, source_in: 5.0, duration: 4.0, speed: 1.0, track: 1, source_duration: 12.0 };
-        let candidate = drag_trim_start_values(orig.start, orig.source_in, orig.duration, orig.speed, -2.0);
+        let orig = DragSnapshot {
+            start: 5.0,
+            source_in: 5.0,
+            duration: 4.0,
+            speed: 1.0,
+            track: 0,
+            source_duration: 12.0,
+        };
+        let same = DragSnapshot {
+            start: 5.0,
+            source_in: 5.0,
+            duration: 4.0,
+            speed: 1.0,
+            track: 1,
+            source_duration: 12.0,
+        };
+        let candidate =
+            drag_trim_start_values(orig.start, orig.source_in, orig.duration, orig.speed, -2.0);
         assert!(linked_drag_candidate(DragMode::TrimStart, orig, candidate, same, -2.0).is_some());
         // Партнёр у начала исходника: его кламп не даст тот же сдвиг.
-        let divergent = DragSnapshot { source_in: 0.5, ..same };
-        assert!(linked_drag_candidate(DragMode::TrimStart, orig, candidate, divergent, -2.0).is_none());
+        let divergent = DragSnapshot {
+            source_in: 0.5,
+            ..same
+        };
+        assert!(
+            linked_drag_candidate(DragMode::TrimStart, orig, candidate, divergent, -2.0).is_none()
+        );
     }
 
     #[test]
     fn linked_drag_trim_end_refuses_when_partner_media_is_shorter() {
-        let orig = DragSnapshot { start: 0.0, source_in: 6.0, duration: 2.0, speed: 1.0, track: 0, source_duration: 10.0 };
+        let orig = DragSnapshot {
+            start: 0.0,
+            source_in: 6.0,
+            duration: 2.0,
+            speed: 1.0,
+            track: 0,
+            source_duration: 10.0,
+        };
         let same = DragSnapshot { track: 1, ..orig };
-        let candidate = drag_trim_end_values(orig.start, orig.source_in, orig.duration, orig.speed, orig.source_duration, 5.0);
+        let candidate = drag_trim_end_values(
+            orig.start,
+            orig.source_in,
+            orig.duration,
+            orig.speed,
+            orig.source_duration,
+            5.0,
+        );
         assert!(linked_drag_candidate(DragMode::TrimEnd, orig, candidate, same, 5.0).is_some());
-        let divergent = DragSnapshot { source_duration: 7.0, ..same };
-        assert!(linked_drag_candidate(DragMode::TrimEnd, orig, candidate, divergent, 5.0).is_none());
+        let divergent = DragSnapshot {
+            source_duration: 7.0,
+            ..same
+        };
+        assert!(
+            linked_drag_candidate(DragMode::TrimEnd, orig, candidate, divergent, 5.0).is_none()
+        );
     }
 
     #[test]
     fn counterpart_ripple_trim_helpers_require_matching_timeline_ranges() {
         let clips = linked_pair_fixture();
         let (video, audio) = (&clips[0], &clips[1]);
-        assert_eq!(counterpart_trimmed_start_values(video, audio, 1.0), Some((1.0, 3.0)));
+        assert_eq!(
+            counterpart_trimmed_start_values(video, audio, 1.0),
+            Some((1.0, 3.0))
+        );
         assert_eq!(counterpart_trim_end_keep(video, audio, 3.0), Some(3.0));
         assert!(counterpart_trimmed_start_values(video, audio, 0.01).is_none());
         assert!(counterpart_trim_end_keep(video, audio, 3.99).is_none());
@@ -5719,17 +10640,28 @@ mod project_tests {
     fn retimed_pair_durations_refuses_divergent_sides() {
         let clips = linked_pair_fixture();
         let (video, audio) = (&clips[0], &clips[1]);
-        assert_eq!(retimed_pair_durations(video, Some(audio), 2.0, 12.0, 12.0), Some((2.0, Some(2.0))));
-        assert_eq!(retimed_pair_durations(video, None, 2.0, 12.0, 0.0), Some((2.0, None)));
+        assert_eq!(
+            retimed_pair_durations(video, Some(audio), 2.0, 12.0, 12.0),
+            Some((2.0, Some(2.0)))
+        );
+        assert_eq!(
+            retimed_pair_durations(video, None, 2.0, 12.0, 0.0),
+            Some((2.0, None))
+        );
         let mut divergent = clips.clone();
         divergent[1].duration = 2.0; // span пары разный — длительности разойдутся
-        assert!(retimed_pair_durations(&divergent[0], Some(&divergent[1]), 0.5, 12.0, 12.0).is_none());
+        assert!(
+            retimed_pair_durations(&divergent[0], Some(&divergent[1]), 0.5, 12.0, 12.0).is_none()
+        );
     }
 
     #[test]
     fn counterpart_source_start_values_requires_equal_new_duration() {
         let clips = linked_pair_fixture();
-        assert_eq!(counterpart_source_start_values(3.0, &clips[1], 1.0), Some((1.0, 3.0)));
+        assert_eq!(
+            counterpart_source_start_values(3.0, &clips[1], 1.0),
+            Some((1.0, 3.0))
+        );
         assert!(counterpart_source_start_values(2.5, &clips[1], 1.0).is_none());
     }
 
@@ -5748,8 +10680,19 @@ mod project_tests {
         let asset = import_test_asset(true, true);
         let clips = added_media_clips(&asset, 0, 0.0, 0.0, 4.0, 1, 1, 10);
         let project = ProjectDocument {
-            version: 4, name: "Linked".into(), media: vec![asset], clips, markers: Vec::new(),
-            video_tracks: 1, audio_tracks: 1, tracks: Vec::new(), use_proxies: false, width: 1920, height: 1080, fps: 24, playhead: 0.0,
+            version: 4,
+            name: "Linked".into(),
+            media: vec![asset],
+            clips,
+            markers: Vec::new(),
+            video_tracks: 1,
+            audio_tracks: 1,
+            tracks: Vec::new(),
+            use_proxies: false,
+            width: 1920,
+            height: 1080,
+            fps: 24,
+            playhead: 0.0,
         };
         let json = serde_json::to_vec(&project).unwrap();
         let reloaded: ProjectDocument = serde_json::from_slice(&json).unwrap();
@@ -5768,16 +10711,32 @@ mod project_tests {
         assert_eq!(project.clips[1].link_group, None);
         // Никакого автоматического связывания при загрузке: даже попарно
         // одинаковые клипы остаются несвязанными без явной группы в файле.
-        assert!(linked_counterpart(&project.clips, &project.clips[0], project.video_tracks).is_none());
-        assert!(linked_counterpart(&project.clips, &project.clips[1], project.video_tracks).is_none());
-        assert_eq!(link_group_issues(&project.clips, project.video_tracks), (0, 0));
+        assert!(
+            linked_counterpart(&project.clips, &project.clips[0], project.video_tracks).is_none()
+        );
+        assert!(
+            linked_counterpart(&project.clips, &project.clips[1], project.video_tracks).is_none()
+        );
+        assert_eq!(
+            link_group_issues(&project.clips, project.video_tracks),
+            (0, 0)
+        );
     }
 
     fn linked_pair_app() -> KadrixApp {
         let mut app = KadrixApp::default();
         let asset = import_test_asset(true, true);
         app.media = vec![asset.clone()];
-        app.clips = added_media_clips(&asset, 0, 0.0, 0.0, 4.0, app.video_tracks, app.audio_tracks, 10);
+        app.clips = added_media_clips(
+            &asset,
+            0,
+            0.0,
+            0.0,
+            4.0,
+            app.video_tracks,
+            app.audio_tracks,
+            10,
+        );
         app.next_id = 12;
         app.selected_clip = Some(10);
         app
@@ -5789,11 +10748,20 @@ mod project_tests {
         app.playhead = 2.0;
         app.split_selected();
         assert_eq!(app.clips.len(), 4);
-        assert!(app.clips.iter().any(|clip| clip.id == 12 && clip.track == 0 && clip.link_group == Some(12)));
-        assert!(app.clips.iter().any(|clip| clip.id == 13 && clip.track == 1 && clip.link_group == Some(12)));
+        assert!(app
+            .clips
+            .iter()
+            .any(|clip| clip.id == 12 && clip.track == 0 && clip.link_group == Some(12)));
+        assert!(app
+            .clips
+            .iter()
+            .any(|clip| clip.id == 13 && clip.track == 1 && clip.link_group == Some(12)));
         app.undo();
         assert_eq!(app.clips.len(), 2);
-        assert!(app.clips.iter().all(|clip| clip.duration == 4.0 && clip.link_group == Some(10)));
+        assert!(app
+            .clips
+            .iter()
+            .all(|clip| clip.duration == 4.0 && clip.link_group == Some(10)));
         app.redo();
         assert_eq!(app.clips.len(), 4);
     }
@@ -5814,9 +10782,15 @@ mod project_tests {
         let mut app = linked_pair_app();
         app.playhead = 1.0;
         app.ripple_trim_start();
-        assert!(app.clips.iter().all(|clip| clip.source_in == 1.0 && clip.duration == 3.0));
+        assert!(app
+            .clips
+            .iter()
+            .all(|clip| clip.source_in == 1.0 && clip.duration == 3.0));
         app.undo();
-        assert!(app.clips.iter().all(|clip| clip.source_in == 0.0 && clip.duration == 4.0));
+        assert!(app
+            .clips
+            .iter()
+            .all(|clip| clip.source_in == 0.0 && clip.duration == 4.0));
         app.playhead = 3.0;
         app.ripple_trim_end();
         assert!(app.clips.iter().all(|clip| clip.duration == 3.0));
@@ -5840,16 +10814,25 @@ mod project_tests {
         assert_eq!((app.clips[0].id, app.clips[0].start), (20, 0.0));
         app.undo();
         assert_eq!(app.clips.len(), 3);
-        assert!(app.clips.iter().any(|clip| clip.id == 20 && clip.start == 4.0));
+        assert!(app
+            .clips
+            .iter()
+            .any(|clip| clip.id == 20 && clip.start == 4.0));
     }
 
     #[test]
     fn linked_speed_change_applies_to_both_and_blocks_overlap_atomically() {
         let mut app = linked_pair_app();
         app.apply_clip_speed(10, 2.0, false).unwrap();
-        assert!(app.clips.iter().all(|clip| clip.speed == 2.0 && clip.duration == 2.0));
+        assert!(app
+            .clips
+            .iter()
+            .all(|clip| clip.speed == 2.0 && clip.duration == 2.0));
         app.undo();
-        assert!(app.clips.iter().all(|clip| clip.speed == 1.0 && clip.duration == 4.0));
+        assert!(app
+            .clips
+            .iter()
+            .all(|clip| clip.speed == 1.0 && clip.duration == 4.0));
         // Сосед на V1 сразу после пары: замедление заблокировано целиком.
         let mut neighbor = app.clips[0].clone();
         neighbor.id = 20;
@@ -5868,9 +10851,15 @@ mod project_tests {
     fn linked_source_start_applies_to_both() {
         let mut app = linked_pair_app();
         app.apply_clip_source_start(10, 1.0).unwrap();
-        assert!(app.clips.iter().all(|clip| clip.source_in == 1.0 && clip.duration == 3.0));
+        assert!(app
+            .clips
+            .iter()
+            .all(|clip| clip.source_in == 1.0 && clip.duration == 3.0));
         app.undo();
-        assert!(app.clips.iter().all(|clip| clip.source_in == 0.0 && clip.duration == 4.0));
+        assert!(app
+            .clips
+            .iter()
+            .all(|clip| clip.source_in == 0.0 && clip.duration == 4.0));
     }
 
     #[test]
@@ -5914,7 +10903,13 @@ mod project_tests {
         let new_audio = app.clips.iter().find(|clip| clip.id == 13).unwrap();
         assert_eq!((new_video.start, new_video.link_group), (4.0, Some(12)));
         assert_eq!((new_audio.start, new_audio.link_group), (4.0, Some(12)));
-        assert_eq!(app.clips.iter().filter(|clip| clip.link_group == Some(10)).count(), 2);
+        assert_eq!(
+            app.clips
+                .iter()
+                .filter(|clip| clip.link_group == Some(10))
+                .count(),
+            2
+        );
         app.undo();
         assert_eq!(app.clips.len(), 2);
     }
@@ -5933,14 +10928,23 @@ mod project_tests {
     #[test]
     fn partner_lookup_distinguishes_linked_orphaned_and_ambiguous() {
         let clips = linked_pair_fixture();
-        assert_eq!(linked_partner_lookup(&clips, &clips[0], 1), PartnerLookup::One(11));
-        assert_eq!(linked_partner_lookup(&clips, &clips[1], 1), PartnerLookup::One(10));
+        assert_eq!(
+            linked_partner_lookup(&clips, &clips[0], 1),
+            PartnerLookup::One(11)
+        );
+        assert_eq!(
+            linked_partner_lookup(&clips, &clips[1], 1),
+            PartnerLookup::One(10)
+        );
         assert!(ambiguous_link_error(&clips, &clips[0], 1).is_none());
         assert_eq!(link_group_issues(&clips, 1), (0, 0));
         // Осиротевшая группа: партнёра нет, редактирование не блокируется.
         let mut orphaned = clips.clone();
         orphaned.retain(|clip| clip.id != 11);
-        assert_eq!(linked_partner_lookup(&orphaned, &orphaned[0], 1), PartnerLookup::None);
+        assert_eq!(
+            linked_partner_lookup(&orphaned, &orphaned[0], 1),
+            PartnerLookup::None
+        );
         assert!(ambiguous_link_error(&orphaned, &orphaned[0], 1).is_none());
         assert_eq!(link_group_issues(&orphaned, 1), (1, 0));
         // Неоднозначная группа: два аудиоклипа с той же группой.
@@ -5948,7 +10952,10 @@ mod project_tests {
         let mut extra = clips[1].clone();
         extra.id = 12;
         ambiguous.push(extra);
-        assert_eq!(linked_partner_lookup(&ambiguous, &ambiguous[0], 1), PartnerLookup::Ambiguous);
+        assert_eq!(
+            linked_partner_lookup(&ambiguous, &ambiguous[0], 1),
+            PartnerLookup::Ambiguous
+        );
         let error = ambiguous_link_error(&ambiguous, &ambiguous[0], 1).unwrap();
         assert!(error.contains("несколько клипов претендуют"));
         assert_eq!(link_group_issues(&ambiguous, 1), (0, 1));
@@ -5970,7 +10977,10 @@ mod project_tests {
         assert_eq!(app.clips.len(), 3);
         assert!(app.apply_clip_speed(10, 2.0, false).is_err());
         assert!(app.apply_clip_source_start(10, 1.0).is_err());
-        assert!(app.clips.iter().all(|clip| clip.speed == 1.0 && clip.source_in == 0.0));
+        assert!(app
+            .clips
+            .iter()
+            .all(|clip| clip.speed == 1.0 && clip.source_in == 0.0));
         app.duplicate_clip(10);
         assert_eq!(app.clips.len(), 3);
         // Unlink — легальный выход: снимает группу со всех трёх клипов,
@@ -5998,13 +11008,25 @@ mod project_tests {
         let content = "# виртуалка\nXDG_DOWNLOAD_DIR=\"$HOME/Загрузки с пробелом\"\nXDG_VIDEOS_DIR=\"/mnt/media/Видео\"\nXDG_MUSIC_DIR=$HOME/Music\nNOT_A_DIR=1\n";
         let home = PathBuf::from("/home/tester");
         let dirs = parse_xdg_user_dirs(content, Some(&home));
-        assert_eq!(dirs.get("XDG_DOWNLOAD_DIR"), Some(&PathBuf::from("/home/tester/Загрузки с пробелом")));
-        assert_eq!(dirs.get("XDG_VIDEOS_DIR"), Some(&PathBuf::from("/mnt/media/Видео")));
-        assert_eq!(dirs.get("XDG_MUSIC_DIR"), Some(&PathBuf::from("/home/tester/Music")));
+        assert_eq!(
+            dirs.get("XDG_DOWNLOAD_DIR"),
+            Some(&PathBuf::from("/home/tester/Загрузки с пробелом"))
+        );
+        assert_eq!(
+            dirs.get("XDG_VIDEOS_DIR"),
+            Some(&PathBuf::from("/mnt/media/Видео"))
+        );
+        assert_eq!(
+            dirs.get("XDG_MUSIC_DIR"),
+            Some(&PathBuf::from("/home/tester/Music"))
+        );
         assert!(!dirs.contains_key("NOT_A_DIR"));
         // Без HOME префикс $HOME не раскрывается, но запись не теряется.
         let dirs = parse_xdg_user_dirs(content, None);
-        assert_eq!(dirs.get("XDG_MUSIC_DIR"), Some(&PathBuf::from("$HOME/Music")));
+        assert_eq!(
+            dirs.get("XDG_MUSIC_DIR"),
+            Some(&PathBuf::from("$HOME/Music"))
+        );
     }
 
     #[test]
@@ -6016,20 +11038,39 @@ mod project_tests {
         assert!(browser_empty_hint(&root, 3, false).is_none());
         assert!(browser_empty_hint(&root, 0, true).is_none());
         let missing = root.join("нет такой папки");
-        assert!(browser_empty_hint(&missing, 0, false).unwrap().contains("не существует"));
+        assert!(browser_empty_hint(&missing, 0, false)
+            .unwrap()
+            .contains("не существует"));
         let file = root.join("файл.txt");
         std::fs::write(&file, b"x").unwrap();
-        assert!(browser_empty_hint(&file, 0, false).unwrap().contains("не папка"));
+        assert!(browser_empty_hint(&file, 0, false)
+            .unwrap()
+            .contains("не папка"));
         let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
     fn linked_drag_move_shifts_partner_in_time_but_keeps_its_track() {
-        let orig = DragSnapshot { start: 0.0, source_in: 0.0, duration: 4.0, speed: 1.0, track: 0, source_duration: 12.0 };
-        let partner = DragSnapshot { start: 0.0, source_in: 0.0, duration: 4.0, speed: 1.0, track: 1, source_duration: 12.0 };
+        let orig = DragSnapshot {
+            start: 0.0,
+            source_in: 0.0,
+            duration: 4.0,
+            speed: 1.0,
+            track: 0,
+            source_duration: 12.0,
+        };
+        let partner = DragSnapshot {
+            start: 0.0,
+            source_in: 0.0,
+            duration: 4.0,
+            speed: 1.0,
+            track: 1,
+            source_duration: 12.0,
+        };
         // Основное видео тянут по времени на +5 и на другую дорожку:
         // аудио следует только по времени, его дорожка A1 не меняется.
-        let (start, source_in, duration, track) = linked_drag_candidate(DragMode::Move, orig, (5.0, 0.0, 4.0), partner, 5.0).unwrap();
+        let (start, source_in, duration, track) =
+            linked_drag_candidate(DragMode::Move, orig, (5.0, 0.0, 4.0), partner, 5.0).unwrap();
         assert_eq!((start, source_in, duration, track), (5.0, 0.0, 4.0, 1));
     }
 
@@ -6047,7 +11088,14 @@ mod project_tests {
         app.clips[0].volume = 0.7; // встроенный звук специально включён — действие должно заглушить
         app.remove_clip_audio(10);
         assert_eq!(app.clips.len(), 1);
-        assert_eq!((app.clips[0].id, app.clips[0].volume, app.clips[0].link_group), (10, 0.0, None));
+        assert_eq!(
+            (
+                app.clips[0].id,
+                app.clips[0].volume,
+                app.clips[0].link_group
+            ),
+            (10, 0.0, None)
+        );
         assert_eq!(app.media.len(), 1); // исходник в библиотеке на месте
         app.undo();
         assert_eq!(app.clips.len(), 2);
@@ -6101,8 +11149,19 @@ mod project_tests {
         assert_eq!(app.clips.len(), 2);
         // Save/reopen: собираем документ как сохранение и читаем обратно.
         let project = ProjectDocument {
-            version: 4, name: "NoAudio".into(), media: app.media.clone(), clips: app.clips.clone(), markers: Vec::new(),
-            video_tracks: app.video_tracks, audio_tracks: app.audio_tracks, tracks: Vec::new(), use_proxies: false, width: 1920, height: 1080, fps: 24, playhead: 0.0,
+            version: 4,
+            name: "NoAudio".into(),
+            media: app.media.clone(),
+            clips: app.clips.clone(),
+            markers: Vec::new(),
+            video_tracks: app.video_tracks,
+            audio_tracks: app.audio_tracks,
+            tracks: Vec::new(),
+            use_proxies: false,
+            width: 1920,
+            height: 1080,
+            fps: 24,
+            playhead: 0.0,
         };
         let json = serde_json::to_vec(&project).unwrap();
         let reloaded: ProjectDocument = serde_json::from_slice(&json).unwrap();
@@ -6134,7 +11193,6 @@ mod project_tests {
         assert_eq!(waveform_clip_uv(&clip, 100.0), (0.9, 1.0));
     }
 
-
     fn op_clip(id: u64, track: usize, start: f64, source_in: f64, duration: f64) -> Clip {
         let mut clip = speed_test_clip(start, source_in, duration, 1.0);
         clip.id = id;
@@ -6143,7 +11201,10 @@ mod project_tests {
     }
 
     fn op_clip_by_id<'a>(clips: &'a [Clip], id: u64) -> &'a Clip {
-        clips.iter().find(|clip| clip.id == id).expect("clip exists")
+        clips
+            .iter()
+            .find(|clip| clip.id == id)
+            .expect("clip exists")
     }
 
     #[test]
@@ -6166,9 +11227,18 @@ mod project_tests {
         assert_eq!(consumed, 1);
         assert_eq!((op_clip_by_id(&result, 1).duration), 2.0);
         let right_half = op_clip_by_id(&result, 101);
-        assert_eq!((right_half.start, right_half.source_in, right_half.duration), (5.0, 2.0, 2.0));
+        assert_eq!(
+            (right_half.start, right_half.source_in, right_half.duration),
+            (5.0, 2.0, 2.0)
+        );
         assert_eq!(op_clip_by_id(&result, 2).start, 7.0);
-        assert_eq!((op_clip_by_id(&result, 50).start, op_clip_by_id(&result, 50).duration), (2.0, 3.0));
+        assert_eq!(
+            (
+                op_clip_by_id(&result, 50).start,
+                op_clip_by_id(&result, 50).duration
+            ),
+            (2.0, 3.0)
+        );
         // Аудиодорожка (не затронута) не сдвинулась.
         assert_eq!(op_clip_by_id(&result, 3).start, 0.0);
     }
@@ -6190,15 +11260,49 @@ mod project_tests {
         let new_pair = added_media_clips(&asset, 0, 2.0, 0.0, 2.0, 1, 1, 50);
         let (result, consumed) = insert_clips_at(&clips, &new_pair, 1, &[], 100).unwrap();
         assert_eq!(consumed, 2);
-        assert_eq!((op_clip_by_id(&result, 10).duration, op_clip_by_id(&result, 10).link_group), (2.0, Some(10)));
-        assert_eq!((op_clip_by_id(&result, 11).duration, op_clip_by_id(&result, 11).link_group), (2.0, Some(10)));
+        assert_eq!(
+            (
+                op_clip_by_id(&result, 10).duration,
+                op_clip_by_id(&result, 10).link_group
+            ),
+            (2.0, Some(10))
+        );
+        assert_eq!(
+            (
+                op_clip_by_id(&result, 11).duration,
+                op_clip_by_id(&result, 11).link_group
+            ),
+            (2.0, Some(10))
+        );
         let right_video = op_clip_by_id(&result, 102);
         let right_audio = op_clip_by_id(&result, 103);
-        assert_eq!((right_video.start, right_video.duration, right_video.link_group), (4.0, 2.0, Some(102)));
-        assert_eq!((right_audio.start, right_audio.link_group), (4.0, Some(102)));
-        assert_eq!((op_clip_by_id(&result, 50).start, op_clip_by_id(&result, 51).start), (2.0, 2.0));
+        assert_eq!(
+            (
+                right_video.start,
+                right_video.duration,
+                right_video.link_group
+            ),
+            (4.0, 2.0, Some(102))
+        );
+        assert_eq!(
+            (right_audio.start, right_audio.link_group),
+            (4.0, Some(102))
+        );
+        assert_eq!(
+            (
+                op_clip_by_id(&result, 50).start,
+                op_clip_by_id(&result, 51).start
+            ),
+            (2.0, 2.0)
+        );
         // Следующая пара сдвинулась целиком на длительность вставки.
-        assert_eq!((op_clip_by_id(&result, 20).start, op_clip_by_id(&result, 21).start), (6.0, 6.0));
+        assert_eq!(
+            (
+                op_clip_by_id(&result, 20).start,
+                op_clip_by_id(&result, 21).start
+            ),
+            (6.0, 6.0)
+        );
     }
 
     #[test]
@@ -6212,9 +11316,21 @@ mod project_tests {
         let (result, _consumed) = overwrite_clips_range(&clips, &new_clips, 1, &[], 100).unwrap();
         assert_eq!(op_clip_by_id(&result, 1).duration, 3.0);
         assert!(result.iter().all(|clip| clip.id != 2));
-        let right_remainder = result.iter().find(|clip| clip.start == 6.0 && clip.id != 50).unwrap();
-        assert_eq!((right_remainder.source_in, right_remainder.duration), (2.0, 2.0));
-        assert_eq!((op_clip_by_id(&result, 50).start, op_clip_by_id(&result, 50).duration), (3.0, 3.0));
+        let right_remainder = result
+            .iter()
+            .find(|clip| clip.start == 6.0 && clip.id != 50)
+            .unwrap();
+        assert_eq!(
+            (right_remainder.source_in, right_remainder.duration),
+            (2.0, 2.0)
+        );
+        assert_eq!(
+            (
+                op_clip_by_id(&result, 50).start,
+                op_clip_by_id(&result, 50).duration
+            ),
+            (3.0, 3.0)
+        );
         // Ниже диапазона ничего не сдвинулось.
         assert_eq!(op_clip_by_id(&result, 3).start, 8.0);
     }
@@ -6232,11 +11348,25 @@ mod project_tests {
     #[test]
     fn locked_track_refuses_placement_and_trim_operations() {
         let clips = linked_pair_fixture();
-        let locked_audio = vec![TrackControl::default(), TrackControl { locked: true, ..Default::default() }];
-        let new_pair = added_media_clips(&import_test_asset(true, true), 0, 2.0, 0.0, 2.0, 1, 1, 50);
-        let error = insert_clips_at(&clips, &new_pair, 1, &locked_audio, 100).expect_err("locked placement must fail");
+        let locked_audio = vec![
+            TrackControl::default(),
+            TrackControl {
+                locked: true,
+                ..Default::default()
+            },
+        ];
+        let new_pair =
+            added_media_clips(&import_test_asset(true, true), 0, 2.0, 0.0, 2.0, 1, 1, 50);
+        let error = insert_clips_at(&clips, &new_pair, 1, &locked_audio, 100)
+            .expect_err("locked placement must fail");
         assert!(error.contains("заблокирована"), "{error}");
-        let locked_video = vec![TrackControl { locked: true, ..Default::default() }, TrackControl::default()];
+        let locked_video = vec![
+            TrackControl {
+                locked: true,
+                ..Default::default()
+            },
+            TrackControl::default(),
+        ];
         assert!(slip_clip_by(&clips, 10, 1.0, 25, &|_| 100.0, 1, &locked_video).is_err());
     }
 
@@ -6246,7 +11376,10 @@ mod project_tests {
         let result = roll_edit_at(&clips, 1, 1.0, 25, &|_| 100.0, 1, &[]).unwrap();
         assert_eq!(op_clip_by_id(&result, 1).duration, 5.0);
         let right = op_clip_by_id(&result, 2);
-        assert_eq!((right.start, right.source_in, right.duration, right.end()), (5.0, 21.0, 3.0, 8.0));
+        assert_eq!(
+            (right.start, right.source_in, right.duration, right.end()),
+            (5.0, 21.0, 3.0, 8.0)
+        );
         // Слишком большой сдвиг влево убьёт левый клип — отказ.
         assert!(roll_edit_at(&clips, 1, -5.0, 25, &|_| 100.0, 1, &[]).is_err());
         // Зазор между клипами — roll неприменим.
@@ -6263,16 +11396,36 @@ mod project_tests {
         clips.extend(added_media_clips(&asset, 0, 4.0, 0.0, 4.0, 1, 1, 20));
         let result = roll_edit_at(&clips, 10, 1.0, 25, &|_| 100.0, 1, &[]).unwrap();
         assert_eq!(op_clip_by_id(&result, 10).duration, 5.0);
-        assert_eq!((op_clip_by_id(&result, 20).start, op_clip_by_id(&result, 20).source_in, op_clip_by_id(&result, 20).duration), (5.0, 1.0, 3.0));
+        assert_eq!(
+            (
+                op_clip_by_id(&result, 20).start,
+                op_clip_by_id(&result, 20).source_in,
+                op_clip_by_id(&result, 20).duration
+            ),
+            (5.0, 1.0, 3.0)
+        );
         assert_eq!(op_clip_by_id(&result, 11).duration, 5.0);
-        assert_eq!((op_clip_by_id(&result, 21).start, op_clip_by_id(&result, 21).duration), (5.0, 3.0));
+        assert_eq!(
+            (
+                op_clip_by_id(&result, 21).start,
+                op_clip_by_id(&result, 21).duration
+            ),
+            (5.0, 3.0)
+        );
     }
 
     #[test]
     fn slip_shifts_source_window_without_moving_clip() {
         let clips = vec![op_clip(1, 0, 4.0, 10.0, 4.0)];
         let result = slip_clip_by(&clips, 1, 1.0, 25, &|_| 100.0, 1, &[]).unwrap();
-        assert_eq!((op_clip_by_id(&result, 1).start, op_clip_by_id(&result, 1).source_in, op_clip_by_id(&result, 1).duration), (4.0, 11.0, 4.0));
+        assert_eq!(
+            (
+                op_clip_by_id(&result, 1).start,
+                op_clip_by_id(&result, 1).source_in,
+                op_clip_by_id(&result, 1).duration
+            ),
+            (4.0, 11.0, 4.0)
+        );
         assert!(slip_clip_by(&clips, 1, -20.0, 25, &|_| 100.0, 1, &[]).is_err());
         assert!(slip_clip_by(&clips, 1, 1.0, 25, &|_| 13.0, 1, &[]).is_err());
     }
@@ -6288,7 +11441,10 @@ mod project_tests {
         assert_eq!(op_clip_by_id(&result, 1).duration, 5.0);
         assert_eq!(op_clip_by_id(&result, 2).start, 5.0);
         let right = op_clip_by_id(&result, 3);
-        assert_eq!((right.start, right.source_in, right.duration, right.end()), (9.0, 21.0, 3.0, 12.0));
+        assert_eq!(
+            (right.start, right.source_in, right.duration, right.end()),
+            (9.0, 21.0, 3.0, 12.0)
+        );
         assert!(slide_clip_by(&clips, 2, -5.0, 25, &|_| 100.0, 1, &[]).is_err());
         // Первый клип не имеет левого соседа — slide отказывается.
         assert!(slide_clip_by(&clips, 1, 1.0, 25, &|_| 100.0, 1, &[]).is_err());
@@ -6302,7 +11458,10 @@ mod project_tests {
         let new_pair = added_media_clips(&asset, 0, 2.0, 0.0, 2.0, 1, 1, app.next_id);
         app.place_new_clips(&new_pair).unwrap();
         assert_eq!(app.clips.len(), 6);
-        assert!(app.clips.iter().any(|clip| clip.id == 10 && clip.duration == 2.0));
+        assert!(app
+            .clips
+            .iter()
+            .any(|clip| clip.id == 10 && clip.duration == 2.0));
         app.undo();
         assert_eq!(app.clips.len(), 2);
         assert_eq!(op_clip_by_id(&app.clips, 10).duration, 4.0);
@@ -6320,7 +11479,10 @@ mod project_tests {
         app.add_media_to_timeline(7, 0, 2.0);
         assert_eq!(app.clips.len(), 4);
         assert!(app.clips.iter().all(|clip| clip.end() <= 4.0));
-        assert!(app.clips.iter().any(|clip| clip.id == 10 && clip.duration == 2.0 && clip.track == 0));
+        assert!(app
+            .clips
+            .iter()
+            .any(|clip| clip.id == 10 && clip.duration == 2.0 && clip.track == 0));
         app.undo();
         assert_eq!(app.clips.len(), 2);
         assert_eq!(op_clip_by_id(&app.clips, 10).duration, 4.0);
@@ -6368,20 +11530,38 @@ mod project_tests {
     #[test]
     fn legacy_v4_project_without_track_fields_loads_with_defaults() {
         let path = temp_project_path();
-        std::fs::write(&path, r#"{"version":4,"name":"V4","media":[],"clips":[],"playhead":0.5}"#).unwrap();
+        std::fs::write(
+            &path,
+            r#"{"version":4,"name":"V4","media":[],"clips":[],"playhead":0.5}"#,
+        )
+        .unwrap();
         let project = read_project_document(&path).unwrap();
         let _ = std::fs::remove_file(path);
         assert!(project.tracks.is_empty());
         assert!(!project.use_proxies);
-        let normalized = super::media::normalize_track_controls(project.tracks, project.video_tracks + project.audio_tracks);
-        assert_eq!(normalized, vec![TrackControl::default(), TrackControl::default()]);
+        let normalized = super::media::normalize_track_controls(
+            project.tracks,
+            project.video_tracks + project.audio_tracks,
+        );
+        assert_eq!(
+            normalized,
+            vec![TrackControl::default(), TrackControl::default()]
+        );
     }
 
     #[test]
     fn marker_number_uses_first_free_label_after_ripple_removal() {
         let markers = vec![
-            TimelineMarker { at: 5.0, label: "M2".into(), color: [0; 3] },
-            TimelineMarker { at: 8.0, label: "custom".into(), color: [0; 3] },
+            TimelineMarker {
+                at: 5.0,
+                label: "M2".into(),
+                color: [0; 3],
+            },
+            TimelineMarker {
+                at: 8.0,
+                label: "custom".into(),
+                color: [0; 3],
+            },
         ];
         assert_eq!(next_marker_number(&markers), 1);
     }
