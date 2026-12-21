@@ -66,6 +66,66 @@ impl Media {
     }
 }
 
+/// Настройки дорожки таймлайна, сохраняемые в проекте (формат v5; поля
+/// с serde-default, поэтому проекты v1–v4 загружаются с нейтральными
+/// значениями). Индексация — по абсолютному номеру дорожки: сначала все
+/// видеодорожки, затем аудиодорожки.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrackControl {
+    /// Запрет любых правок клипов этой дорожки (модель и UI).
+    #[serde(default)]
+    pub locked: bool,
+    /// Дорожка не слышна ни в предпросмотре, ни в экспорте.
+    #[serde(default)]
+    pub muted: bool,
+    /// Соло: для видео — видна только соло-видеодорожка; для аудио —
+    /// слышна только соло-аудиодорожка.
+    #[serde(default)]
+    pub solo: bool,
+    /// Видеодорожка скрыта: картинка не рендерится, звук дорожки при этом
+    /// сохраняется (если дорожка не muted). Для аудиодорожек игнорируется.
+    #[serde(default)]
+    pub hidden: bool,
+}
+
+/// Приводит список настроек дорожек к ровно `total` записям: недостающие
+/// дополняются нейтральными, лишние (от удалённого/уменьшенного проекта)
+/// отбрасываются. Никогда не меняет уже сохранённые значения.
+pub fn normalize_track_controls(mut tracks: Vec<TrackControl>, total: usize) -> Vec<TrackControl> {
+    tracks.resize(total, TrackControl::default());
+    tracks.truncate(total);
+    tracks
+}
+
+pub fn control_for(tracks: &[TrackControl], track: usize) -> TrackControl {
+    tracks.get(track).copied().unwrap_or_default()
+}
+
+/// Видимость видеодорожки в предпросмотре и экспорте: скрытая дорожка не
+/// видна; если у какой-либо видеодорожки включён solo — видны только solo.
+pub fn video_track_visible(tracks: &[TrackControl], track: usize, video_tracks: usize) -> bool {
+    if track >= video_tracks { return false; }
+    let control = control_for(tracks, track);
+    if control.hidden { return false; }
+    let any_video_solo = tracks.iter().enumerate().any(|(index, entry)| index < video_tracks && entry.solo);
+    !any_video_solo || control.solo
+}
+
+/// Слышимость дорожки в предпросмотре и экспорте. Muted никогда не слышен.
+/// Если включён solo у аудиодорожки: аудиодорожки слышны только соло, а
+/// встроенный звук видеодорожек (в том числе V1) не слышен. Solo на
+/// видеодорожках на звук не влияет.
+pub fn track_audio_audible(tracks: &[TrackControl], track: usize, video_tracks: usize) -> bool {
+    let control = control_for(tracks, track);
+    if control.muted { return false; }
+    let any_audio_solo = tracks.iter().enumerate().any(|(index, entry)| index >= video_tracks && entry.solo);
+    if track < video_tracks {
+        !any_audio_solo
+    } else {
+        !any_audio_solo || control.solo
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EffectPreset {
@@ -392,6 +452,138 @@ pub fn start_frame_worker(
 pub const WAVEFORM_WIDTH: usize = 640;
 pub const WAVEFORM_HEIGHT: usize = 96;
 
+/// Корень кэша прокси: $XDG_CACHE_HOME/kadrix-studio/proxies, иначе
+/// ~/.cache/kadrix-studio/proxies. Прокси никогда не пишутся рядом с
+/// исходниками и не заменяют их.
+pub fn proxy_cache_root() -> PathBuf {
+    let base = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from)
+        .filter(|path| !path.as_os_str().is_empty())
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
+        .unwrap_or_else(|| PathBuf::from(".cache"));
+    base.join("kadrix-studio").join("proxies")
+}
+
+fn fnv1a64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100_0000_01b3);
+    }
+    hash
+}
+
+/// Детерминированный путь прокси для исходника внутри заданного корня кэша
+/// (FNV-1a от строки пути; зависит только от пути, поэтому переживает
+/// перезапуск и не требует хранения в проекте).
+pub fn proxy_path_for_root(root: &Path, source: &Path) -> PathBuf {
+    root.join(format!("{:016x}.mp4", fnv1a64(source.to_string_lossy().as_bytes())))
+}
+
+pub fn proxy_path(source: &Path) -> PathBuf {
+    proxy_path_for_root(&proxy_cache_root(), source)
+}
+
+/// Путь для предпросмотра: готовый прокси, если прокси включены и файл
+/// существует; иначе всегда оригинал (fallback без выдумывания файла).
+pub fn effective_preview_path_in(asset: &Media, use_proxies: bool, proxy_root: &Path) -> PathBuf {
+    if use_proxies && asset.has_video {
+        let candidate = proxy_path_for_root(proxy_root, &asset.path);
+        if candidate.is_file() { return candidate; }
+    }
+    asset.path.clone()
+}
+
+pub fn effective_preview_path(asset: &Media, use_proxies: bool) -> PathBuf {
+    effective_preview_path_in(asset, use_proxies, &proxy_cache_root())
+}
+
+/// Генерация настоящего FFmpeg-прокси (854px по широкой стороне, H.264
+/// ultrafast, звук копируется без перекодирования) во временный файл рядом
+/// с назначением и публикацией rename только после успеха. Отмена убивает
+/// процесс и удаляет только временный файл; исходник никогда не меняется.
+/// Прогресс — из `-progress pipe:2` (out_time_ms / длительность источника).
+pub fn generate_proxy(source: &Path, source_duration: f64, destination: &Path, cancel: &Arc<AtomicBool>, progress: &Arc<dyn Fn(f64) + Send + Sync>) -> Result<PathBuf, String> {
+    let cancelled = || "Генерация прокси отменена; временный файл удалён, исходник не изменён.".to_owned();
+    if cancel.load(Ordering::Acquire) { return Err(cancelled()); }
+    if !source.is_file() { return Err(format!("исходный файл не найден: {}", source.display())); }
+    if let Some(parent) = destination.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| format!("не удалось создать папку кэша прокси: {error}"))?;
+    }
+    let staged = destination.with_extension(format!("tmp-{}.mp4", std::process::id()));
+    let _ = std::fs::remove_file(&staged);
+    let source_arg = source.to_string_lossy().into_owned();
+    let staged_arg = staged.to_string_lossy().into_owned();
+    let args = [
+        "-hide_banner", "-loglevel", "error", "-progress", "pipe:2", "-y",
+        "-i", source_arg.as_str(),
+        "-map", "0:v:0", "-vf", "scale='min(854,iw)':-2", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "28", "-pix_fmt", "yuv420p",
+        "-map", "0:a:0?", "-c:a", "copy",
+        staged_arg.as_str(),
+    ];
+    let mut child = match Command::new("ffmpeg").args(args).stdout(Stdio::null()).stderr(Stdio::piped()).spawn() {
+        Ok(child) => child,
+        Err(error) => return Err(format!("не удалось запустить ffmpeg для прокси: {error}")),
+    };
+    let stderr_reader = {
+        let progress = progress.clone();
+        let mut stderr = child.stderr.take();
+        thread::spawn(move || {
+            let Some(stderr) = stderr.as_mut() else { return String::new(); };
+            let mut pending = String::new();
+            let mut buffer = [0_u8; 4096];
+            loop {
+                match stderr.read(&mut buffer) {
+                    Ok(0) | Err(_) => break,
+                    Ok(count) => {
+                        pending.push_str(&String::from_utf8_lossy(&buffer[..count]));
+                        if let Some(last_nl) = pending.rfind('\n') {
+                            for line in pending[..=last_nl].lines() {
+                                if let Some(ms) = ffmpeg_progress_ms(line) {
+                                    progress(export_progress_fraction(ms, source_duration));
+                                }
+                            }
+                            pending.drain(..=last_nl);
+                        }
+                    }
+                }
+            }
+            String::new()
+        })
+    };
+    let status = loop {
+        if cancel.load(Ordering::Acquire) {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = stderr_reader.join();
+            let _ = std::fs::remove_file(&staged);
+            return Err(cancelled());
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => thread::sleep(Duration::from_millis(80)),
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stderr_reader.join();
+                let _ = std::fs::remove_file(&staged);
+                return Err(format!("не удалось дождаться ffmpeg прокси: {error}"));
+            }
+        }
+    };
+    let _ = stderr_reader.join();
+    if cancel.load(Ordering::Acquire) {
+        let _ = std::fs::remove_file(&staged);
+        return Err(cancelled());
+    }
+    if !status.success() {
+        let _ = std::fs::remove_file(&staged);
+        return Err(format!("ffmpeg завершился с ошибкой при создании прокси для {}", source.display()));
+    }
+    std::fs::rename(&staged, destination)
+        .map_err(|error| format!("прокси создан, но не удалось поместить его в кэш: {error}"))?;
+    Ok(destination.to_path_buf())
+}
+
 pub fn decode_waveform(path: &Path) -> Result<Vec<u8>, String> {
     let graph = format!("[0:a:0]showwavespic=s={WAVEFORM_WIDTH}x{WAVEFORM_HEIGHT}:colors=0x7ce3c2:scale=sqrt:draw=full,colorkey=black:0.05:0.0,format=rgba[wave]");
     let output = Command::new("ffmpeg")
@@ -650,9 +842,9 @@ fn timeline_content_duration(clips: &[Clip], media: &[Media], video_tracks: usiz
         .fold(0.0_f64, f64::max)
 }
 
-fn select_overlay_video_clips<'a>(clips: &'a [Clip], media: &[Media], video_tracks: usize, duration: f64) -> Vec<&'a Clip> {
+fn select_overlay_video_clips<'a>(clips: &'a [Clip], media: &[Media], video_tracks: usize, duration: f64, tracks: &[TrackControl]) -> Vec<&'a Clip> {
     let mut overlays: Vec<&Clip> = clips.iter()
-        .filter(|clip| clip.track > 0 && clip.track < video_tracks && clip.start < duration && media.iter().any(|asset| asset.id == clip.media_id && asset.has_video))
+        .filter(|clip| clip.track > 0 && clip.track < video_tracks && clip.start < duration && video_track_visible(tracks, clip.track, video_tracks) && media.iter().any(|asset| asset.id == clip.media_id && asset.has_video))
         .collect();
     overlays.sort_by(|a, b| a.track.cmp(&b.track).then_with(|| a.start.total_cmp(&b.start)));
     overlays
@@ -662,7 +854,7 @@ fn select_overlay_video_clips<'a>(clips: &'a [Clip], media: &[Media], video_trac
 mod tests {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
-    use super::{apply_grade, escape_filter_path, export_progress_fraction, ffmpeg_progress_ms, publish_export_file, select_overlay_video_clips, timeline_content_duration, Clip, ColorGrade, EffectPreset, FrameRequest, FrameRequestQueue, Media, PreviewTarget, RenderProfile, FRAME_HEIGHT, FRAME_WIDTH};
+    use super::{apply_grade, effective_preview_path_in, escape_filter_path, export_progress_fraction, ffmpeg_progress_ms, generate_proxy, normalize_track_controls, proxy_path_for_root, publish_export_file, select_overlay_video_clips, timeline_content_duration, track_audio_audible, video_track_visible, Clip, ColorGrade, EffectPreset, FrameRequest, FrameRequestQueue, Media, PreviewTarget, RenderProfile, TrackControl, FRAME_HEIGHT, FRAME_WIDTH};
 
     #[test]
     fn legacy_media_defaults_favorite_to_false() {
@@ -953,10 +1145,93 @@ mod tests {
     }
 
     #[test]
+    fn track_control_visibility_and_audibility_matrix() {
+        // tracks: V1, V2, A1, A2 — все нейтральные.
+        let plain = vec![TrackControl::default(); 4];
+        assert!(video_track_visible(&plain, 0, 2) && video_track_visible(&plain, 1, 2));
+        assert!(track_audio_audible(&plain, 0, 2) && track_audio_audible(&plain, 2, 2));
+        // Скрытие V2 не влияет на его звук и на V1.
+        let mut hidden = plain.clone();
+        hidden[1].hidden = true;
+        assert!(!video_track_visible(&hidden, 1, 2));
+        assert!(video_track_visible(&hidden, 0, 2));
+        assert!(track_audio_audible(&hidden, 1, 2));
+        // Video-solo: V2 скрывает V1 (но не выключает звук V1).
+        let mut video_solo = plain.clone();
+        video_solo[1].solo = true;
+        assert!(!video_track_visible(&video_solo, 0, 2));
+        assert!(video_track_visible(&video_solo, 1, 2));
+        assert!(track_audio_audible(&video_solo, 0, 2));
+        // Audio-solo на A1: слышна только A1; встроенный звук V1/V2 молчит.
+        let mut audio_solo = plain.clone();
+        audio_solo[2].solo = true;
+        assert!(track_audio_audible(&audio_solo, 2, 2));
+        assert!(!track_audio_audible(&audio_solo, 3, 2));
+        assert!(!track_audio_audible(&audio_solo, 0, 2));
+        // Mute всегда побеждает (даже против solo на той же дорожке).
+        let mut muted_solo = plain.clone();
+        muted_solo[2].solo = true;
+        muted_solo[2].muted = true;
+        assert!(!track_audio_audible(&muted_solo, 2, 2));
+        // Отсутствующие записи — нейтральные настройки.
+        assert!(video_track_visible(&[], 0, 1));
+        assert!(track_audio_audible(&[], 5, 1));
+        // Нормализация: паддинг и обрезка без изменения сохранённых флагов.
+        let padded = normalize_track_controls(vec![TrackControl { locked: true, ..Default::default() }], 3);
+        assert_eq!(padded.len(), 3);
+        assert!(padded[0].locked && !padded[1].locked && !padded[2].muted);
+        let trimmed = normalize_track_controls(vec![TrackControl::default(); 5], 2);
+        assert_eq!(trimmed.len(), 2);
+        // Сериализация/старые формы: отсутствующие поля = false.
+        let decoded: TrackControl = serde_json::from_str("{}").unwrap();
+        assert_eq!(decoded, TrackControl::default());
+    }
+
+    #[test]
+    fn proxy_path_is_deterministic_in_cache_root_and_falls_back_to_original() {
+        let base = temp_export_test_dir();
+        let root = base.join("proxies");
+        let source = PathBuf::from("/media/original/clip one.mp4");
+        let first = proxy_path_for_root(&root, &source);
+        let second = proxy_path_for_root(&root, &source);
+        assert_eq!(first, second);
+        assert_eq!(first.parent(), Some(root.as_path()));
+        assert_ne!(first, proxy_path_for_root(&root, &PathBuf::from("/media/original/other.mp4")));
+        let asset = Media { id: 3, path: source.clone(), duration: 10.0, width: 1920, height: 1080, fps: 25.0, has_video: true, has_audio: true, favorite: false };
+        // Прокси ещё нет — fallback на оригинал, даже при включённом тогле.
+        assert_eq!(effective_preview_path_in(&asset, true, &root), source);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(&first, b"proxy").unwrap();
+        assert_eq!(effective_preview_path_in(&asset, true, &root), first);
+        // Тогл выключен — всегда оригинал.
+        assert_eq!(effective_preview_path_in(&asset, false, &root), source);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn cancelled_proxy_generation_preserves_source_and_leaves_no_files() {
+        let directory = temp_export_test_dir();
+        std::fs::create_dir_all(&directory).unwrap();
+        let source = directory.join("original.mp4");
+        std::fs::write(&source, b"original bytes").unwrap();
+        let destination = directory.join("cache").join("proxy.mp4");
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let progress: std::sync::Arc<dyn Fn(f64) + Send + Sync> = std::sync::Arc::new(|_| {});
+        let result = generate_proxy(&source, 10.0, &destination, &cancel, &progress);
+        let error = result.expect_err("предварительно отменённая генерация должна отказать");
+        assert!(error.contains("отменена"), "{error}");
+        assert!(!destination.exists());
+        assert_eq!(std::fs::read(&source).unwrap(), b"original bytes");
+        let cache_entries = std::fs::read_dir(destination.parent().unwrap()).map(|entries| entries.count()).unwrap_or(0);
+        assert_eq!(cache_entries, 0, "после отмены не должно остаться временных файлов");
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
     fn overlay_clips_are_sorted_by_track_then_time_and_invalid_tracks_are_skipped() {
         let clips = [test_clip(1, 2, 4.0, 1), test_clip(2, 1, 5.0, 1), test_clip(3, 1, 1.0, 1), test_clip(4, 3, 0.0, 1), test_clip(5, 1, 0.0, 2)];
         let media = [test_media(1, true), test_media(2, false)];
-        let overlays = select_overlay_video_clips(&clips, &media, 3, 10.0);
+        let overlays = select_overlay_video_clips(&clips, &media, 3, 10.0, &[]);
         assert_eq!(overlays.iter().map(|clip| clip.id).collect::<Vec<_>>(), vec![3, 2, 1]);
     }
 }
@@ -1004,7 +1279,7 @@ fn export_progress_fraction(out_time_ms: u64, duration: f64) -> f64 {
     if duration > 0.0 && duration.is_finite() { (out_time_ms as f64 / 1_000_000.0 / duration).clamp(0.0, 1.0) } else { 0.0 }
 }
 
-pub fn render_mp4(clips: &[Clip], media: &[Media], width: u32, height: u32, fps: u32, video_tracks: usize, audio_tracks: usize, profile: RenderProfile, destination: &Path, process_slot: Arc<Mutex<Option<Child>>>, cancel: Arc<AtomicBool>, progress: Arc<dyn Fn(f64) + Send + Sync>) -> Result<String, String> {
+pub fn render_mp4(clips: &[Clip], media: &[Media], width: u32, height: u32, fps: u32, video_tracks: usize, audio_tracks: usize, tracks: &[TrackControl], profile: RenderProfile, destination: &Path, process_slot: Arc<Mutex<Option<Child>>>, cancel: Arc<AtomicBool>, progress: Arc<dyn Fn(f64) + Send + Sync>) -> Result<String, String> {
     let width = width.clamp(320, 7680);
     let height = height.clamp(320, 4320);
     let fps = fps.clamp(1, 120);
@@ -1041,6 +1316,27 @@ pub fn render_mp4(clips: &[Clip], media: &[Media], width: u32, height: u32, fps:
 
         let asset = media.iter().find(|asset| asset.id == clip.media_id).ok_or("Источник клипа не найден.")?;
         if !asset.has_video { continue; }
+        // Скрытая V1: картинка — чёрный сегмент той же длительности, звук
+        // клипа сохраняется (если дорожка не muted и нет чужого audio-соло).
+        if !video_track_visible(tracks, clip.track, video_tracks) {
+            let v = format!("gapv{segment_id}");
+            let a = format!("gapa{segment_id}");
+            graph.push_str(&format!("color=c=black:s={width}x{height}:r={fps}:d={:.4},format=yuv420p[{v}];", clip.duration));
+            if asset.has_audio {
+                let hidden_input = input_count;
+                input_count += 1;
+                args.push("-i".into());
+                args.push(asset.path.to_string_lossy().into_owned());
+                let effective_volume = if track_audio_audible(tracks, clip.track, video_tracks) { clip.volume } else { 0.0 };
+                graph.push_str(&format!("[{hidden_input}:a:0]atrim=start={:.4}:duration={:.4},asetpts=PTS-STARTPTS,atempo={:.4},aresample=48000,{EXPORT_STEREO_AUDIO},apad,atrim=duration={:.4},volume={:.4}[{a}];", clip.source_in, clip.duration * clip.speed, clip.speed.clamp(0.5, 2.0), clip.duration, effective_volume));
+            } else {
+                graph.push_str(&format!("anullsrc=r=48000:cl=stereo,atrim=duration={:.4}[{a}];", clip.duration));
+            }
+            concat_pairs.push(format!("[{v}][{a}]"));
+            timeline_end = clip.end();
+            segment_id += 1;
+            continue;
+        }
         let input_id = input_count;
         input_count += 1;
         args.push("-i".into());
@@ -1089,7 +1385,8 @@ pub fn render_mp4(clips: &[Clip], media: &[Media], width: u32, height: u32, fps:
         ));
         if asset.has_audio {
             let audio_transition = if clip.track == 0 { audio_transition_gain_filter(clip.duration, 0.0, fade_in, fade_out) } else { String::new() };
-            graph.push_str(&format!("[{input_id}:a:0]atrim=start={:.4}:duration={:.4},asetpts=PTS-STARTPTS,atempo={:.4},aresample=48000,{EXPORT_STEREO_AUDIO},apad,atrim=duration={:.4},volume={:.4}{audio_transition}[{audio_label}];", clip.source_in, clip.duration * clip.speed, clip.speed.clamp(0.5, 2.0), clip.duration, clip.volume));
+            let effective_volume = if track_audio_audible(tracks, clip.track, video_tracks) { clip.volume } else { 0.0 };
+            graph.push_str(&format!("[{input_id}:a:0]atrim=start={:.4}:duration={:.4},asetpts=PTS-STARTPTS,atempo={:.4},aresample=48000,{EXPORT_STEREO_AUDIO},apad,atrim=duration={:.4},volume={:.4}{audio_transition}[{audio_label}];", clip.source_in, clip.duration * clip.speed, clip.speed.clamp(0.5, 2.0), clip.duration, effective_volume));
         } else {
             graph.push_str(&format!("anullsrc=r=48000:cl=stereo,atrim=duration={:.4}[{audio_label}];", clip.duration));
         }
@@ -1110,7 +1407,7 @@ pub fn render_mp4(clips: &[Clip], media: &[Media], width: u32, height: u32, fps:
         }
         graph.push_str(&format!("{}concat=n={}:v=1:a=1[vcat][acat];", concat_pairs.concat(), concat_pairs.len()));
     }
-    let overlay_video_clips = select_overlay_video_clips(clips, media, video_tracks, duration);
+    let overlay_video_clips = select_overlay_video_clips(clips, media, video_tracks, duration, tracks);
     let mut video_output_label = "vcat".to_owned();
     for (n, clip) in overlay_video_clips.iter().enumerate() {
         let asset = media.iter().find(|asset| asset.id == clip.media_id && asset.has_video).ok_or("Видеофайл на верхней дорожке не найден.")?;
@@ -1164,7 +1461,7 @@ pub fn render_mp4(clips: &[Clip], media: &[Media], width: u32, height: u32, fps:
         video_output_label = next_video_label;
     }
 
-    let overlay_clips: Vec<&Clip> = clips.iter().filter(|clip| clip.track > 0 && clip.start < duration && media.iter().any(|asset| asset.id == clip.media_id && asset.has_audio)).collect();
+    let overlay_clips: Vec<&Clip> = clips.iter().filter(|clip| clip.track > 0 && clip.start < duration && track_audio_audible(tracks, clip.track, video_tracks) && media.iter().any(|asset| asset.id == clip.media_id && asset.has_audio)).collect();
     let mut overlay_labels = Vec::new();
     for (n, clip) in overlay_clips.iter().enumerate() {
         let asset = media.iter().find(|asset| asset.id == clip.media_id && asset.has_audio).ok_or("Аудиоисточник не найден.")?;

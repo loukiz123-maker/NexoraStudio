@@ -132,6 +132,18 @@ pub const SHORTCUT_COMMANDS: &[ShortcutCommand] = &[
     ShortcutCommand { id: "zoom_in", label: "Увеличить таймлайн", category: "Вид", context: "Таймлайн" },
     ShortcutCommand { id: "zoom_out", label: "Уменьшить таймлайн", category: "Вид", context: "Таймлайн" },
     ShortcutCommand { id: "fit_timeline", label: "Вписать таймлайн в окно", category: "Вид", context: "Таймлайн" },
+    ShortcutCommand { id: "edit_mode_insert", label: "Режим размещения Insert", category: "Таймлайн", context: "Таймлайн" },
+    ShortcutCommand { id: "edit_mode_overwrite", label: "Режим размещения Overwrite", category: "Таймлайн", context: "Таймлайн" },
+    ShortcutCommand { id: "tool_selection", label: "Инструмент «Выбор»", category: "Таймлайн", context: "Таймлайн" },
+    ShortcutCommand { id: "tool_roll", label: "Инструмент Roll", category: "Таймлайн", context: "Таймлайн" },
+    ShortcutCommand { id: "tool_slip", label: "Инструмент Slip", category: "Таймлайн", context: "Таймлайн" },
+    ShortcutCommand { id: "tool_slide", label: "Инструмент Slide", category: "Таймлайн", context: "Таймлайн" },
+    ShortcutCommand { id: "roll_prev", label: "Roll на кадр назад", category: "Таймлайн", context: "Таймлайн" },
+    ShortcutCommand { id: "roll_next", label: "Roll на кадр вперёд", category: "Таймлайн", context: "Таймлайн" },
+    ShortcutCommand { id: "slip_prev", label: "Slip на кадр назад", category: "Таймлайн", context: "Таймлайн" },
+    ShortcutCommand { id: "slip_next", label: "Slip на кадр вперёд", category: "Таймлайн", context: "Таймлайн" },
+    ShortcutCommand { id: "slide_prev", label: "Slide на кадр назад", category: "Таймлайн", context: "Таймлайн" },
+    ShortcutCommand { id: "slide_next", label: "Slide на кадр вперёд", category: "Таймлайн", context: "Таймлайн" },
     ShortcutCommand { id: "mark_in", label: "Установить In источника", category: "Медиа", context: "Источник" },
     ShortcutCommand { id: "mark_out", label: "Установить Out источника", category: "Медиа", context: "Источник" },
 ];
@@ -171,6 +183,18 @@ pub fn nexora_shortcuts() -> Vec<ShortcutBinding> {
         ("mark_in", "I", false, false, false),
         ("mark_out", "O", false, false, false),
         ("fit_timeline", "Z", false, true, false),
+        ("edit_mode_insert", "F9", false, false, false),
+        ("edit_mode_overwrite", "F10", false, false, false),
+        ("tool_selection", "V", false, false, false),
+        ("tool_roll", "R", false, false, false),
+        ("tool_slip", "Y", false, false, false),
+        ("tool_slide", "T", false, false, false),
+        ("roll_prev", "ArrowLeft", false, false, true),
+        ("roll_next", "ArrowRight", false, false, true),
+        ("slip_prev", "ArrowLeft", true, false, false),
+        ("slip_next", "ArrowRight", true, false, false),
+        ("slide_prev", "ArrowLeft", false, true, false),
+        ("slide_next", "ArrowRight", false, true, false),
     ])
 }
 
@@ -229,6 +253,13 @@ pub fn load(path: &Path) -> Result<EditorSettings, String> {
         Ok(bytes) => {
             let mut settings: EditorSettings = serde_json::from_slice(&bytes)
                 .map_err(|error| format!("неверный файл настроек NexoraStudio: {error}"))?;
+            // Новые команды (Insert/Overwrite, инструменты подрезки) добавляем
+            // в существующие настройки, не трогая пользовательские биндинги.
+            for default_binding in nexora_shortcuts() {
+                if !settings.shortcuts.iter().any(|binding| binding.command == default_binding.command) {
+                    settings.shortcuts.push(default_binding);
+                }
+            }
             if settings.version < settings_version() {
                 // Old settings have no dock tree; preserve all existing preferences and workspace keys.
                 settings.dock_layout_json = None;
@@ -343,6 +374,23 @@ mod tests {
         assert!(binding_matches(&binding, "S", true, false, false));
         assert!(!binding_matches(&binding, "S", false, false, false));
         assert!(!binding_matches(&binding, "S", true, true, false));
+    }
+
+    #[test]
+    fn legacy_shortcuts_gain_new_commands_without_losing_user_bindings() {
+        let path = temp_path();
+        std::fs::write(&path, r#"{"version":2,"shortcuts":[{"command":"save_project","key":"P","ctrl":true},{"command":"tool_roll","key":"G"}]}"#).unwrap();
+        let loaded = load(&path).unwrap();
+        let _ = std::fs::remove_file(path);
+        // Пользовательские биндинги не перезаписываются...
+        assert_eq!(loaded.shortcuts.iter().find(|b| b.command == "save_project").unwrap().key, "P");
+        assert_eq!(loaded.shortcuts.iter().find(|b| b.command == "tool_roll").unwrap().key, "G");
+        // ...а отсутствовавшие команды получают умолчания.
+        for command in ["edit_mode_insert", "edit_mode_overwrite", "tool_selection", "tool_slip", "tool_slide", "roll_prev", "slip_next", "slide_prev"] {
+            assert!(loaded.shortcuts.iter().any(|b| b.command == command), "missing {command}");
+        }
+        let roll_prev = loaded.shortcuts.iter().find(|b| b.command == "roll_prev").unwrap();
+        assert!(roll_prev.alt && roll_prev.key == "ArrowLeft");
     }
 
     #[test]

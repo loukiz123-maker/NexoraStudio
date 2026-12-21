@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use eframe::egui::{self, Align, Align2, Color32, FontId, Layout, Pos2, Rect, Sense, Stroke, Vec2};
 use egui_phosphor::regular as icons;
 use egui_dock::{DockArea, DockState, NodeIndex, Style as DockStyle, TabViewer};
-use media::{Clip, ColorGrade, Frame, FrameRequest, FrameRequestQueue, Media, PreviewLayer, PreviewTarget, FRAME_HEIGHT, FRAME_WIDTH, WAVEFORM_HEIGHT, WAVEFORM_WIDTH};
+use media::{Clip, ColorGrade, Frame, FrameRequest, FrameRequestQueue, Media, PreviewLayer, PreviewTarget, TrackControl, FRAME_HEIGHT, FRAME_WIDTH, WAVEFORM_HEIGHT, WAVEFORM_WIDTH};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Workspace { Media, Cut, Edit, Fusion, Color, Fairlight, Deliver, Photo }
@@ -153,7 +153,7 @@ fn timeline_x_at_time(seconds: f64, origin_x: f32, offset_seconds: f64, pixels_p
     origin_x + ((seconds - offset_seconds) as f32 * pixels_per_second)
 }
 
-const TIMELINE_LABEL_WIDTH: f32 = 96.0;
+const TIMELINE_LABEL_WIDTH: f32 = 148.0;
 const TIMELINE_RULER_HEIGHT: f32 = 28.0;
 const TIMELINE_MIN_LANE_HEIGHT: f32 = 24.0;
 
@@ -364,6 +364,366 @@ fn retimed_pair_durations(clip: &Clip, counterpart: Option<&Clip>, new_speed: f6
     }
 }
 
+
+/// Режим размещения нового медиа на таймлайне.
+/// - Overwrite: диапазон [T, T+D) на затронутых дорожках заменяется новым
+///   клипом; клипы за пределами диапазона не сдвигаются. Частично
+///   перекрытые клипы урезаются по границам диапазона, полностью
+///   накрытые — удаляются (вместе со связанными партнёрами, если пара
+///   затронута целиком с обеих сторон; иначе операция отказывается).
+/// - Insert: в точке T затронутые дорожки «раздвигаются» на D: клип,
+///   через который проходит T, разрезается, все клипы с началом >= T на
+///   затронутых дорожках сдвигаются вправо на D, новый клип вставляется
+///   в освободившийся диапазон. Маркеры после T сдвигаются вместе.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EditMode { Overwrite, Insert }
+
+impl EditMode {
+    fn label(self) -> &'static str {
+        match self { Self::Overwrite => "Overwrite", Self::Insert => "Insert" }
+    }
+}
+
+/// Инструмент точной подрезки. Selection — обычное перемещение/триммы
+/// краями; Roll/Slip/Slide меняют смысл перетаскивания клипа.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TrimTool { Selection, Roll, Slip, Slide }
+
+impl TrimTool {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Selection => "Выбор",
+            Self::Roll => "Roll",
+            Self::Slip => "Slip",
+            Self::Slide => "Slide",
+        }
+    }
+}
+
+/// Округление таймлайн-момента к ближайшему кадру проекта.
+fn quantize_frame_time(seconds: f64, fps: u32) -> f64 {
+    let fps = fps.max(1) as f64;
+    if !seconds.is_finite() { return 0.0; }
+    (seconds * fps).round() / fps
+}
+
+fn frame_duration(fps: u32) -> f64 { 1.0 / fps.max(1) as f64 }
+
+fn track_is_locked(tracks: &[TrackControl], track: usize) -> bool {
+    media::control_for(tracks, track).locked
+}
+
+/// Общий диапазон вставляемых клипов и затронутые дорожки; все новые
+/// клипы обязаны начинаться одновременно и иметь одинаковую длительность
+/// (added_media_clips это гарантирует и для пары, и для одиночного клипа).
+fn placement_range(new_clips: &[Clip], video_tracks: usize, tracks: &[TrackControl]) -> Result<(f64, f64, Vec<usize>), String> {
+    let first = new_clips.first().ok_or_else(|| "Нет клипов для размещения.".to_owned())?;
+    if !first.start.is_finite() || !first.duration.is_finite() || first.duration <= 0.0 || first.start < 0.0 {
+        return Err("Некорректный диапазон размещения клипа.".into());
+    }
+    let at = first.start;
+    let duration = first.duration;
+    let mut affected: Vec<usize> = Vec::new();
+    for clip in new_clips {
+        if (clip.start - at).abs() > 1e-6 || (clip.duration - duration).abs() > 1e-6 {
+            return Err("Вставляемые клипы должны начинаться одновременно и иметь одинаковую длительность.".into());
+        }
+        if !affected.contains(&clip.track) { affected.push(clip.track); }
+    }
+    affected.sort_unstable();
+    for track in &affected {
+        if track_is_locked(tracks, *track) {
+            return Err(format!("Дорожка {} заблокирована: размещение невозможно.", track_label(*track, video_tracks)));
+        }
+    }
+    Ok((at, duration, affected))
+}
+
+/// Партнёр клипа обязан находиться на затронутой дорожке: операция,
+/// меняющая только одну сторону связанной пары, отказывается целиком.
+fn partner_must_be_affected(clips: &[Clip], clip: &Clip, affected: &[usize], video_tracks: usize) -> Result<Option<u64>, String> {
+    match linked_partner_lookup(clips, clip, video_tracks) {
+        PartnerLookup::Ambiguous => Err(ambiguous_link_error(clips, clip, video_tracks).unwrap_or_else(|| "Группа связи повреждена.".into())),
+        PartnerLookup::One(partner_id) => {
+            let partner = clips.iter().find(|candidate| candidate.id == partner_id)
+                .ok_or_else(|| "Связанный партнёр не найден.".to_owned())?;
+            if affected.contains(&partner.track) {
+                Ok(Some(partner_id))
+            } else {
+                Err(format!("Операция затронет только одну сторону связанной пары: партнёр на {} не входит в затронутые дорожки. Разорвите связь или выполните операцию над парой.", track_label(partner.track, video_tracks)))
+            }
+        }
+        PartnerLookup::None => Ok(None),
+    }
+}
+
+/// Разрезает клипы затронутых дорожек, через которые проходит точка `at`
+/// (пары разрезаются обеими сторонами через split_clip_with_linked).
+/// Свежие id выделяются с `next_id`; возвращает (клипы, потрачено id).
+fn split_at_boundary(clips: &[Clip], affected: &[usize], at: f64, video_tracks: usize, next_id: u64) -> Result<(Vec<Clip>, u64), String> {
+    let mut work = clips.to_vec();
+    let mut consumed = 0u64;
+    let straddlers: Vec<u64> = work.iter()
+        .filter(|clip| affected.contains(&clip.track) && clip.start < at - 1e-6 && clip.end() > at + 1e-6)
+        .map(|clip| clip.id)
+        .collect();
+    for id in straddlers {
+        let Some(clip) = work.iter().find(|candidate| candidate.id == id).cloned() else { continue; };
+        if !(clip.start < at - 1e-6 && clip.end() > at + 1e-6) { continue; }
+        partner_must_be_affected(&work, &clip, affected, video_tracks)?;
+        match split_clip_with_linked(&work, id, at, next_id.saturating_add(consumed), video_tracks) {
+            Some(outcome) => { consumed = consumed.saturating_add(outcome.consumed_ids); work = outcome.clips; }
+            None => return Err("Точка разреза слишком близко к границе клипа или связанная пара не проходит через эту точку одновременно. Операция отменена.".into()),
+        }
+    }
+    Ok((work, consumed))
+}
+
+/// Insert: раздвигает затронутые дорожки в точке начала новых клипов.
+/// Чистая функция — при ошибке возвращает Err и ничего не меняет.
+fn insert_clips_at(clips: &[Clip], new_clips: &[Clip], video_tracks: usize, tracks: &[TrackControl], next_id: u64) -> Result<(Vec<Clip>, u64), String> {
+    let (at, duration, affected) = placement_range(new_clips, video_tracks, tracks)?;
+    for clip in clips.iter().filter(|clip| affected.contains(&clip.track) && clip.start < at - 1e-6 && clip.end() > at + 1e-6) {
+        partner_must_be_affected(clips, clip, &affected, video_tracks)?;
+    }
+    let split_base = next_id.saturating_add(new_clips.len() as u64);
+    let (mut work, consumed) = split_at_boundary(clips, &affected, at, video_tracks, split_base)?;
+    // Сдвигаться должны обе стороны связанной пары или ни одна.
+    let shifted_ids: Vec<u64> = work.iter()
+        .filter(|clip| affected.contains(&clip.track) && clip.start >= at - 1e-6)
+        .map(|clip| clip.id)
+        .collect();
+    for id in &shifted_ids {
+        let clip = work.iter().find(|candidate| candidate.id == *id).cloned()
+            .ok_or_else(|| "Клип не найден.".to_owned())?;
+        if let Some(partner_id) = partner_must_be_affected(&work, &clip, &affected, video_tracks)? {
+            let partner = work.iter().find(|candidate| candidate.id == partner_id)
+                .ok_or_else(|| "Связанный партнёр не найден.".to_owned())?;
+            if partner.start < at - 1e-6 {
+                return Err("Вставка сдвинет только одну сторону связанной пары с разными границами и нарушит синхронизацию. Разорвите связь, если вставка нужна только для одной стороны.".into());
+            }
+        }
+    }
+    for clip in work.iter_mut().filter(|clip| affected.contains(&clip.track) && clip.start >= at - 1e-6) {
+        clip.start += duration;
+    }
+    work.extend(new_clips.iter().cloned());
+    Ok((work, consumed))
+}
+
+/// Overwrite: заменяет диапазон новых клипов на затронутых дорожках без
+/// сдвига остального таймлайна. Чистая функция, при ошибке — Err без zmian.
+fn overwrite_clips_range(clips: &[Clip], new_clips: &[Clip], video_tracks: usize, tracks: &[TrackControl], next_id: u64) -> Result<(Vec<Clip>, u64), String> {
+    let (at, duration, affected) = placement_range(new_clips, video_tracks, tracks)?;
+    let end = at + duration;
+    let split_base = next_id.saturating_add(new_clips.len() as u64);
+    let (work, consumed_first) = split_at_boundary(clips, &affected, at, video_tracks, split_base)?;
+    let (mut work, consumed_second) = split_at_boundary(&work, &affected, end, video_tracks, split_base.saturating_add(consumed_first))?;
+    let consumed = consumed_first.saturating_add(consumed_second);
+    let inside: Vec<u64> = work.iter()
+        .filter(|clip| affected.contains(&clip.track) && clip.start >= at - 1e-6 && clip.end() <= end + 1e-6)
+        .map(|clip| clip.id)
+        .collect();
+    for id in &inside {
+        let clip = work.iter().find(|candidate| candidate.id == *id).cloned()
+            .ok_or_else(|| "Клип не найден.".to_owned())?;
+        if let Some(partner_id) = partner_must_be_affected(&work, &clip, &affected, video_tracks)? {
+            if !inside.contains(&partner_id) {
+                return Err("Перезапись удалит только одну сторону связанной пары и нарушит синхронизацию. Разорвите связь или измените диапазон.".into());
+            }
+        }
+    }
+    work.retain(|clip| !inside.contains(&clip.id));
+    work.extend(new_clips.iter().cloned());
+    Ok((work, consumed))
+}
+
+const ADJACENT_EPS: f64 = 0.001;
+
+fn right_neighbor_clip(clips: &[Clip], clip: &Clip) -> Option<Clip> {
+    clips.iter().find(|candidate| candidate.track == clip.track && candidate.id != clip.id && (candidate.start - clip.end()).abs() <= ADJACENT_EPS).cloned()
+}
+
+fn left_neighbor_clip(clips: &[Clip], clip: &Clip) -> Option<Clip> {
+    clips.iter().find(|candidate| candidate.track == clip.track && candidate.id != clip.id && (candidate.end() - clip.start).abs() <= ADJACENT_EPS).cloned()
+}
+
+fn partner_clip_or_err(clips: &[Clip], clip: &Clip, video_tracks: usize) -> Result<Option<Clip>, String> {
+    match linked_partner_lookup(clips, clip, video_tracks) {
+        PartnerLookup::Ambiguous => Err(ambiguous_link_error(clips, clip, video_tracks).unwrap_or_else(|| "Группа связи повреждена.".into())),
+        PartnerLookup::One(partner_id) => Ok(clips.iter().find(|candidate| candidate.id == partner_id).cloned()),
+        PartnerLookup::None => Ok(None),
+    }
+}
+
+fn ensure_tracks_unlocked(clips: &[Clip], clip_ids: &[u64], tracks: &[TrackControl], video_tracks: usize) -> Result<(), String> {
+    for id in clip_ids {
+        if let Some(clip) = clips.iter().find(|candidate| candidate.id == *id) {
+            if track_is_locked(tracks, clip.track) {
+                return Err(format!("Дорожка {} заблокирована: правки запрещены.", track_label(clip.track, video_tracks)));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn roll_pair_limits(clips: &[Clip], left_id: u64, right_id: u64, delta: f64, min_duration: f64, media_duration: &dyn Fn(u64) -> f64) -> Result<(), String> {
+    let left = clips.iter().find(|clip| clip.id == left_id).ok_or_else(|| "Клип не найден.".to_owned())?;
+    let right = clips.iter().find(|clip| clip.id == right_id).ok_or_else(|| "Клип не найден.".to_owned())?;
+    if left.duration + delta < min_duration - 1e-9 {
+        return Err("Roll уменьшит левый клип меньше одного кадра.".into());
+    }
+    if right.duration - delta < min_duration - 1e-9 {
+        return Err("Roll уменьшит правый клип меньше одного кадра.".into());
+    }
+    if right.source_in + delta * clip_speed_or_one(right.speed) < -1e-6 {
+        return Err("Roll: нет исходника (ручки) перед началом правого клипа.".into());
+    }
+    let left_source_end = left.source_in + (left.duration + delta) * clip_speed_or_one(left.speed);
+    if left_source_end > media_duration(left.media_id) + 1e-6 {
+        return Err("Roll: нет исходника (ручки) после конца левого клипа.".into());
+    }
+    Ok(())
+}
+
+fn apply_roll_pair(work: &mut [Clip], left_id: u64, right_id: u64, delta: f64) {
+    let right_speed = work.iter().find(|clip| clip.id == right_id).map(|clip| clip_speed_or_one(clip.speed)).unwrap_or(1.0);
+    for clip in work.iter_mut() {
+        if clip.id == left_id { clip.duration += delta; }
+        if clip.id == right_id {
+            clip.start += delta;
+            clip.source_in = (clip.source_in + delta * right_speed).max(0.0);
+            clip.duration -= delta;
+        }
+    }
+}
+
+/// Roll: двигает стык между левым и правым смежными клипами на delta
+/// (квантуется к кадрам). Суммарная длительность и конец правого клипа
+/// не меняются. Связанная пара стыков двигается тем же delta или никак.
+fn roll_edit_at(clips: &[Clip], left_id: u64, delta_seconds: f64, fps: u32, media_duration: &dyn Fn(u64) -> f64, video_tracks: usize, tracks: &[TrackControl]) -> Result<Vec<Clip>, String> {
+    let delta = quantize_frame_time(delta_seconds, fps);
+    if delta.abs() < 1e-12 { return Ok(clips.to_vec()); }
+    let left = clips.iter().find(|clip| clip.id == left_id).cloned().ok_or_else(|| "Клип не найден.".to_owned())?;
+    let right = right_neighbor_clip(clips, &left).ok_or_else(|| "Roll: справа нет смежного клипа без зазора.".to_owned())?;
+    let left_partner = partner_clip_or_err(clips, &left, video_tracks)?;
+    let right_partner = partner_clip_or_err(clips, &right, video_tracks)?;
+    let mut pairs: Vec<(u64, u64)> = vec![(left.id, right.id)];
+    if left_partner.is_some() || right_partner.is_some() {
+        let partner_left = left_partner.ok_or_else(|| "Roll: только одна сторона связанной пары имеет этот стык; пара не изменена.".to_owned())?;
+        let partner_right = right_partner.ok_or_else(|| "Roll: только одна сторона связанной пары имеет этот стык; пара не изменена.".to_owned())?;
+        match right_neighbor_clip(clips, &partner_left) {
+            Some(neighbor) if neighbor.id == partner_right.id => {}
+            _ => return Err("Roll: стык связанного партнёра не совпадает со стыком основного клипа; пара не изменена.".into()),
+        }
+        pairs.push((partner_left.id, partner_right.id));
+    }
+    let affected: Vec<u64> = pairs.iter().flat_map(|(left_id, right_id)| [*left_id, *right_id]).collect();
+    ensure_tracks_unlocked(clips, &affected, tracks, video_tracks)?;
+    let min_duration = frame_duration(fps);
+    for (left_id, right_id) in &pairs {
+        roll_pair_limits(clips, *left_id, *right_id, delta, min_duration, media_duration)?;
+    }
+    let mut work = clips.to_vec();
+    for (left_id, right_id) in &pairs {
+        apply_roll_pair(&mut work, *left_id, *right_id, delta);
+    }
+    Ok(work)
+}
+
+/// Slip: сдвигает исходное окно клипа (и партнёра) на delta по таймлайну,
+/// позиция и длительность клипов не меняются; границы источника проверяются.
+fn slip_clip_by(clips: &[Clip], clip_id: u64, delta_seconds: f64, fps: u32, media_duration: &dyn Fn(u64) -> f64, video_tracks: usize, tracks: &[TrackControl]) -> Result<Vec<Clip>, String> {
+    let delta = quantize_frame_time(delta_seconds, fps);
+    if delta.abs() < 1e-12 { return Ok(clips.to_vec()); }
+    let clip = clips.iter().find(|candidate| candidate.id == clip_id).cloned().ok_or_else(|| "Клип не найден.".to_owned())?;
+    let partner = partner_clip_or_err(clips, &clip, video_tracks)?;
+    let mut targets = vec![clip];
+    if let Some(partner) = partner { targets.push(partner); }
+    let affected: Vec<u64> = targets.iter().map(|clip| clip.id).collect();
+    ensure_tracks_unlocked(clips, &affected, tracks, video_tracks)?;
+    for target in &targets {
+        let speed = clip_speed_or_one(target.speed);
+        if target.source_in + delta * speed < -1e-6 {
+            return Err("Slip: нет исходника (ручки) перед текущим началом клипа.".into());
+        }
+        if target.source_in + target.duration * speed + delta * speed > media_duration(target.media_id) + 1e-6 {
+            return Err("Slip: нет исходника (ручки) после текущего конца клипа.".into());
+        }
+    }
+    let mut work = clips.to_vec();
+    for clip in work.iter_mut().filter(|clip| affected.contains(&clip.id)) {
+        clip.source_in = (clip.source_in + delta * clip_speed_or_one(clip.speed)).max(0.0);
+    }
+    Ok(work)
+}
+
+fn slide_triple_limits(clips: &[Clip], left_id: u64, right_id: u64, delta: f64, min_duration: f64, media_duration: &dyn Fn(u64) -> f64) -> Result<(), String> {
+    let left = clips.iter().find(|clip| clip.id == left_id).ok_or_else(|| "Клип не найден.".to_owned())?;
+    let right = clips.iter().find(|clip| clip.id == right_id).ok_or_else(|| "Клип не найден.".to_owned())?;
+    if left.duration + delta < min_duration - 1e-9 {
+        return Err("Slide уменьшит левый соседний клип меньше одного кадра.".into());
+    }
+    if right.duration - delta < min_duration - 1e-9 {
+        return Err("Slide уменьшит правый соседний клип меньше одного кадра.".into());
+    }
+    if right.source_in + delta * clip_speed_or_one(right.speed) < -1e-6 {
+        return Err("Slide: нет исходника (ручки) перед началом правого клипа.".into());
+    }
+    let left_source_end = left.source_in + (left.duration + delta) * clip_speed_or_one(left.speed);
+    if left_source_end > media_duration(left.media_id) + 1e-6 {
+        return Err("Slide: нет исходника (ручки) после конца левого клипа.".into());
+    }
+    Ok(())
+}
+
+/// Slide: двигает клип на delta, левый соседний клип укорачивается/
+/// удлиняется до нового начала, правый — от нового конца; общие начало
+/// и конец тройки и суммарная длительность сохраняются, зазоры не рождаются.
+fn slide_clip_by(clips: &[Clip], clip_id: u64, delta_seconds: f64, fps: u32, media_duration: &dyn Fn(u64) -> f64, video_tracks: usize, tracks: &[TrackControl]) -> Result<Vec<Clip>, String> {
+    let delta = quantize_frame_time(delta_seconds, fps);
+    if delta.abs() < 1e-12 { return Ok(clips.to_vec()); }
+    let clip = clips.iter().find(|candidate| candidate.id == clip_id).cloned().ok_or_else(|| "Клип не найден.".to_owned())?;
+    let left = left_neighbor_clip(clips, &clip).ok_or_else(|| "Slide: слева нет смежного клипа без зазора.".to_owned())?;
+    let right = right_neighbor_clip(clips, &clip).ok_or_else(|| "Slide: справа нет смежного клипа без зазора.".to_owned())?;
+    let mut triples: Vec<(u64, u64, u64)> = vec![(left.id, clip.id, right.id)];
+    if let Some(partner) = partner_clip_or_err(clips, &clip, video_tracks)? {
+        let partner_left = left_neighbor_clip(clips, &partner).ok_or_else(|| "Slide: у связанного партнёра нет левого смежного клипа; пара не изменена.".to_owned())?;
+        let partner_right = right_neighbor_clip(clips, &partner).ok_or_else(|| "Slide: у связанного партнёра нет правого смежного клипа; пара не изменена.".to_owned())?;
+        for (primary_neighbor, partner_neighbor) in [(&left, &partner_left), (&right, &partner_right)] {
+            let primary_partner_id = partner_clip_or_err(clips, primary_neighbor, video_tracks)?.map(|candidate| candidate.id);
+            let partner_partner_id = partner_clip_or_err(clips, partner_neighbor, video_tracks)?.map(|candidate| candidate.id);
+            if primary_partner_id.is_some() && primary_partner_id != Some(partner_neighbor.id) {
+                return Err("Slide: соседние клипы связанной пары не совпадают; пара не изменена.".into());
+            }
+            if partner_partner_id.is_some() && partner_partner_id != Some(primary_neighbor.id) {
+                return Err("Slide: соседние клипы связанной пары не совпадают; пара не изменена.".into());
+            }
+        }
+        triples.push((partner_left.id, partner.id, partner_right.id));
+    }
+    let affected: Vec<u64> = triples.iter().flat_map(|(left_id, clip_id, right_id)| [*left_id, *clip_id, *right_id]).collect();
+    ensure_tracks_unlocked(clips, &affected, tracks, video_tracks)?;
+    let min_duration = frame_duration(fps);
+    for (left_id, _, right_id) in &triples {
+        slide_triple_limits(clips, *left_id, *right_id, delta, min_duration, media_duration)?;
+    }
+    let mut work = clips.to_vec();
+    for (left_id, clip_id, right_id) in &triples {
+        let right_speed = work.iter().find(|clip| clip.id == *right_id).map(|clip| clip_speed_or_one(clip.speed)).unwrap_or(1.0);
+        for clip in work.iter_mut() {
+            if clip.id == *left_id { clip.duration += delta; }
+            if clip.id == *clip_id { clip.start += delta; }
+            if clip.id == *right_id {
+                clip.start += delta;
+                clip.source_in = (clip.source_in + delta * right_speed).max(0.0);
+                clip.duration -= delta;
+            }
+        }
+    }
+    Ok(work)
+}
+
 struct SplitLinkedOutcome {
     clips: Vec<Clip>,
     right_id: u64,
@@ -456,6 +816,9 @@ fn linked_drag_candidate(
             if ((duration - partner_orig.duration) - (candidate.2 - orig.duration)).abs() > 1e-9 { return None; }
             Some((start, source_in, duration, partner_orig.track))
         }
+        // Roll/Slip/Slide обрабатываются от baseline-снапшота целиком,
+        // linked_drag_candidate для них не используется.
+        DragMode::Roll | DragMode::Slip | DragMode::Slide => None,
     }
 }
 
@@ -491,6 +854,13 @@ struct ProjectDocument {
     video_tracks: usize,
     #[serde(default = "default_audio_tracks")]
     audio_tracks: usize,
+    /// Настройки дорожек (формат v5). В v1–v4 поля нет — загружается пусто
+    /// и нормализуется вызывающим кодом к числу дорожек.
+    #[serde(default)]
+    tracks: Vec<TrackControl>,
+    /// Использовать готовые прокси в предпросмотре, если они есть в кэше.
+    #[serde(default)]
+    use_proxies: bool,
     #[serde(default = "default_width")]
     width: u32,
     #[serde(default = "default_height")]
@@ -530,6 +900,7 @@ enum AppEvent {
     ExportPathSelected(Option<PathBuf>),
     ExportStarted,
     ExportFinished(Result<String, String>, Option<PathBuf>),
+    ProxyFinished(u64, Result<PathBuf, String>),
 }
 
 enum BackgroundTask {
@@ -550,10 +921,10 @@ const MAX_TIMELINE_THUMBNAILS: usize = 180;
 const MAX_THUMBNAILS: usize = 180;
 
 #[derive(Clone, Copy)]
-enum DragMode { Move, TrimStart, TrimEnd }
+enum DragMode { Move, TrimStart, TrimEnd, Roll, Slip, Slide }
 
-#[derive(Clone, Copy)]
-struct DragState { clip_id: u64, mode: DragMode, pointer_x: f32, start: f64, source_in: f64, duration: f64, track: usize, linked: Option<(u64, DragSnapshot)> }
+#[derive(Clone)]
+struct DragState { clip_id: u64, mode: DragMode, pointer_x: f32, start: f64, source_in: f64, duration: f64, track: usize, linked: Option<(u64, DragSnapshot)>, baseline: Vec<Clip>, roll_left_id: Option<u64> }
 
 fn draw_external_drop_overlay(ctx: &egui::Context, editor: bool) {
     let screen = ctx.input(|input| input.screen_rect());
@@ -653,11 +1024,19 @@ struct KadrixApp {
     timeline_offset: f64,
     video_tracks: usize,
     audio_tracks: usize,
+    tracks: Vec<TrackControl>,
+    edit_mode: EditMode,
+    trim_tool: TrimTool,
+    use_proxies: bool,
+    proxy_worker: Option<(u64, thread::JoinHandle<()>)>,
+    proxy_cancel: Arc<AtomicBool>,
+    proxy_progress: Arc<Mutex<f64>>,
+    proxy_media_id: Option<u64>,
     drag: Option<DragState>,
     timeline_scrubbing: bool,
     media_drag: Option<u64>,
-    undo_stack: Vec<(Vec<Clip>, Vec<TimelineMarker>, Option<u64>, usize, usize)>,
-    redo_stack: Vec<(Vec<Clip>, Vec<TimelineMarker>, Option<u64>, usize, usize)>,
+    undo_stack: Vec<(Vec<Clip>, Vec<TimelineMarker>, Option<u64>, usize, usize, Vec<TrackControl>)>,
+    redo_stack: Vec<(Vec<Clip>, Vec<TimelineMarker>, Option<u64>, usize, usize, Vec<TrackControl>)>,
     last_coalesced_edit: Option<Instant>,
     project_name: String,
     screen: AppScreen,
@@ -803,7 +1182,7 @@ impl Default for KadrixApp {
             next_id: 1, status: settings_status.unwrap_or_else(|| "Импортируйте видео или аудио из папки либо перетащите файл в окно.".into()),
             workspace: initial_workspace, active_preview: PreviewTarget::Timeline, playing: false, last_tick: Instant::now(), playhead: 0.0,
             playback_clip_ids: Vec::new(), playback_audio_clip_ids: Vec::new(), playback_stop: None, playback_decoder: Arc::new(Mutex::new(None)), audio_players: HashMap::new(), export_process: Arc::new(Mutex::new(None)), export_worker: None, export_cancel: Arc::new(AtomicBool::new(false)), export_progress: Arc::new(Mutex::new(0.0)), exporting: false, export_choosing: false, pending_export_path: None, last_export_path: None,
-            snapping: true, zoom: 1.0, timeline_offset: 0.0, video_tracks: 1, audio_tracks: 1, drag: None, timeline_scrubbing: false, media_drag: None, undo_stack: Vec::new(), redo_stack: Vec::new(), last_coalesced_edit: None,
+            snapping: true, zoom: 1.0, timeline_offset: 0.0, video_tracks: 1, audio_tracks: 1, tracks: vec![TrackControl::default(), TrackControl::default()], edit_mode: EditMode::Overwrite, trim_tool: TrimTool::Selection, use_proxies: false, proxy_worker: None, proxy_cancel: Arc::new(AtomicBool::new(false)), proxy_progress: Arc::new(Mutex::new(0.0)), proxy_media_id: None, drag: None, timeline_scrubbing: false, media_drag: None, undo_stack: Vec::new(), redo_stack: Vec::new(), last_coalesced_edit: None,
             project_name: "Новый проект".into(), screen: AppScreen::Projects, active_project_path: None, last_autosave: Instant::now(), saving_project: false, project_save_worker: None, project_save_queued: false, next_project_save_id: 0, completed_project_save_id: 0, project_dirty: false,
             width: 1920, height: 1080, fps: 24, render_profile: media::RenderProfile::Fast, project_cards: Vec::new(), projects_loaded: false, project_search: String::new(), project_sort: ProjectSort::Date,
             create_project_open: false, create_project_name: "Новый проект".into(), create_preset: 0, create_fps: 24,
@@ -820,6 +1199,8 @@ fn shortcut_key(name: &str) -> Option<egui::Key> {
         "ArrowUp" => Key::ArrowUp, "ArrowDown" => Key::ArrowDown, "Home" => Key::Home,
         "End" => Key::End, "Delete" => Key::Delete, "Backspace" => Key::Backspace,
         "Plus" => Key::Plus, "Minus" => Key::Minus, "Equals" => Key::Equals, "F1" => Key::F1,
+        "F2" => Key::F2, "F3" => Key::F3, "F4" => Key::F4, "F5" => Key::F5, "F6" => Key::F6,
+        "F7" => Key::F7, "F8" => Key::F8, "F9" => Key::F9, "F10" => Key::F10, "F11" => Key::F11, "F12" => Key::F12,
         "A" => Key::A, "B" => Key::B, "C" => Key::C, "D" => Key::D, "E" => Key::E,
         "F" => Key::F, "G" => Key::G, "H" => Key::H, "I" => Key::I, "J" => Key::J,
         "K" => Key::K, "L" => Key::L, "M" => Key::M, "N" => Key::N, "O" => Key::O,
@@ -905,7 +1286,7 @@ impl eframe::App for KadrixApp {
             self.editor_settings.active_workspace = workspace_key.into();
             self.mark_editor_settings_changed();
         }
-        if self.playing || self.source_playing || self.exporting {
+        if self.playing || self.source_playing || self.exporting || self.proxy_worker.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(33));
         } else if self.screen == AppScreen::Editor && self.active_project_path.is_some() && self.project_dirty && !self.saving_project {
             let remaining = std::time::Duration::from_secs(60).saturating_sub(self.last_autosave.elapsed());
@@ -922,6 +1303,7 @@ impl Drop for KadrixApp {
         self.stop_source_playback();
         self.frame_requests.close();
         self.export_cancel.store(true, Ordering::Release);
+        self.proxy_cancel.store(true, Ordering::Release);
         self.background_shutdown.store(true, Ordering::Release);
         let _ = self.background_tasks.try_send(BackgroundTask::Shutdown);
         if let Ok(mut process) = self.export_process.lock() {
@@ -1061,7 +1443,7 @@ impl KadrixApp {
                     self.project_open_in_flight = false;
                     match result {
                     Ok((project, path)) => {
-                        if !(1..=4).contains(&project.version) { self.project_load_error = Some("Версия файла проекта не поддерживается. Выберите другой файл проекта.".into()); }
+                        if !(1..=5).contains(&project.version) { self.project_load_error = Some("Версия файла проекта не поддерживается. Выберите другой файл проекта.".into()); }
                         else {
                             let missing_media: Vec<(u64, PathBuf)> = project.media.iter().filter(|asset| !asset.path.exists()).map(|asset| (asset.id, asset.path.clone())).collect();
                             self.missing_media = missing_media;
@@ -1087,6 +1469,8 @@ impl KadrixApp {
                             self.markers = project.markers;
                             self.video_tracks = project.video_tracks.clamp(1, 3);
                             self.audio_tracks = project.audio_tracks.clamp(1, 3);
+                            self.tracks = media::normalize_track_controls(project.tracks, self.video_tracks + self.audio_tracks);
+                            self.use_proxies = project.use_proxies;
                             self.media_thumbnails.clear();
                             self.clear_timeline_thumbnail_cache(None);
                             self.thumbnail_order.clear();
@@ -1190,6 +1574,18 @@ impl KadrixApp {
                     self.exporting = true;
                     if let Ok(mut progress) = self.export_progress.lock() { *progress = 0.0; }
                     self.status = "Рендер MP4 выполняется в фоне…".into();
+                }
+                AppEvent::ProxyFinished(media_id, result) => {
+                    self.proxy_worker.take();
+                    self.proxy_media_id = None;
+                    match result {
+                        Ok(path) => {
+                            self.status = format!("Прокси готов и лежит в кэше: {}", path.display());
+                            self.clear_timeline_thumbnail_cache(Some(media_id));
+                            if self.use_proxies { self.seek_timeline(); }
+                        }
+                        Err(error) => { self.status = format!("Прокси не создан: {error}"); }
+                    }
                 }
                 AppEvent::ExportFinished(result, output_path) => {
                     if let Some(worker) = self.export_worker.take() { let _ = worker.join(); }
@@ -1940,6 +2336,7 @@ impl KadrixApp {
                         else { self.status = "Достигнут предел в три дорожки этого типа.".into(); }
                         ui.close_menu();
                     }
+                    if asset.has_video && ui.button("Создать прокси в кэш").clicked() { self.start_proxy_generation(id, false); ui.close_menu(); }
                     if ui.button("Показать файл в папке").clicked() { reveal_in_file_manager(&asset.path); ui.close_menu(); }
                     if ui.button("Удалить из проекта").clicked() {
                         self.media.retain(|item| item.id != id);
@@ -2030,7 +2427,9 @@ impl KadrixApp {
         if self.video_tracks >= 3 { return; }
         self.remember_edit();
         shift_audio_tracks_for_video_insertion(&mut self.clips, self.video_tracks, self.audio_tracks);
+        self.tracks.insert(self.video_tracks.min(self.tracks.len()), TrackControl::default());
         self.video_tracks += 1;
+        self.tracks = media::normalize_track_controls(std::mem::take(&mut self.tracks), self.video_tracks + self.audio_tracks);
         self.project_dirty = true;
         self.seek_timeline();
     }
@@ -2039,31 +2438,38 @@ impl KadrixApp {
         if self.audio_tracks >= 3 { return; }
         self.remember_edit();
         self.audio_tracks += 1;
+        self.tracks = media::normalize_track_controls(std::mem::take(&mut self.tracks), self.video_tracks + self.audio_tracks);
         self.project_dirty = true;
     }
 
     fn add_media_to_timeline(&mut self, id: u64, track: usize, start: f64) {
         if let Some(asset) = self.media.iter().find(|asset| asset.id == id).cloned() {
             let track = if asset.has_video { track.min(self.video_tracks.saturating_sub(1)) } else { self.video_tracks + track.min(self.audio_tracks.saturating_sub(1)) };
-            let start = start.max(0.0);
             let source_in = if self.selected_media == Some(id) { self.source_in.min(asset.duration) } else { 0.0 };
             let source_out = if self.selected_media == Some(id) { self.source_out.clamp(source_in, asset.duration) } else { asset.duration };
-            let duration = (source_out - source_in).max(0.05);
-            if track == 0 && v1_clip_conflicts(&self.clips, self.next_id, start, duration) {
-                self.status = "На V1 клипы не могут перекрываться: выберите свободное место или другую дорожку.".into();
+            // Границы размещения и длительности квантуются к кадрам проекта;
+            // доступный остаток источника ограничивается целыми кадрами.
+            let fps = self.fps.max(1);
+            let start = quantize_frame_time(start.max(0.0), fps);
+            let available_frames = ((asset.duration - source_in).max(0.0) * fps as f64).floor();
+            if available_frames < 1.0 {
+                self.status = "Выбранный диапазон источника короче одного кадра.".into();
                 return;
             }
+            let duration_frames = ((source_out - source_in) * fps as f64).round().clamp(1.0, available_frames);
+            let duration = duration_frames / fps as f64;
             let new_clips = added_media_clips(&asset, track, start, source_in, duration, self.video_tracks, self.audio_tracks, self.next_id);
             let linked_audio = new_clips.len() > 1;
-            self.remember_edit();
-            self.next_id = self.next_id.saturating_add(new_clips.len() as u64);
-            self.selected_clip = Some(new_clips[0].id);
-            self.clips.extend(new_clips);
-            self.status = if linked_audio {
-                format!("Добавлено в монтаж: {} (видео + связанное аудио на A1; встроенный звук видео отключён)", asset.name())
-            } else {
-                format!("Добавлено в монтаж: {}", asset.name())
-            };
+            match self.place_new_clips(&new_clips) {
+                Ok(()) => {
+                    self.status = if linked_audio {
+                        format!("Добавлено в монтаж ({}): {} (видео + связанное аудио на A1; встроенный звук видео отключён)", self.edit_mode.label(), asset.name())
+                    } else {
+                        format!("Добавлено в монтаж ({}): {}", self.edit_mode.label(), asset.name())
+                    };
+                }
+                Err(error) => self.status = error,
+            }
             self.seek_timeline();
         }
     }
@@ -2072,6 +2478,7 @@ impl KadrixApp {
         let Some(original) = self.clips.iter().find(|clip| clip.id == id).cloned() else { return; };
         if let Some(error) = self.ambiguous_link_error_for(&original) { self.status = error; return; }
         let partner = linked_counterpart(&self.clips, &original, self.video_tracks).cloned();
+        if let Some(error) = self.clip_edit_error(&original) { self.status = error; return; }
         let mut duplicate = original.clone();
         duplicate.id = self.next_id;
         duplicate.start += duplicate.duration;
@@ -2130,6 +2537,10 @@ impl KadrixApp {
             return;
         }
         if let Some(error) = self.ambiguous_link_error_for(&clip) { self.status = error; return; }
+        if self.track_locked(clip.track) || self.track_locked(self.video_tracks) {
+            self.status = "Отсоединение запрещено: дорожка клипа или первая аудиодорожка заблокирована.".into();
+            return;
+        }
         self.remember_edit();
         let mut audio_clip = clip.clone();
         audio_clip.id = self.next_id;
@@ -2152,6 +2563,136 @@ impl KadrixApp {
         ambiguous_link_error(&self.clips, clip, self.video_tracks)
     }
 
+    fn track_locked(&self, track: usize) -> bool {
+        track_is_locked(&self.tracks, track)
+    }
+
+    /// Полная проверка редактируемости клипа: неоднозначная группа связи
+    /// или заблокированная дорожка клипа/его партнёра. Сообщение — причина отказа.
+    fn clip_edit_error(&self, clip: &Clip) -> Option<String> {
+        if let Some(error) = self.ambiguous_link_error_for(clip) { return Some(error); }
+        if self.track_locked(clip.track) {
+            return Some(format!("Дорожка {} заблокирована: правки запрещены. Снимите замок в заголовке дорожки.", track_label(clip.track, self.video_tracks)));
+        }
+        if let Some(partner) = linked_counterpart(&self.clips, clip, self.video_tracks) {
+            if self.track_locked(partner.track) {
+                return Some(format!("Связанный партнёр находится на заблокированной дорожке {}: правка пары запрещена.", track_label(partner.track, self.video_tracks)));
+            }
+        }
+        None
+    }
+
+    fn preview_path_for(&self, asset: &Media) -> PathBuf {
+        media::effective_preview_path(asset, self.use_proxies)
+    }
+
+    /// Размещение новых клипов в текущем режиме (Insert/Overwrite) одной
+    /// undo-операцией. При отказе модель не меняется, причина — в Err.
+    fn place_new_clips(&mut self, new_clips: &[Clip]) -> Result<(), String> {
+        let first = new_clips.first().ok_or_else(|| "Нет клипов для размещения.".to_owned())?;
+        let (at, duration, first_id) = (first.start, first.duration, first.id);
+        let result = match self.edit_mode {
+            EditMode::Insert => insert_clips_at(&self.clips, new_clips, self.video_tracks, &self.tracks, self.next_id),
+            EditMode::Overwrite => overwrite_clips_range(&self.clips, new_clips, self.video_tracks, &self.tracks, self.next_id),
+        };
+        match result {
+            Ok((clips, consumed_ids)) => {
+                self.remember_edit();
+                self.next_id = self.next_id.saturating_add(new_clips.len() as u64).saturating_add(consumed_ids);
+                if self.edit_mode == EditMode::Insert {
+                    for marker in self.markers.iter_mut().filter(|marker| marker.at >= at - 1e-6) { marker.at += duration; }
+                }
+                self.clips = clips;
+                self.selected_clip = Some(first_id);
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Точная подрезка выбранного клипа на delta_frames кадров выбранным
+    /// инструментом (Roll/Slip/Slide) — кнопками и горячими клавишами.
+    fn apply_trim_delta(&mut self, kind: TrimTool, delta_frames: i32) {
+        if delta_frames == 0 { return; }
+        let Some(id) = self.selected_clip else {
+            self.status = "Выберите клип на таймлайне.".into();
+            return;
+        };
+        let Some(clip) = self.clips.iter().find(|candidate| candidate.id == id).cloned() else { return; };
+        if let Some(error) = self.clip_edit_error(&clip) { self.status = error; return; }
+        let media_duration = |media_id: u64| self.media.iter().find(|asset| asset.id == media_id).map(|asset| asset.duration).unwrap_or(f64::MAX);
+        let delta = delta_frames as f64 / self.fps.max(1) as f64;
+        let result = match kind {
+            TrimTool::Roll => {
+                let left_id = if right_neighbor_clip(&self.clips, &clip).is_some() {
+                    clip.id
+                } else if let Some(left) = left_neighbor_clip(&self.clips, &clip) {
+                    left.id
+                } else {
+                    self.status = "Roll недоступен: у клипа нет смежного стыка без зазора.".into();
+                    return;
+                };
+                roll_edit_at(&self.clips, left_id, delta, self.fps, &media_duration, self.video_tracks, &self.tracks)
+            }
+            TrimTool::Slip => slip_clip_by(&self.clips, id, delta, self.fps, &media_duration, self.video_tracks, &self.tracks),
+            TrimTool::Slide => slide_clip_by(&self.clips, id, delta, self.fps, &media_duration, self.video_tracks, &self.tracks),
+            TrimTool::Selection => {
+                self.status = "Выберите инструмент Roll, Slip или Slide в панели таймлайна.".into();
+                return;
+            }
+        };
+        match result {
+            Ok(clips) => {
+                self.remember_edit();
+                self.clips = clips;
+                self.status = format!("{}: {} кадр(а).", kind.label(), delta_frames);
+                self.seek_timeline();
+            }
+            Err(error) => self.status = error,
+        }
+    }
+
+    /// Асинхронная генерация прокси выбранного медиа в кэш (XDG_CACHE).
+    /// Исходник не трогается; есть прогресс и отмена кнопкой в инспекторе.
+    fn start_proxy_generation(&mut self, media_id: u64, force: bool) {
+        if self.proxy_worker.is_some() {
+            self.status = "Генерация прокси уже идёт — дождитесь окончания или отмените её.".into();
+            return;
+        }
+        let Some(asset) = self.media.iter().find(|asset| asset.id == media_id).cloned() else { return; };
+        if !asset.has_video {
+            self.status = "Прокси нужны только видеоисходникам.".into();
+            return;
+        }
+        let destination = media::proxy_path(&asset.path);
+        if destination.is_file() && !force {
+            self.status = format!("Прокси уже существует в кэше: {}", destination.display());
+            return;
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.proxy_cancel = cancel.clone();
+        if let Ok(mut progress) = self.proxy_progress.lock() { *progress = 0.0; }
+        self.proxy_media_id = Some(media_id);
+        let tx = self.events_tx.clone();
+        let repaint = self.repaint_context.clone();
+        let progress_state = self.proxy_progress.clone();
+        let progress_repaint = repaint.clone();
+        let progress: Arc<dyn Fn(f64) + Send + Sync> = Arc::new(move |fraction| {
+            if let Ok(mut value) = progress_state.lock() { *value = fraction; }
+            wake_gui(&progress_repaint);
+        });
+        let source = asset.path.clone();
+        let source_duration = asset.duration;
+        let worker = thread::spawn(move || {
+            let result = media::generate_proxy(&source, source_duration, &destination, &cancel, &progress);
+            let _ = tx.send(AppEvent::ProxyFinished(media_id, result));
+            wake_gui(&repaint);
+        });
+        self.proxy_worker = Some((media_id, worker));
+        self.status = format!("Создаём прокси для {} (854px, кэш)…", asset.name());
+    }
+
+
     /// Смена скорости клипа и его связанного партнёра одним действием:
     /// либо оба меняются под одной записью undo, либо отказ с причиной.
     fn apply_clip_speed(&mut self, id: u64, new_speed: f64, coalesce: bool) -> Result<(), String> {
@@ -2160,6 +2701,7 @@ impl KadrixApp {
         let partner = linked_counterpart(&self.clips, &clip, self.video_tracks).cloned();
         let media_duration = |media_id: u64| self.media.iter().find(|asset| asset.id == media_id).map(|asset| asset.duration).unwrap_or(f64::MAX);
         if let Some(error) = self.ambiguous_link_error_for(&clip) { return Err(error); }
+        if let Some(error) = self.clip_edit_error(&clip) { return Err(error); }
         let clip_span = (media_duration(clip.media_id) - clip.source_in).max(0.05);
         let partner_span = partner.as_ref().map(|partner| (media_duration(partner.media_id) - partner.source_in).max(0.05)).unwrap_or(0.0);
         let (new_duration, partner_duration) = retimed_pair_durations(&clip, partner.as_ref(), new_speed, clip_span, partner_span)
@@ -2191,6 +2733,7 @@ impl KadrixApp {
         let clip = self.clips[index].clone();
         let (new_source_in, new_duration) = source_start_trim(clip.source_in, clip.duration, clip.speed, target_source_in);
         if let Some(error) = self.ambiguous_link_error_for(&clip) { return Err(error); }
+        if let Some(error) = self.clip_edit_error(&clip) { return Err(error); }
         let partner = linked_counterpart(&self.clips, &clip, self.video_tracks).cloned();
         let mut partner_values: Option<(f64, f64)> = None;
         if let Some(partner) = &partner {
@@ -2219,6 +2762,10 @@ impl KadrixApp {
             self.status = "Этот клип не связан с другим клипом.".into();
             return;
         };
+        if self.clips.iter().any(|candidate| candidate.link_group == Some(group) && self.track_locked(candidate.track)) {
+            self.status = "Разрыв связи запрещён: одна из дорожек пары заблокирована. Снимите замок, чтобы разорвать связь.".into();
+            return;
+        }
         self.remember_edit();
         self.clips[index].link_group = None;
         for clip in self.clips.iter_mut().filter(|clip| clip.id != id && clip.link_group == Some(group)) {
@@ -2239,6 +2786,10 @@ impl KadrixApp {
         let clip = self.clips[index].clone();
         if let Some(error) = self.ambiguous_link_error_for(&clip) { self.status = error; return; }
         let partner = linked_counterpart(&self.clips, &clip, self.video_tracks).cloned();
+        if self.track_locked(clip.track) || partner.as_ref().is_some_and(|candidate| self.track_locked(candidate.track)) {
+            self.status = "Дорожка заблокирована: убрать аудио нельзя, пока заблокирована дорожка клипа или его партнёра. Видео при этом не удаляется ни в каком случае.".into();
+            return;
+        }
         let clip_is_video = clip.track < self.video_tracks;
         let (video_id, audio_id) = match (&partner, clip_is_video) {
             (Some(partner), true) => (clip.id, Some(partner.id)),
@@ -2493,44 +3044,81 @@ impl KadrixApp {
             return;
         };
         let Some(index) = self.clips.iter().position(|clip| clip.id == clip_id) else { return; };
+        let clip_locked = self.track_locked(self.clips[index].track);
+        if clip_locked {
+            ui.colored_label(Color32::from_rgb(224, 183, 93), format!("Дорожка {} заблокирована — правки клипа отключены.", track_label(self.clips[index].track, self.video_tracks)));
+        }
         let asset = self.media.iter().find(|asset| asset.id == self.clips[index].media_id).cloned();
         if let Some(asset) = asset {
             ui.label(egui::RichText::new(asset.name()).strong());
             ui.label(format!("Длительность источника: {:.2} сек", asset.duration));
+            if asset.has_video {
+                ui.separator();
+                ui.label("Прокси (предпросмотр)");
+                let proxy_path = media::proxy_path(&asset.path);
+                let proxy_exists = proxy_path.is_file();
+                ui.label(if proxy_exists {
+                    format!("Готовый прокси в кэше: {}", proxy_path.display())
+                } else {
+                    "Прокси нет — предпросмотр использует оригинал".to_string()
+                });
+                let mut use_proxies = self.use_proxies;
+                if ui.checkbox(&mut use_proxies, "Использовать прокси, если есть").changed() {
+                    self.use_proxies = use_proxies;
+                    self.project_dirty = true;
+                    self.seek_timeline();
+                }
+                let generating_this = self.proxy_media_id == Some(asset.id) && self.proxy_worker.is_some();
+                if generating_this {
+                    let fraction = self.proxy_progress.lock().map(|progress| *progress).unwrap_or(0.0);
+                    ui.label(format!("Генерация прокси: {:.0}%", fraction * 100.0));
+                    ui.add(egui::ProgressBar::new(fraction.clamp(0.0, 1.0) as f32).desired_width(180.0));
+                    if ui.button("Отменить генерацию прокси").clicked() {
+                        self.proxy_cancel.store(true, Ordering::Release);
+                        self.status = "Останавливаем генерацию прокси; временный файл будет удалён.".into();
+                    }
+                } else if ui.button(if proxy_exists { "Пересоздать прокси" } else { "Создать прокси (854px, в кэш)" }).clicked() {
+                    self.start_proxy_generation(asset.id, proxy_exists);
+                }
+            }
         }
         ui.separator();
         ui.label("Преобразование");
         let mut scale = self.clips[index].scale as f32;
-        if ui.add(egui::Slider::new(&mut scale, 0.5..=2.0).text("Масштаб")).changed() {
+        if ui.add_enabled(!clip_locked, egui::Slider::new(&mut scale, 0.5..=2.0).text("Масштаб")).changed() {
             self.remember_edit_coalesced();
             self.clips[index].scale = scale as f64;
             self.seek_timeline();
         }
         let mut transform_x = self.clips[index].transform_x as f32;
-        if ui.add(egui::Slider::new(&mut transform_x, -100.0..=100.0).text("Смещение X")).changed() { self.remember_edit_coalesced(); self.clips[index].transform_x = transform_x as f64; self.seek_timeline(); }
+        if ui.add_enabled(!clip_locked, egui::Slider::new(&mut transform_x, -100.0..=100.0).text("Смещение X")).changed() { self.remember_edit_coalesced(); self.clips[index].transform_x = transform_x as f64; self.seek_timeline(); }
         let mut transform_y = self.clips[index].transform_y as f32;
-        if ui.add(egui::Slider::new(&mut transform_y, -100.0..=100.0).text("Смещение Y")).changed() { self.remember_edit_coalesced(); self.clips[index].transform_y = transform_y as f64; self.seek_timeline(); }
+        if ui.add_enabled(!clip_locked, egui::Slider::new(&mut transform_y, -100.0..=100.0).text("Смещение Y")).changed() { self.remember_edit_coalesced(); self.clips[index].transform_y = transform_y as f64; self.seek_timeline(); }
         let mut rotation = self.clips[index].rotation as f32;
-        if ui.add(egui::Slider::new(&mut rotation, -180.0..=180.0).text("Поворот")).changed() { self.remember_edit_coalesced(); self.clips[index].rotation = rotation as f64; self.seek_timeline(); }
+        if ui.add_enabled(!clip_locked, egui::Slider::new(&mut rotation, -180.0..=180.0).text("Поворот")).changed() { self.remember_edit_coalesced(); self.clips[index].rotation = rotation as f64; self.seek_timeline(); }
         ui.separator();
         ui.label("Эффекты клипа");
         let original_effect = self.clips[index].effect;
         let mut selected_effect = original_effect;
-        egui::ComboBox::from_id_salt(("clip_effect_preset", clip_id))
-            .selected_text(selected_effect.label())
-            .width(ui.available_width())
-            .show_ui(ui, |ui| {
-                for effect in [media::EffectPreset::None, media::EffectPreset::Monochrome, media::EffectPreset::WarmFilm, media::EffectPreset::CoolTone, media::EffectPreset::Vintage, media::EffectPreset::Vignette, media::EffectPreset::Sharpen, media::EffectPreset::SoftFocus] {
-                    ui.selectable_value(&mut selected_effect, effect, effect.label());
-                }
-            });
+        if clip_locked {
+            ui.label(format!("Эффект: {} (дорожка заблокирована)", original_effect.label()));
+        } else {
+            egui::ComboBox::from_id_salt(("clip_effect_preset", clip_id))
+                .selected_text(selected_effect.label())
+                .width(ui.available_width())
+                .show_ui(ui, |ui| {
+                    for effect in [media::EffectPreset::None, media::EffectPreset::Monochrome, media::EffectPreset::WarmFilm, media::EffectPreset::CoolTone, media::EffectPreset::Vintage, media::EffectPreset::Sharpen, media::EffectPreset::SoftFocus] {
+                        ui.selectable_value(&mut selected_effect, effect, effect.label());
+                    }
+                });
+        }
         if selected_effect != original_effect {
             self.remember_edit_coalesced();
             self.clips[index].effect = selected_effect;
             self.seek_timeline();
         }
         let mut intensity = self.clips[index].effect_intensity as f32;
-        if ui.add_enabled(selected_effect != media::EffectPreset::None, egui::Slider::new(&mut intensity, 0.0..=1.0).text("Сила эффекта")).changed() {
+        if ui.add_enabled(!clip_locked && selected_effect != media::EffectPreset::None, egui::Slider::new(&mut intensity, 0.0..=1.0).text("Сила эффекта")).changed() {
             self.remember_edit_coalesced();
             self.clips[index].effect_intensity = intensity as f64;
             self.seek_timeline();
@@ -2560,7 +3148,7 @@ impl KadrixApp {
             let source_duration = self.media.iter().find(|asset| asset.id == self.clips[index].media_id).map(|asset| asset.duration)
                 .unwrap_or_else(|| { let clip = &self.clips[index]; clip.source_in + clip.duration.max(0.0) * clip_speed_or_one(clip.speed) });
             let mut start = self.clips[index].source_in as f32;
-            if ui.add(egui::Slider::new(&mut start, 0.0..=(source_duration - 0.05).max(0.0) as f32).text("Начало источника")).changed() {
+            if ui.add_enabled(!clip_locked, egui::Slider::new(&mut start, 0.0..=(source_duration - 0.05).max(0.0) as f32).text("Начало источника")).changed() {
                 let clip_id = self.clips[index].id;
                 match self.apply_clip_source_start(clip_id, start as f64) {
                     Ok(()) => self.seek_timeline(),
@@ -2570,7 +3158,7 @@ impl KadrixApp {
             ui.label(format!("Позиция: {:.2} сек", self.clips[index].start));
             ui.label(format!("Длина: {:.2} сек", self.clips[index].duration));
             let mut speed = self.clips[index].speed as f32;
-            if ui.add(egui::Slider::new(&mut speed, 0.25..=4.0).text("Скорость")).changed() {
+            if ui.add_enabled(!clip_locked, egui::Slider::new(&mut speed, 0.25..=4.0).text("Скорость")).changed() {
                 let clip_id = self.clips[index].id;
                 match self.apply_clip_speed(clip_id, speed as f64, true) {
                     Ok(()) => self.seek_timeline(),
@@ -2580,13 +3168,13 @@ impl KadrixApp {
             ui.separator();
             ui.label("Текстовый титр");
             let mut title = self.clips[index].title.clone();
-            if ui.text_edit_singleline(&mut title).changed() {
+            if ui.add_enabled(!clip_locked, egui::TextEdit::singleline(&mut title)).changed() {
                 self.remember_edit_coalesced();
                 self.clips[index].title = title;
                 self.seek_timeline();
             }
             let mut title_size = self.clips[index].title_size as f32;
-            if ui.add(egui::Slider::new(&mut title_size, 16.0..=120.0).text("Размер титра")).changed() {
+            if ui.add_enabled(!clip_locked, egui::Slider::new(&mut title_size, 16.0..=120.0).text("Размер титра")).changed() {
                 self.remember_edit_coalesced();
                 self.clips[index].title_size = title_size as u32;
                 self.seek_timeline();
@@ -2605,7 +3193,8 @@ impl KadrixApp {
     fn clip_slider<F, G>(&mut self, index: usize, ui: &mut egui::Ui, label: &str, range: std::ops::RangeInclusive<f32>, get: F, set: G)
     where F: Fn(&Clip) -> f64, G: Fn(&mut Clip, f64) {
         let mut value = get(&self.clips[index]) as f32;
-        if ui.add(egui::Slider::new(&mut value, range).text(label)).changed() {
+        let locked = self.clips.get(index).is_some_and(|clip| self.track_locked(clip.track));
+        if ui.add_enabled(!locked, egui::Slider::new(&mut value, range).text(label)).changed() {
             self.remember_edit_coalesced();
             set(&mut self.clips[index], value as f64);
             self.seek_timeline();
@@ -2653,12 +3242,12 @@ impl KadrixApp {
 
         let source_media = self.selected_media.and_then(|id| self.media.iter().find(|asset| asset.id == id)).cloned();
         ui.horizontal_wrapped(|ui| {
-            if ui.selectable_label(self.active_preview == PreviewTarget::Timeline, "Монтаж").clicked() && self.active_preview != PreviewTarget::Timeline {
+            if ui.selectable_label(self.active_preview == PreviewTarget::Timeline, "Program · Монтаж").on_hover_text("Показать смонтированный таймлайн (Program)").clicked() && self.active_preview != PreviewTarget::Timeline {
                 if self.editor_settings.single_viewer { self.stop_source_playback(); }
                 self.active_preview = PreviewTarget::Timeline;
                 self.seek_timeline();
             }
-            if ui.selectable_label(self.active_preview == PreviewTarget::Source, "Источник").clicked() && self.active_preview != PreviewTarget::Source {
+            if ui.selectable_label(self.active_preview == PreviewTarget::Source, "Source · Источник").on_hover_text("Показать выбранный исходник (Source) с его In/Out").clicked() && self.active_preview != PreviewTarget::Source {
                 if self.editor_settings.single_viewer { self.stop_playback(); }
                 self.active_preview = PreviewTarget::Source;
                 if let Some(asset) = source_media.as_ref().filter(|asset| asset.has_video) {
@@ -2696,8 +3285,9 @@ impl KadrixApp {
             }
         });
         let active_video_clips: Vec<&Clip> = self.clips.iter()
-            .filter(|clip| clip.track < self.video_tracks && self.playhead >= clip.start && self.playhead < clip.end())
+            .filter(|clip| clip.track < self.video_tracks && self.playhead >= clip.start && self.playhead < clip.end() && media::video_track_visible(&self.tracks, clip.track, self.video_tracks))
             .collect();
+        let active_video_hidden = self.clips.iter().any(|clip| clip.track < self.video_tracks && self.playhead >= clip.start && self.playhead < clip.end() && !media::video_track_visible(&self.tracks, clip.track, self.video_tracks));
         let active_video_online = active_video_clips.iter().any(|clip| self.media.iter()
             .find(|asset| asset.id == clip.media_id).is_some_and(|asset| asset.has_video && asset.path.is_file()));
         let active_audio = self.clips.iter().any(|clip| clip.track >= self.video_tracks && self.playhead >= clip.start && self.playhead < clip.end());
@@ -2712,6 +3302,8 @@ impl KadrixApp {
             "В активном клипе нет видеодорожки"
         } else if !active_video_clips.is_empty() {
             "Видеоклип выбран; ожидание кадра или ошибка декодирования"
+        } else if active_video_hidden {
+            "Видеоклип под курсором есть, но его дорожка скрыта или не в соло — включите глаз в заголовке дорожки"
         } else if active_audio {
             "На этой позиции есть аудио, но нет видеоклипа"
         } else if timeline_has_video {
@@ -2843,6 +3435,28 @@ impl KadrixApp {
         });
         ui.horizontal(|ui| {
             ui.label("Правка:");
+            ui.label("Размещение:").on_hover_text("Overwrite заменяет диапазон на затронутых дорожках без сдвига; Insert раздвигает затронутые дорожки в точке курсора (F9 — Insert, F10 — Overwrite)");
+            for mode in [EditMode::Overwrite, EditMode::Insert] {
+                if ui.selectable_label(self.edit_mode == mode, mode.label()).on_hover_text(match mode {
+                    EditMode::Overwrite => "Новые клипы заменяют диапазон на затронутых дорожках; остальные clips не сдвигаются",
+                    EditMode::Insert => "Новые клипы раздвигают затронутые дорожки в точке размещения",
+                }).clicked() { self.edit_mode = mode; }
+            }
+            ui.separator();
+            ui.label("Инструмент:");
+            for tool in [TrimTool::Selection, TrimTool::Roll, TrimTool::Slip, TrimTool::Slide] {
+                if ui.selectable_label(self.trim_tool == tool, tool.label()).on_hover_text(match tool {
+                    TrimTool::Selection => "Выбор: перемещение тела клипа и триммы краями (V)",
+                    TrimTool::Roll => "Roll: перетаскивание у стыка двигает стык, суммарная длина сохраняется (R; Alt+←/→ — на кадр)",
+                    TrimTool::Slip => "Slip: перетаскивание тела меняет исходное окно без сдвига клипа (Y; Ctrl+←/→ — на кадр)",
+                    TrimTool::Slide => "Slide: перетаскивание тела двигает клип и соседей без зазоров (T; Shift+←/→ — на кадр)",
+                }).clicked() { self.trim_tool = tool; }
+            }
+            if self.trim_tool != TrimTool::Selection {
+                let kind = self.trim_tool;
+                if ui.small_button("−1 кадр").on_hover_text(format!("Применить {} на один кадр назад к выбранному клипу", kind.label())).clicked() { self.apply_trim_delta(kind, -1); }
+                if ui.small_button("+1 кадр").on_hover_text(format!("Применить {} на один кадр вперёд к выбранному клипу", kind.label())).clicked() { self.apply_trim_delta(kind, 1); }
+            }
             let split = ui.add_enabled(has_selected_clip, egui::Button::new(format!("{} Разрезать", icons::SCISSORS)))
                 .on_hover_text("Разрезать выбранный клип в позиции курсора · S");
             if split.clicked() { self.split_selected(); }
@@ -2919,6 +3533,7 @@ impl KadrixApp {
         painter.rect_filled(Rect::from_min_max(rect.min, Pos2::new(left, rect.top() + ruler_h)), 0.0, Color32::from_rgb(31, 35, 40));
         painter.text(Pos2::new(rect.left() + 10.0, rect.top() + 10.0), Align2::LEFT_CENTER, "ВРЕМЯ", FontId::proportional(9.0), Color32::from_gray(145));
         painter.line_segment([Pos2::new(left, rect.top()), Pos2::new(left, rect.bottom())], Stroke::new(1.0_f32, Color32::from_gray(62)));
+        let mut track_action: Option<(usize, u8)> = None;
         for track in 0..track_count {
             let y = rect.top() + ruler_h + track as f32 * lane_h;
             let lane = Rect::from_min_size(Pos2::new(rect.left(), y), Vec2::new(rect.width(), lane_h));
@@ -2928,13 +3543,43 @@ impl KadrixApp {
             let accent = if is_video { Color32::from_rgb(62, 177, 205) } else { Color32::from_rgb(223, 165, 84) };
             painter.rect_filled(lane, 0.0, lane_fill);
             painter.rect_filled(header, 0.0, Color32::from_rgb(32, 36, 41));
+            let control = media::control_for(&self.tracks, track);
+            if control.locked { painter.rect_filled(header, 0.0, Color32::from_rgba_unmultiplied(140, 70, 35, 80)); }
+            if if is_video { control.hidden } else { control.muted } {
+                painter.rect_filled(Rect::from_min_size(Pos2::new(left, y), Vec2::new((rect.right() - left).max(0.0), lane_h)), 0.0, Color32::from_black_alpha(85));
+            }
             painter.rect_filled(Rect::from_min_size(Pos2::new(rect.left() + 8.0, y + 10.0), Vec2::new(3.0, (lane_h - 20.0).max(6.0))), 2.0, accent);
             let label = if is_video { format!("V{}", track + 1) } else { format!("A{}", track - self.video_tracks + 1) };
             let kind = if is_video { "VIDEO" } else { "AUDIO" };
             painter.text(Pos2::new(rect.left() + 18.0, y + lane_h * 0.5), Align2::LEFT_CENTER, label, FontId::proportional(12.0), Color32::WHITE);
             painter.text(Pos2::new(rect.left() + 44.0, y + lane_h * 0.5), Align2::LEFT_CENTER, kind, FontId::proportional(8.0), Color32::from_gray(143));
+            let button_y = y + 3.0;
+            let bx = rect.left() + 82.0;
+            let track_button = |ui: &mut egui::Ui, x: f32, label: &str, active: bool, active_fill: Color32, hint: String| {
+                ui.put(Rect::from_min_size(Pos2::new(x, button_y), Vec2::new(15.0, 16.0)), egui::Button::new(egui::RichText::new(label).size(10.0)).fill(if active { active_fill } else { Color32::from_rgb(52, 58, 64) })).on_hover_text(hint).clicked()
+            };
+            if track_button(ui, bx, if control.locked { icons::LOCK } else { icons::LOCK_OPEN }, control.locked, Color32::from_rgb(170, 100, 40), format!("{}: заблокировать/разблокировать правки дорожки", track_label(track, self.video_tracks))) { track_action = Some((track, 0)); }
+            if track_button(ui, bx + 17.0, if control.muted { icons::SPEAKER_X } else { icons::SPEAKER_HIGH }, control.muted, Color32::from_rgb(170, 60, 50), format!("{}: звук дорожки вкл/выкл (предпросмотр и экспорт)", track_label(track, self.video_tracks))) { track_action = Some((track, 1)); }
+            if track_button(ui, bx + 34.0, "S", control.solo, Color32::from_rgb(170, 60, 50), format!("{}: соло дорожки", track_label(track, self.video_tracks))) { track_action = Some((track, 2)); }
+            if is_video {
+                if track_button(ui, bx + 51.0, if control.hidden { icons::EYE_SLASH } else { icons::EYE }, control.hidden, Color32::from_rgb(170, 60, 50), format!("{}: видимость видео (звук дорожки сохраняется)", track_label(track, self.video_tracks))) { track_action = Some((track, 3)); }
+            }
             painter.line_segment([Pos2::new(rect.left(), y + lane_h), Pos2::new(rect.right(), y + lane_h)], Stroke::new(1.0_f32, Color32::from_gray(45)));
             painter.line_segment([Pos2::new(left, y), Pos2::new(left, y + lane_h)], Stroke::new(1.0_f32, Color32::from_gray(57)));
+        }
+        if let Some((track, action)) = track_action {
+            self.tracks = media::normalize_track_controls(std::mem::take(&mut self.tracks), self.video_tracks + self.audio_tracks);
+            if track < self.tracks.len() {
+                self.remember_edit();
+                let (name, enabled) = match action {
+                    0 => { self.tracks[track].locked = !self.tracks[track].locked; ("Замок", self.tracks[track].locked) }
+                    1 => { self.tracks[track].muted = !self.tracks[track].muted; ("Mute", self.tracks[track].muted) }
+                    2 => { self.tracks[track].solo = !self.tracks[track].solo; ("Соло", self.tracks[track].solo) }
+                    _ => { self.tracks[track].hidden = !self.tracks[track].hidden; ("Скрытие видео", self.tracks[track].hidden) }
+                };
+                self.status = format!("Дорожка {}: {} — {}.", track_label(track, self.video_tracks), name, if enabled { "включено" } else { "выключено" });
+            }
+            self.seek_timeline();
         }
         for tick in first_tick..=last_tick {
             let time = tick as f64 * minor_step;
@@ -2982,20 +3627,9 @@ impl KadrixApp {
                                 .min_by(|a, b| (a - start).abs().total_cmp(&(b - start).abs()));
                             if let Some(target) = target { if (target - start).abs() < 0.12 { start = target; } }
                         }
-                        let clip_id = self.next_id;
-                        if track == 0 && v1_clip_conflicts(&self.clips, clip_id, start, asset.duration) {
-                            self.status = "На V1 клипы не могут перекрываться: отпустите на свободном участке или другой дорожке.".into();
-                        } else {
-                            let new_clips = added_media_clips(&asset, track, start, 0.0, asset.duration, self.video_tracks, self.audio_tracks, clip_id);
-                            let linked_audio = new_clips.len() > 1;
-                            self.remember_edit();
-                            self.next_id = self.next_id.saturating_add(new_clips.len() as u64);
-                            self.clips.extend(new_clips);
-                            self.selected_media = Some(asset.id);
-                            self.selected_clip = Some(clip_id);
-                            self.status = format!("{} добавлен на дорожку {} в {:.2} сек.{}", asset.name(), track_label(track, self.video_tracks), start, if linked_audio { " + связанное аудио на A1" } else { "" });
-                            self.seek_timeline();
-                        }
+                        self.selected_media = Some(asset.id);
+                        let relative_track = if asset.has_video { requested_track } else { track - self.video_tracks };
+                        self.add_media_to_timeline(asset.id, relative_track, start);
                     }
                 }
                 self.media_drag = None;
@@ -3017,6 +3651,7 @@ impl KadrixApp {
             let selected = self.selected_clip == Some(clip.id);
             let asset_name = self.media.iter().find(|asset| asset.id == clip.media_id).map(Media::name).unwrap_or_else(|| "Источник отсутствует".into());
             let tint = if track < self.video_tracks { Color32::from_rgb(48, 111, 132) } else { Color32::from_rgb(102, 82, 52) };
+            let tint = if self.track_locked(track) { tint.gamma_multiply(0.55) } else { tint };
             painter.rect_filled(clip_rect, 3.0, tint);
             if track < self.video_tracks {
                 if let Some(asset) = self.media.iter().find(|asset| asset.id == clip.media_id) {
@@ -3132,7 +3767,16 @@ impl KadrixApp {
                 5 => self.ripple_delete_selected(),
                 6 => self.delete_selected(),
                 7 => if let Some(path) = self.clips.iter().find(|clip| clip.id == id).and_then(|clip| self.media.iter().find(|asset| asset.id == clip.media_id)).map(|asset| asset.path.clone()) { reveal_in_file_manager(&path); },
-                8 => { self.remember_edit(); if let Some(clip) = self.clips.iter_mut().find(|clip| clip.id == id) { clip.volume = if clip.volume > 0.0 { 0.0 } else { 1.0 }; } self.seek_timeline(); },
+                8 => {
+                    let locked = self.clips.iter().find(|clip| clip.id == id).is_some_and(|clip| self.track_locked(clip.track));
+                    if locked {
+                        self.status = "Дорожка заблокирована: громкость клипа не изменена.".into();
+                    } else {
+                        self.remember_edit();
+                        if let Some(clip) = self.clips.iter_mut().find(|clip| clip.id == id) { clip.volume = if clip.volume > 0.0 { 0.0 } else { 1.0 }; }
+                        self.seek_timeline();
+                    }
+                },
                 9 => {
                     if let Some(clip) = self.clips.iter().find(|clip| clip.id == id).cloned() {
                         let new_speed = match (clip.speed * 100.0).round() as i32 { 100 => 125, 125 => 150, 150 => 50, _ => 100 } as f64 / 100.0;
@@ -3156,6 +3800,18 @@ impl KadrixApp {
             painter.circle_filled(Pos2::new(x, rect.top() + 3.0), 4.0, color);
             painter.text(Pos2::new(x + 5.0, rect.top() + 16.0), Align2::LEFT_CENTER, &marker.label, FontId::proportional(9.0), color);
         }
+        if self.trim_tool != TrimTool::Selection {
+            if let Some(clip) = self.selected_clip.and_then(|id| self.clips.iter().find(|candidate| candidate.id == id)) {
+                let highlight = Color32::from_rgb(245, 197, 66);
+                for edge_time in [clip.start, clip.end()] {
+                    let x = left + ((edge_time - self.timeline_offset) as f32 * pps);
+                    if x >= left && x <= rect.right() {
+                        painter.line_segment([Pos2::new(x, rect.top() + ruler_h), Pos2::new(x, rect.bottom())], Stroke::new(2.0_f32, highlight));
+                    }
+                }
+                painter.text(Pos2::new(left + 6.0, rect.top() + ruler_h + 10.0), Align2::LEFT_CENTER, format!("Инструмент: {}", self.trim_tool.label()), FontId::proportional(10.0), highlight);
+            }
+        }
         let play_x = left + (self.playhead - self.timeline_offset) as f32 * pps;
         let playhead_color = Color32::from_rgb(245, 91, 84);
         painter.line_segment([Pos2::new(play_x, rect.top()), Pos2::new(play_x, rect.bottom())], Stroke::new(1.5_f32, playhead_color));
@@ -3174,14 +3830,33 @@ impl KadrixApp {
                 if clip_rect.contains(pointer) {
                     let dragged = self.clips.iter().find(|clip| clip.id == *clip_id).cloned();
                     if let Some(dragged) = dragged {
-                        if let Some(error) = self.ambiguous_link_error_for(&dragged) {
+                        if let Some(error) = self.clip_edit_error(&dragged) {
                             self.status = error;
                         } else {
                             self.stop_playback();
                             self.remember_edit();
                             self.selected_clip = Some(*clip_id);
                             let edge = 8.0;
-                            let mode = if pointer.x < clip_rect.left() + edge { DragMode::TrimStart } else if pointer.x > clip_rect.right() - edge { DragMode::TrimEnd } else { DragMode::Move };
+                            let near_left = pointer.x < clip_rect.left() + edge;
+                            let near_right = pointer.x > clip_rect.right() - edge;
+                            let (mode, roll_left_id) = match self.trim_tool {
+                                TrimTool::Selection => (if near_left { DragMode::TrimStart } else if near_right { DragMode::TrimEnd } else { DragMode::Move }, None),
+                                TrimTool::Slip => (DragMode::Slip, None),
+                                TrimTool::Slide => (DragMode::Slide, None),
+                                TrimTool::Roll => {
+                                    if near_right {
+                                        match right_neighbor_clip(&self.clips, &dragged) {
+                                            Some(_) => (DragMode::Roll, Some(dragged.id)),
+                                            None => (DragMode::Move, None),
+                                        }
+                                    } else if near_left {
+                                        match left_neighbor_clip(&self.clips, &dragged) {
+                                            Some(left) => (DragMode::Roll, Some(left.id)),
+                                            None => (DragMode::Move, None),
+                                        }
+                                    } else { (DragMode::Move, None) }
+                                }
+                            };
                             let media_duration = |media_id: u64| self.media.iter().find(|asset| asset.id == media_id).map(|asset| asset.duration).unwrap_or(f64::MAX);
                             let linked = linked_counterpart(&self.clips, &dragged, self.video_tracks).map(|partner| {
                                 (partner.id, DragSnapshot {
@@ -3189,9 +3864,10 @@ impl KadrixApp {
                                     speed: partner.speed, track: partner.track, source_duration: media_duration(partner.media_id),
                                 })
                             });
+                            let baseline = self.clips.clone();
                             self.drag = Some(DragState {
                                 clip_id: *clip_id, mode, pointer_x: pointer.x,
-                                start: dragged.start, source_in: dragged.source_in, duration: dragged.duration, track: dragged.track, linked,
+                                start: dragged.start, source_in: dragged.source_in, duration: dragged.duration, track: dragged.track, linked, baseline, roll_left_id,
                             });
                         }
                     }
@@ -3199,7 +3875,27 @@ impl KadrixApp {
             }
         }
         if response.dragged() || hit_rects.iter().any(|(_, _, clip_response)| clip_response.dragged()) {
-            if let (Some(pointer), Some(drag)) = (ui.ctx().input(|input| input.pointer.interact_pos()), self.drag) {
+            if let (Some(pointer), Some(drag)) = (ui.ctx().input(|input| input.pointer.interact_pos()), self.drag.clone()) {
+                if matches!(drag.mode, DragMode::Roll | DragMode::Slip | DragMode::Slide) {
+                    let delta = (pointer.x - drag.pointer_x) as f64 / pps as f64;
+                    let media_duration = |media_id: u64| self.media.iter().find(|asset| asset.id == media_id).map(|asset| asset.duration).unwrap_or(f64::MAX);
+                    let result = match drag.mode {
+                        DragMode::Roll => match drag.roll_left_id {
+                            Some(left_id) => roll_edit_at(&drag.baseline, left_id, delta, self.fps, &media_duration, self.video_tracks, &self.tracks),
+                            None => Err("Roll: перетаскивайте клип у стыка со смежным клипом.".into()),
+                        },
+                        DragMode::Slip => slip_clip_by(&drag.baseline, drag.clip_id, delta, self.fps, &media_duration, self.video_tracks, &self.tracks),
+                        _ => slide_clip_by(&drag.baseline, drag.clip_id, delta, self.fps, &media_duration, self.video_tracks, &self.tracks),
+                    };
+                    match result {
+                        Ok(clips) => self.clips = clips,
+                        Err(error) => self.status = error,
+                    }
+                }
+            }
+        }
+        if response.dragged() || hit_rects.iter().any(|(_, _, clip_response)| clip_response.dragged()) {
+            if let (Some(pointer), Some(drag)) = (ui.ctx().input(|input| input.pointer.interact_pos()), self.drag.clone().filter(|drag| matches!(drag.mode, DragMode::Move | DragMode::TrimStart | DragMode::TrimEnd))) {
                 let delta = (pointer.x - drag.pointer_x) as f64 / pps as f64;
                 let source_duration = self.clips.iter().find(|clip| clip.id == drag.clip_id)
                     .and_then(|clip| self.media.iter().find(|asset| asset.id == clip.media_id))
@@ -3297,6 +3993,9 @@ impl KadrixApp {
     }
 
     fn request_frame(&mut self, target: PreviewTarget, path: PathBuf, at: f64, grade: Option<ColorGrade>) {
+        let path = if target == PreviewTarget::Source {
+            self.media.iter().find(|asset| asset.path == path).map(|asset| self.preview_path_for(asset)).unwrap_or(path)
+        } else { path };
         match target { PreviewTarget::Source => self.source_preview_error = None, PreviewTarget::Timeline => self.timeline_preview_error = None }
         let generation = match target {
             PreviewTarget::Source => self.source_generation.fetch_add(1, Ordering::AcqRel) + 1,
@@ -3329,12 +4028,12 @@ impl KadrixApp {
         if self.playing { self.stop_playback(); }
         self.active_preview = PreviewTarget::Timeline;
         let mut layers: Vec<PreviewLayer> = self.clips.iter()
-            .filter(|clip| clip.track < self.video_tracks && self.playhead >= clip.start && self.playhead < clip.end())
+            .filter(|clip| clip.track < self.video_tracks && self.playhead >= clip.start && self.playhead < clip.end() && media::video_track_visible(&self.tracks, clip.track, self.video_tracks))
             .filter_map(|clip| {
                 let asset = self.media.iter().find(|asset| asset.id == clip.media_id && asset.has_video)?;
                 let (transition_gain, fade_in, fade_out, elapsed) = self.preview_transition_values(clip, self.playhead);
                 Some(PreviewLayer {
-                    path: asset.path.clone(),
+                    path: self.preview_path_for(asset),
                     source_at: clip.source_in + (self.playhead - clip.start) * clip.speed,
                     clip: clip.clone(), transition_gain, fade_in, fade_out, elapsed,
                 })
@@ -3541,7 +4240,7 @@ impl KadrixApp {
     }
 
     fn project_document(&self) -> ProjectDocument {
-        ProjectDocument { version: 4, name: self.project_name.clone(), media: self.media.clone(), clips: self.clips.clone(), markers: self.markers.clone(), video_tracks: self.video_tracks, audio_tracks: self.audio_tracks, width: self.width, height: self.height, fps: self.fps, playhead: self.playhead }
+        ProjectDocument { version: 5, name: self.project_name.clone(), media: self.media.clone(), clips: self.clips.clone(), markers: self.markers.clone(), video_tracks: self.video_tracks, audio_tracks: self.audio_tracks, tracks: self.tracks.clone(), use_proxies: self.use_proxies, width: self.width, height: self.height, fps: self.fps, playhead: self.playhead }
     }
 
     fn open_project(&mut self) {
@@ -3582,7 +4281,7 @@ impl KadrixApp {
         self.media_thumbnails.clear(); self.clear_timeline_thumbnail_cache(None); self.thumbnail_order.clear(); self.thumbnail_waiting.clear(); self.pending_thumbnail_ids.clear();
         self.media_waveforms.clear(); self.waveform_waiting.clear(); self.pending_waveform_ids.clear();
         self.selected_media = None; self.selected_clip = None; self.active_preview = PreviewTarget::Timeline; self.timeline_texture = None; self.timeline_rgba = None;
-        self.playhead = 0.0; self.timeline_offset = 0.0; self.video_tracks = 1; self.audio_tracks = 1;
+        self.playhead = 0.0; self.timeline_offset = 0.0; self.video_tracks = 1; self.audio_tracks = 1; self.tracks = vec![TrackControl::default(), TrackControl::default()]; self.use_proxies = false; self.edit_mode = EditMode::Overwrite; self.trim_tool = TrimTool::Selection;
         self.width = 1920; self.height = 1080; self.fps = 24;
         self.undo_stack.clear(); self.redo_stack.clear(); self.last_coalesced_edit = None;
         self.last_autosave = Instant::now();
@@ -3602,7 +4301,7 @@ impl KadrixApp {
         self.media_thumbnails.clear(); self.clear_timeline_thumbnail_cache(None); self.thumbnail_order.clear(); self.thumbnail_waiting.clear(); self.pending_thumbnail_ids.clear();
         self.media_waveforms.clear(); self.waveform_waiting.clear(); self.pending_waveform_ids.clear();
         self.selected_media = None; self.selected_clip = None; self.active_preview = PreviewTarget::Timeline; self.timeline_texture = None; self.timeline_rgba = None;
-        self.playhead = 0.0; self.timeline_offset = 0.0; self.video_tracks = 1; self.audio_tracks = 1;
+        self.playhead = 0.0; self.timeline_offset = 0.0; self.video_tracks = 1; self.audio_tracks = 1; self.tracks = vec![TrackControl::default(), TrackControl::default()]; self.use_proxies = false; self.edit_mode = EditMode::Overwrite; self.trim_tool = TrimTool::Selection;
         self.undo_stack.clear(); self.redo_stack.clear(); self.last_coalesced_edit = None;
         self.active_project_path = Some(unique_project_path(&self.project_name));
         self.screen = AppScreen::Editor;
@@ -3689,6 +4388,7 @@ impl KadrixApp {
         let render_profile = self.render_profile;
         let video_tracks = self.video_tracks;
         let audio_tracks = self.audio_tracks;
+        let tracks = self.tracks.clone();
         let tx = self.events_tx.clone();
         let repaint = self.repaint_context.clone();
         let process_slot = self.export_process.clone();
@@ -3701,7 +4401,7 @@ impl KadrixApp {
             let progress_callback: Arc<dyn Fn(f64) + Send + Sync> = Arc::new(move |fraction: f64| {
                 if let Ok(mut exported) = progress_slot.lock() { *exported = fraction; }
             });
-            let result = media::render_mp4(&clips, &assets, width, height, fps, video_tracks, audio_tracks, render_profile, &path, process_slot, cancel, progress_callback);
+            let result = media::render_mp4(&clips, &assets, width, height, fps, video_tracks, audio_tracks, &tracks, render_profile, &path, process_slot, cancel, progress_callback);
             let output_path = result.is_ok().then_some(path);
             let _ = tx.send(AppEvent::ExportFinished(result, output_path));
             wake_gui(&repaint);
@@ -3752,6 +4452,18 @@ impl KadrixApp {
         if self.shortcut_pressed(ctx, "trim_start") { self.ripple_trim_start(); }
         if self.shortcut_pressed(ctx, "trim_end") { self.ripple_trim_end(); }
         if self.shortcut_pressed(ctx, "toggle_snap") { self.snapping = !self.snapping; }
+        if self.shortcut_pressed(ctx, "edit_mode_insert") { self.edit_mode = EditMode::Insert; self.status = "Режим размещения: Insert — новые клипы раздвигают затронутые дорожки в точке курсора.".into(); }
+        if self.shortcut_pressed(ctx, "edit_mode_overwrite") { self.edit_mode = EditMode::Overwrite; self.status = "Режим размещения: Overwrite — новые клипы заменяют диапазон на затронутых дорожках.".into(); }
+        if self.shortcut_pressed(ctx, "tool_selection") { self.trim_tool = TrimTool::Selection; }
+        if self.shortcut_pressed(ctx, "tool_roll") { self.trim_tool = TrimTool::Roll; }
+        if self.shortcut_pressed(ctx, "tool_slip") { self.trim_tool = TrimTool::Slip; }
+        if self.shortcut_pressed(ctx, "tool_slide") { self.trim_tool = TrimTool::Slide; }
+        if self.shortcut_pressed(ctx, "roll_prev") { self.apply_trim_delta(TrimTool::Roll, -1); }
+        if self.shortcut_pressed(ctx, "roll_next") { self.apply_trim_delta(TrimTool::Roll, 1); }
+        if self.shortcut_pressed(ctx, "slip_prev") { self.apply_trim_delta(TrimTool::Slip, -1); }
+        if self.shortcut_pressed(ctx, "slip_next") { self.apply_trim_delta(TrimTool::Slip, 1); }
+        if self.shortcut_pressed(ctx, "slide_prev") { self.apply_trim_delta(TrimTool::Slide, -1); }
+        if self.shortcut_pressed(ctx, "slide_next") { self.apply_trim_delta(TrimTool::Slide, 1); }
         if self.shortcut_pressed(ctx, "add_marker") { self.add_marker(); }
         if self.shortcut_pressed(ctx, "undo") { self.undo(); }
         if self.shortcut_pressed(ctx, "redo") { self.redo(); }
@@ -3764,8 +4476,8 @@ impl KadrixApp {
         }
     }
 
-    fn edit_snapshot(&self) -> (Vec<Clip>, Vec<TimelineMarker>, Option<u64>, usize, usize) {
-        (self.clips.clone(), self.markers.clone(), self.selected_clip, self.video_tracks, self.audio_tracks)
+    fn edit_snapshot(&self) -> (Vec<Clip>, Vec<TimelineMarker>, Option<u64>, usize, usize, Vec<TrackControl>) {
+        (self.clips.clone(), self.markers.clone(), self.selected_clip, self.video_tracks, self.audio_tracks, self.tracks.clone())
     }
 
     fn remember_edit(&mut self) {
@@ -3795,6 +4507,7 @@ impl KadrixApp {
         let Some(clip) = self.clips.iter().find(|clip| clip.id == id).cloned() else { return; };
         let has_partner = linked_counterpart(&self.clips, &clip, self.video_tracks).is_some();
         if let Some(error) = self.ambiguous_link_error_for(&clip) { self.status = error; return; }
+        if let Some(error) = self.clip_edit_error(&clip) { self.status = error; return; }
         let Some(outcome) = split_clip_with_linked(&self.clips, id, self.playhead, self.next_id, self.video_tracks) else {
             self.status = if has_partner {
                 "Курсор должен находиться внутри обоих связанных клипов.".into()
@@ -3816,6 +4529,7 @@ impl KadrixApp {
         let Some(clip) = self.clips.iter().find(|clip| clip.id == id).cloned() else { return; };
         let ids = linked_delete_ids(&self.clips, &clip, self.video_tracks);
         if let Some(error) = self.ambiguous_link_error_for(&clip) { self.status = error; return; }
+        if let Some(error) = self.clip_edit_error(&clip) { self.status = error; return; }
         let has_partner = ids.len() > 1;
         self.remember_edit();
         self.clips.retain(|clip| !ids.contains(&clip.id));
@@ -3833,6 +4547,7 @@ impl KadrixApp {
         let Some(removed) = self.clips.iter().find(|clip| clip.id == id).cloned() else { return; };
         if let Some(error) = self.ambiguous_link_error_for(&removed) { self.status = error; return; }
         let partner = linked_counterpart(&self.clips, &removed, self.video_tracks).cloned();
+        if let Some(error) = self.clip_edit_error(&removed) { self.status = error; return; }
         if let Some(partner) = &partner {
             if (partner.start - removed.start).abs() > 1e-9 || (partner.end() - removed.end()).abs() > 1e-9 {
                 self.status = "У связанной пары разные границы — ripple-удаление со сдвигом невозможно без рассинхронизации. Разорвите связь и удалите клипы по отдельности.".into();
@@ -3864,7 +4579,7 @@ impl KadrixApp {
             self.status = "Курсор должен находиться внутри клипа для Q.".into();
             return;
         };
-        if let Some(error) = self.ambiguous_link_error_for(&clip) { self.status = error; return; }
+        if let Some(error) = self.clip_edit_error(&clip) { self.status = error; return; }
         let partner = linked_counterpart(&self.clips, &clip, self.video_tracks).cloned();
         let mut partner_values: Option<(f64, f64)> = None;
         if let Some(partner) = &partner {
@@ -3906,7 +4621,7 @@ impl KadrixApp {
             return;
         }
         let removed_tail = clip.duration - keep;
-        if let Some(error) = self.ambiguous_link_error_for(&clip) { self.status = error; return; }
+        if let Some(error) = self.clip_edit_error(&clip) { self.status = error; return; }
         let partner = linked_counterpart(&self.clips, &clip, self.video_tracks).cloned();
         let mut partner_keep: Option<f64> = None;
         if let Some(partner) = &partner {
@@ -3948,7 +4663,7 @@ impl KadrixApp {
         if let Some(previous) = self.undo_stack.pop() {
             self.project_dirty = true;
             self.redo_stack.push(self.edit_snapshot());
-            (self.clips, self.markers, self.selected_clip, self.video_tracks, self.audio_tracks) = previous;
+            (self.clips, self.markers, self.selected_clip, self.video_tracks, self.audio_tracks, self.tracks) = previous;
             self.trim_history();
             self.seek_timeline();
         }
@@ -3958,7 +4673,7 @@ impl KadrixApp {
         if let Some(next) = self.redo_stack.pop() {
             self.project_dirty = true;
             self.undo_stack.push(self.edit_snapshot());
-            (self.clips, self.markers, self.selected_clip, self.video_tracks, self.audio_tracks) = next;
+            (self.clips, self.markers, self.selected_clip, self.video_tracks, self.audio_tracks, self.tracks) = next;
             self.trim_history();
             self.seek_timeline();
         }
@@ -4019,22 +4734,22 @@ impl KadrixApp {
     fn playback_clip_signatures(&self, at: f64) -> (Vec<u64>, Vec<u64>) {
         let active = self.active_playback_clips(at);
         let video_ids = active.iter()
-            .filter(|clip| clip.track < self.video_tracks && self.media.iter().any(|asset| asset.id == clip.media_id && asset.has_video))
+            .filter(|clip| clip.track < self.video_tracks && media::video_track_visible(&self.tracks, clip.track, self.video_tracks) && self.media.iter().any(|asset| asset.id == clip.media_id && asset.has_video))
             .map(|clip| clip.id).collect();
         let audio_ids = active.iter()
-            .filter(|clip| clip.volume > 0.0001 && self.media.iter().any(|asset| asset.id == clip.media_id && asset.has_audio))
+            .filter(|clip| clip.volume > 0.0001 && media::track_audio_audible(&self.tracks, clip.track, self.video_tracks) && self.media.iter().any(|asset| asset.id == clip.media_id && asset.has_audio))
             .map(|clip| clip.id).collect();
         (video_ids, audio_ids)
     }
 
     fn active_video_layers(&self, at: f64) -> Vec<PreviewLayer> {
         let mut layers: Vec<PreviewLayer> = self.clips.iter()
-            .filter(|clip| clip.track < self.video_tracks && at >= clip.start && at < clip.end())
+            .filter(|clip| clip.track < self.video_tracks && at >= clip.start && at < clip.end() && media::video_track_visible(&self.tracks, clip.track, self.video_tracks))
             .filter_map(|clip| {
                 let asset = self.media.iter().find(|asset| asset.id == clip.media_id && asset.has_video && asset.path.is_file())?;
                 let (transition_gain, fade_in, fade_out, elapsed) = self.preview_transition_values(clip, at);
                 Some(PreviewLayer {
-                    path: asset.path.clone(),
+                    path: self.preview_path_for(asset),
                     source_at: clip.source_in + (at - clip.start) * clip.speed,
                     clip: clip.clone(), transition_gain, fade_in, fade_out, elapsed,
                 })
@@ -4079,7 +4794,10 @@ impl KadrixApp {
             for id in stale_audio {
                 if let Some(mut player) = self.audio_players.remove(&id) { let _ = player.kill(); let _ = player.wait(); }
             }
-            for clip in active_clips.into_iter().filter(|clip| clip.volume > 0.0001) {
+            let audible_clips: Vec<Clip> = active_clips.into_iter()
+                .filter(|clip| clip.volume > 0.0001 && media::track_audio_audible(&self.tracks, clip.track, self.video_tracks))
+                .collect();
+            for clip in audible_clips {
                 if self.audio_players.contains_key(&clip.id) { continue; }
                 let Some(asset) = self.media.iter().find(|asset| asset.id == clip.media_id && asset.has_audio) else { continue; };
                 let source_at = clip.source_in + (self.playhead - clip.start).max(0.0) * clip.speed;
@@ -4595,7 +5313,7 @@ fn main() -> eframe::Result<()> {
 
 #[cfg(test)]
 mod project_tests {
-    use super::{added_media_clips, collect_media_files, counterpart_source_start_values, counterpart_trim_end_keep, counterpart_trimmed_start_values, destination_must_be_confirmed, drag_trim_end_values, drag_trim_start_values, format_timecode, ambiguous_link_error, link_group_issues, linked_counterpart, linked_delete_ids, linked_drag_candidate, linked_partner_lookup, browser_empty_hint, looks_like_project_file, next_marker_number, parse_xdg_user_dirs, read_project_document, retimed_duration, retimed_pair_durations, shift_audio_tracks_for_video_insertion, source_start_trim, split_clip_at, split_clip_with_linked, timeline_lane_height, timeline_time_at_x, timeline_x_at_time, timeline_thumbnail_bucket, timeline_thumbnail_index, trimmed_start_at, v1_clip_conflicts, waveform_clip_uv, Clip, DragMode, clip_drag_is_video, DragSnapshot, KadrixApp, Media, PartnerLookup, ProjectDocument, TimelineMarker, Workspace};
+    use super::{added_media_clips, collect_media_files, counterpart_source_start_values, counterpart_trim_end_keep, counterpart_trimmed_start_values, destination_must_be_confirmed, drag_trim_end_values, drag_trim_start_values, format_timecode, ambiguous_link_error, insert_clips_at, link_group_issues, linked_counterpart, linked_delete_ids, linked_drag_candidate, linked_partner_lookup, browser_empty_hint, looks_like_project_file, next_marker_number, overwrite_clips_range, parse_xdg_user_dirs, quantize_frame_time, read_project_document, retimed_duration, retimed_pair_durations, roll_edit_at, shift_audio_tracks_for_video_insertion, slide_clip_by, slip_clip_by, source_start_trim, split_clip_at, split_clip_with_linked, timeline_lane_height, timeline_time_at_x, timeline_x_at_time, timeline_thumbnail_bucket, timeline_thumbnail_index, trimmed_start_at, v1_clip_conflicts, waveform_clip_uv, Clip, DragMode, EditMode, TrimTool, TrackControl, clip_drag_is_video, DragSnapshot, KadrixApp, Media, PartnerLookup, ProjectDocument, TimelineMarker, Workspace};
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -4667,14 +5385,21 @@ mod project_tests {
             transition_in: true, transition_duration: 0.75, link_group: None,
         };
         let project = ProjectDocument {
-            version: 4, name: "Material round trip".into(), media: vec![asset], clips: vec![clip], markers: Vec::new(),
-            video_tracks: 1, audio_tracks: 1, width: 1920, height: 1080, fps: 24, playhead: 3.25,
+            version: 5, name: "Material round trip".into(), media: vec![asset], clips: vec![clip], markers: Vec::new(),
+            video_tracks: 1, audio_tracks: 1,
+            tracks: vec![TrackControl { locked: true, muted: false, solo: false, hidden: true }, TrackControl { locked: false, muted: true, solo: true, hidden: false }],
+            use_proxies: true,
+            width: 1920, height: 1080, fps: 24, playhead: 3.25,
         };
         let json = serde_json::to_vec(&project).unwrap();
         let reloaded: ProjectDocument = serde_json::from_slice(&json).unwrap();
         assert!(reloaded.media[0].favorite);
         assert_eq!(reloaded.clips[0].start, 3.25);
         assert_eq!(reloaded.clips[0].effect, super::media::EffectPreset::Vintage);
+        assert_eq!(reloaded.version, 5);
+        assert!(reloaded.tracks[0].locked && reloaded.tracks[0].hidden);
+        assert!(reloaded.tracks[1].muted && reloaded.tracks[1].solo);
+        assert!(reloaded.use_proxies);
         assert_eq!(reloaded.clips[0].transition_duration, 0.75);
     }
 
@@ -5021,7 +5746,7 @@ mod project_tests {
         let clips = added_media_clips(&asset, 0, 0.0, 0.0, 4.0, 1, 1, 10);
         let project = ProjectDocument {
             version: 4, name: "Linked".into(), media: vec![asset], clips, markers: Vec::new(),
-            video_tracks: 1, audio_tracks: 1, width: 1920, height: 1080, fps: 24, playhead: 0.0,
+            video_tracks: 1, audio_tracks: 1, tracks: Vec::new(), use_proxies: false, width: 1920, height: 1080, fps: 24, playhead: 0.0,
         };
         let json = serde_json::to_vec(&project).unwrap();
         let reloaded: ProjectDocument = serde_json::from_slice(&json).unwrap();
@@ -5374,7 +6099,7 @@ mod project_tests {
         // Save/reopen: собираем документ как сохранение и читаем обратно.
         let project = ProjectDocument {
             version: 4, name: "NoAudio".into(), media: app.media.clone(), clips: app.clips.clone(), markers: Vec::new(),
-            video_tracks: app.video_tracks, audio_tracks: app.audio_tracks, width: 1920, height: 1080, fps: 24, playhead: 0.0,
+            video_tracks: app.video_tracks, audio_tracks: app.audio_tracks, tracks: Vec::new(), use_proxies: false, width: 1920, height: 1080, fps: 24, playhead: 0.0,
         };
         let json = serde_json::to_vec(&project).unwrap();
         let reloaded: ProjectDocument = serde_json::from_slice(&json).unwrap();
@@ -5404,6 +6129,249 @@ mod project_tests {
         assert_eq!(waveform_clip_uv(&clip, 0.0), (0.0, 1.0));
         let clip = speed_test_clip(0.0, 90.0, 25.0, 1.0);
         assert_eq!(waveform_clip_uv(&clip, 100.0), (0.9, 1.0));
+    }
+
+
+    fn op_clip(id: u64, track: usize, start: f64, source_in: f64, duration: f64) -> Clip {
+        let mut clip = speed_test_clip(start, source_in, duration, 1.0);
+        clip.id = id;
+        clip.track = track;
+        clip
+    }
+
+    fn op_clip_by_id<'a>(clips: &'a [Clip], id: u64) -> &'a Clip {
+        clips.iter().find(|clip| clip.id == id).expect("clip exists")
+    }
+
+    #[test]
+    fn quantize_frame_time_rounds_to_project_frames() {
+        assert_eq!(quantize_frame_time(0.061, 25), 0.08);
+        assert_eq!(quantize_frame_time(1.0, 25), 1.0);
+        assert_eq!(quantize_frame_time(0.0, 25), 0.0);
+        assert_eq!(quantize_frame_time(f64::NAN, 25), 0.0);
+    }
+
+    #[test]
+    fn insert_splits_straddler_and_shifts_following_on_affected_track_only() {
+        let clips = vec![
+            op_clip(1, 0, 0.0, 0.0, 4.0),
+            op_clip(2, 0, 4.0, 0.0, 4.0),
+            op_clip(3, 1, 0.0, 0.0, 8.0),
+        ];
+        let new_clips = vec![op_clip(50, 0, 2.0, 0.0, 3.0)];
+        let (result, consumed) = insert_clips_at(&clips, &new_clips, 1, &[], 100).unwrap();
+        assert_eq!(consumed, 1);
+        assert_eq!((op_clip_by_id(&result, 1).duration), 2.0);
+        let right_half = op_clip_by_id(&result, 101);
+        assert_eq!((right_half.start, right_half.source_in, right_half.duration), (5.0, 2.0, 2.0));
+        assert_eq!(op_clip_by_id(&result, 2).start, 7.0);
+        assert_eq!((op_clip_by_id(&result, 50).start, op_clip_by_id(&result, 50).duration), (2.0, 3.0));
+        // Аудиодорожка (не затронута) не сдвинулась.
+        assert_eq!(op_clip_by_id(&result, 3).start, 0.0);
+    }
+
+    #[test]
+    fn insert_and_overwrite_refuse_when_linked_partner_track_unaffected() {
+        let clips = linked_pair_fixture();
+        let single_video = vec![op_clip(50, 0, 2.0, 0.0, 2.0)];
+        assert!(insert_clips_at(&clips, &single_video, 1, &[], 100).is_err());
+        assert!(overwrite_clips_range(&clips, &single_video, 1, &[], 100).is_err());
+        assert_eq!(clips.len(), 2);
+    }
+
+    #[test]
+    fn insert_linked_pair_shifts_both_sides_and_keeps_links() {
+        let asset = import_test_asset(true, true);
+        let mut clips = linked_pair_fixture();
+        clips.extend(added_media_clips(&asset, 0, 4.0, 0.0, 4.0, 1, 1, 20));
+        let new_pair = added_media_clips(&asset, 0, 2.0, 0.0, 2.0, 1, 1, 50);
+        let (result, consumed) = insert_clips_at(&clips, &new_pair, 1, &[], 100).unwrap();
+        assert_eq!(consumed, 2);
+        assert_eq!((op_clip_by_id(&result, 10).duration, op_clip_by_id(&result, 10).link_group), (2.0, Some(10)));
+        assert_eq!((op_clip_by_id(&result, 11).duration, op_clip_by_id(&result, 11).link_group), (2.0, Some(10)));
+        let right_video = op_clip_by_id(&result, 102);
+        let right_audio = op_clip_by_id(&result, 103);
+        assert_eq!((right_video.start, right_video.duration, right_video.link_group), (4.0, 2.0, Some(102)));
+        assert_eq!((right_audio.start, right_audio.link_group), (4.0, Some(102)));
+        assert_eq!((op_clip_by_id(&result, 50).start, op_clip_by_id(&result, 51).start), (2.0, 2.0));
+        // Следующая пара сдвинулась целиком на длительность вставки.
+        assert_eq!((op_clip_by_id(&result, 20).start, op_clip_by_id(&result, 21).start), (6.0, 6.0));
+    }
+
+    #[test]
+    fn overwrite_replaces_range_without_shifting_downstream() {
+        let clips = vec![
+            op_clip(1, 0, 0.0, 0.0, 4.0),
+            op_clip(2, 0, 4.0, 0.0, 4.0),
+            op_clip(3, 0, 8.0, 0.0, 4.0),
+        ];
+        let new_clips = vec![op_clip(50, 0, 3.0, 0.0, 3.0)];
+        let (result, _consumed) = overwrite_clips_range(&clips, &new_clips, 1, &[], 100).unwrap();
+        assert_eq!(op_clip_by_id(&result, 1).duration, 3.0);
+        assert!(result.iter().all(|clip| clip.id != 2));
+        let right_remainder = result.iter().find(|clip| clip.start == 6.0 && clip.id != 50).unwrap();
+        assert_eq!((right_remainder.source_in, right_remainder.duration), (2.0, 2.0));
+        assert_eq!((op_clip_by_id(&result, 50).start, op_clip_by_id(&result, 50).duration), (3.0, 3.0));
+        // Ниже диапазона ничего не сдвинулось.
+        assert_eq!(op_clip_by_id(&result, 3).start, 8.0);
+    }
+
+    #[test]
+    fn overwrite_refuses_when_linked_pair_boundaries_diverge() {
+        let mut clips = linked_pair_fixture();
+        clips[1].start = 2.0;
+        clips[1].duration = 4.0;
+        let asset = import_test_asset(true, true);
+        let new_pair = added_media_clips(&asset, 0, 3.0, 0.0, 2.0, 1, 1, 50);
+        assert!(overwrite_clips_range(&clips, &new_pair, 1, &[], 100).is_err());
+    }
+
+    #[test]
+    fn locked_track_refuses_placement_and_trim_operations() {
+        let clips = linked_pair_fixture();
+        let locked_audio = vec![TrackControl::default(), TrackControl { locked: true, ..Default::default() }];
+        let new_pair = added_media_clips(&import_test_asset(true, true), 0, 2.0, 0.0, 2.0, 1, 1, 50);
+        let error = insert_clips_at(&clips, &new_pair, 1, &locked_audio, 100).expect_err("locked placement must fail");
+        assert!(error.contains("заблокирована"), "{error}");
+        let locked_video = vec![TrackControl { locked: true, ..Default::default() }, TrackControl::default()];
+        assert!(slip_clip_by(&clips, 10, 1.0, 25, &|_| 100.0, 1, &locked_video).is_err());
+    }
+
+    #[test]
+    fn roll_moves_cut_point_and_preserves_total_duration() {
+        let clips = vec![op_clip(1, 0, 0.0, 10.0, 4.0), op_clip(2, 0, 4.0, 20.0, 4.0)];
+        let result = roll_edit_at(&clips, 1, 1.0, 25, &|_| 100.0, 1, &[]).unwrap();
+        assert_eq!(op_clip_by_id(&result, 1).duration, 5.0);
+        let right = op_clip_by_id(&result, 2);
+        assert_eq!((right.start, right.source_in, right.duration, right.end()), (5.0, 21.0, 3.0, 8.0));
+        // Слишком большой сдвиг влево убьёт левый клип — отказ.
+        assert!(roll_edit_at(&clips, 1, -5.0, 25, &|_| 100.0, 1, &[]).is_err());
+        // Зазор между клипами — roll неприменим.
+        let gapped = vec![op_clip(1, 0, 0.0, 10.0, 4.0), op_clip(2, 0, 5.0, 20.0, 4.0)];
+        assert!(roll_edit_at(&gapped, 1, 1.0, 25, &|_| 100.0, 1, &[]).is_err());
+        // Нет ручки источника после конца левого клипа — отказ.
+        assert!(roll_edit_at(&clips, 1, 1.0, 25, &|_| 13.0, 1, &[]).is_err());
+    }
+
+    #[test]
+    fn roll_applies_to_linked_pair_atomically() {
+        let asset = import_test_asset(true, true);
+        let mut clips = linked_pair_fixture();
+        clips.extend(added_media_clips(&asset, 0, 4.0, 0.0, 4.0, 1, 1, 20));
+        let result = roll_edit_at(&clips, 10, 1.0, 25, &|_| 100.0, 1, &[]).unwrap();
+        assert_eq!(op_clip_by_id(&result, 10).duration, 5.0);
+        assert_eq!((op_clip_by_id(&result, 20).start, op_clip_by_id(&result, 20).source_in, op_clip_by_id(&result, 20).duration), (5.0, 1.0, 3.0));
+        assert_eq!(op_clip_by_id(&result, 11).duration, 5.0);
+        assert_eq!((op_clip_by_id(&result, 21).start, op_clip_by_id(&result, 21).duration), (5.0, 3.0));
+    }
+
+    #[test]
+    fn slip_shifts_source_window_without_moving_clip() {
+        let clips = vec![op_clip(1, 0, 4.0, 10.0, 4.0)];
+        let result = slip_clip_by(&clips, 1, 1.0, 25, &|_| 100.0, 1, &[]).unwrap();
+        assert_eq!((op_clip_by_id(&result, 1).start, op_clip_by_id(&result, 1).source_in, op_clip_by_id(&result, 1).duration), (4.0, 11.0, 4.0));
+        assert!(slip_clip_by(&clips, 1, -20.0, 25, &|_| 100.0, 1, &[]).is_err());
+        assert!(slip_clip_by(&clips, 1, 1.0, 25, &|_| 13.0, 1, &[]).is_err());
+    }
+
+    #[test]
+    fn slide_moves_clip_and_trims_neighbors_without_gaps() {
+        let clips = vec![
+            op_clip(1, 0, 0.0, 0.0, 4.0),
+            op_clip(2, 0, 4.0, 10.0, 4.0),
+            op_clip(3, 0, 8.0, 20.0, 4.0),
+        ];
+        let result = slide_clip_by(&clips, 2, 1.0, 25, &|_| 100.0, 1, &[]).unwrap();
+        assert_eq!(op_clip_by_id(&result, 1).duration, 5.0);
+        assert_eq!(op_clip_by_id(&result, 2).start, 5.0);
+        let right = op_clip_by_id(&result, 3);
+        assert_eq!((right.start, right.source_in, right.duration, right.end()), (9.0, 21.0, 3.0, 12.0));
+        assert!(slide_clip_by(&clips, 2, -5.0, 25, &|_| 100.0, 1, &[]).is_err());
+        // Первый клип не имеет левого соседа — slide отказывается.
+        assert!(slide_clip_by(&clips, 1, 1.0, 25, &|_| 100.0, 1, &[]).is_err());
+    }
+
+    #[test]
+    fn insert_mode_placement_undoes_and_redoes_as_one_operation() {
+        let mut app = linked_pair_app();
+        app.edit_mode = EditMode::Insert;
+        let asset = app.media[0].clone();
+        let new_pair = added_media_clips(&asset, 0, 2.0, 0.0, 2.0, 1, 1, app.next_id);
+        app.place_new_clips(&new_pair).unwrap();
+        assert_eq!(app.clips.len(), 6);
+        assert!(app.clips.iter().any(|clip| clip.id == 10 && clip.duration == 2.0));
+        app.undo();
+        assert_eq!(app.clips.len(), 2);
+        assert_eq!(op_clip_by_id(&app.clips, 10).duration, 4.0);
+        app.redo();
+        assert_eq!(app.clips.len(), 6);
+    }
+
+    #[test]
+    fn overwrite_add_media_replaces_range_and_undo_restores() {
+        let mut app = linked_pair_app();
+        app.selected_media = Some(7);
+        app.source_in = 0.0;
+        app.source_out = 2.0;
+        assert_eq!(app.edit_mode, EditMode::Overwrite);
+        app.add_media_to_timeline(7, 0, 2.0);
+        assert_eq!(app.clips.len(), 4);
+        assert!(app.clips.iter().all(|clip| clip.end() <= 4.0));
+        assert!(app.clips.iter().any(|clip| clip.id == 10 && clip.duration == 2.0 && clip.track == 0));
+        app.undo();
+        assert_eq!(app.clips.len(), 2);
+        assert_eq!(op_clip_by_id(&app.clips, 10).duration, 4.0);
+    }
+
+    #[test]
+    fn locked_track_blocks_split_remove_audio_and_trim_delta() {
+        let mut app = linked_pair_app();
+        app.tracks[0].locked = true;
+        app.playhead = 2.0;
+        app.split_selected();
+        assert_eq!(app.clips.len(), 2);
+        assert!(app.status.contains("заблокирована"), "{}", app.status);
+        assert!(app.undo_stack.is_empty());
+        app.remove_clip_audio(10);
+        // Видео не удалено ни в каком случае; аудио тоже на месте (отказ целиком).
+        assert!(app.clips.iter().any(|clip| clip.id == 10));
+        assert!(app.clips.iter().any(|clip| clip.id == 11));
+        let source_before = op_clip_by_id(&app.clips, 10).source_in;
+        app.apply_trim_delta(TrimTool::Slip, 24);
+        assert_eq!(op_clip_by_id(&app.clips, 10).source_in, source_before);
+    }
+
+    #[test]
+    fn track_settings_are_part_of_undo_snapshot() {
+        let mut app = linked_pair_app();
+        app.tracks[0].locked = true;
+        app.remember_edit();
+        app.tracks[0].locked = false;
+        app.undo();
+        assert!(app.tracks[0].locked);
+        app.redo();
+        assert!(!app.tracks[0].locked);
+    }
+
+    #[test]
+    fn apply_trim_delta_slip_moves_source_window_by_frames() {
+        let mut app = linked_pair_app();
+        app.apply_trim_delta(TrimTool::Slip, 24);
+        assert_eq!(op_clip_by_id(&app.clips, 10).source_in, 1.0);
+        assert_eq!(op_clip_by_id(&app.clips, 11).source_in, 1.0);
+        assert_eq!(op_clip_by_id(&app.clips, 10).start, 0.0);
+    }
+
+    #[test]
+    fn legacy_v4_project_without_track_fields_loads_with_defaults() {
+        let path = temp_project_path();
+        std::fs::write(&path, r#"{"version":4,"name":"V4","media":[],"clips":[],"playhead":0.5}"#).unwrap();
+        let project = read_project_document(&path).unwrap();
+        let _ = std::fs::remove_file(path);
+        assert!(project.tracks.is_empty());
+        assert!(!project.use_proxies);
+        let normalized = super::media::normalize_track_controls(project.tracks, project.video_tracks + project.audio_tracks);
+        assert_eq!(normalized, vec![TrackControl::default(), TrackControl::default()]);
     }
 
     #[test]
