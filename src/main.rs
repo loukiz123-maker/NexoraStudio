@@ -166,6 +166,117 @@ fn timeline_lane_height(panel_height: f32, ruler_height: f32, track_count: usize
     if cap > 0.0 { auto.min(cap).max(TIMELINE_MIN_LANE_HEIGHT) } else { auto }
 }
 
+fn clip_speed_or_one(speed: f64) -> f64 {
+    if speed.is_finite() && speed > 0.0 { speed } else { 1.0 }
+}
+
+/// Разрезание клипа в таймлайн-моменте `at`: правая часть начинается
+/// в source_in + local×speed (раньше здесь смешивались таймлайн- и
+/// исходные секунды, и при скорости ≠ 1 правая половина уезжала).
+fn split_clip_at(clip: &Clip, at: f64, new_id: u64) -> Option<(Clip, Clip)> {
+    let local = at - clip.start;
+    if local < 0.05 || local > clip.duration - 0.05 { return None; }
+    let speed = clip_speed_or_one(clip.speed);
+    let mut left = clip.clone();
+    left.duration = local;
+    let mut right = clip.clone();
+    right.id = new_id;
+    right.start = at;
+    right.source_in += local * speed;
+    right.duration = clip.duration - local;
+    right.transition_in = false;
+    Some((left, right))
+}
+
+/// Ripple-подрезка начала (Q): возвращает (cut, новый source_in, новую длительность).
+fn trimmed_start_at(clip: &Clip, at: f64) -> Option<(f64, f64, f64)> {
+    let cut = at - clip.start;
+    if cut < 0.05 || cut >= clip.duration - 0.05 { return None; }
+    let speed = clip_speed_or_one(clip.speed);
+    Some((cut, clip.source_in + cut * speed, clip.duration - cut))
+}
+
+/// Перемещение левого края при drag-trim: delta — таймлайн-секунды,
+/// source_in сдвигается на delta×speed; границы не инвертируются даже
+/// на повреждённых клипах с длительностью < 0.05.
+fn drag_trim_start_values(start: f64, source_in: f64, duration: f64, speed: f64, delta: f64) -> (f64, f64, f64) {
+    let speed = clip_speed_or_one(speed);
+    let min_shift = (-start).max(-source_in / speed);
+    let max_shift = (duration - 0.05).max(min_shift);
+    let shift = if delta.is_finite() { delta.clamp(min_shift, max_shift) } else { 0.0 };
+    (start + shift, (source_in + shift * speed).max(0.0), (duration - shift).max(0.05))
+}
+
+fn drag_trim_end_values(start: f64, source_in: f64, duration: f64, speed: f64, source_duration: f64, delta: f64) -> (f64, f64, f64) {
+    let speed = clip_speed_or_one(speed);
+    let max_duration = if source_duration.is_finite() {
+        ((source_duration - source_in) / speed).max(0.05)
+    } else { f64::MAX };
+    let new_duration = if delta.is_finite() { (duration + delta).clamp(0.05, max_duration) } else { duration.max(0.05) };
+    (start, source_in, new_duration)
+}
+
+/// Слайдер «Начало источника»: конец исходного диапазона фиксирован.
+fn source_start_trim(source_in: f64, duration: f64, speed: f64, new_source_in: f64) -> (f64, f64) {
+    let speed = clip_speed_or_one(speed);
+    let old_end = source_in + duration.max(0.0) * speed;
+    let latest_start = (old_end - 0.05 * speed).max(0.0);
+    let fallback = source_in.clamp(0.0, latest_start);
+    let start = if new_source_in.is_finite() { new_source_in.clamp(0.0, latest_start) } else { fallback };
+    (start, ((old_end - start) / speed).max(0.05))
+}
+
+/// Смена скорости с сохранением исходного диапазона (с обрезкой по
+/// доступному остатку источника): длительность = span / новая скорость.
+fn retimed_duration(duration: f64, old_speed: f64, new_speed: f64, max_source_span: f64) -> f64 {
+    let span = (duration.max(0.0) * clip_speed_or_one(old_speed)).min(max_source_span.max(0.0));
+    (span / clip_speed_or_one(new_speed)).max(0.05)
+}
+
+/// Клипы, создаваемые при добавлении медиа на таймлайн. Видео со звуком
+/// получает связанный аудиоклип на первой аудиодорожке, а встроенный звук
+/// видеоклипа приглушается (volume = 0), чтобы не дублировать аудио
+/// в предпросмотре и экспорте.
+fn added_media_clips(asset: &Media, track: usize, start: f64, source_in: f64, duration: f64, video_tracks: usize, audio_tracks: usize, first_id: u64) -> Vec<Clip> {
+    let mut video = Clip {
+        id: first_id, media_id: asset.id, track, start, source_in, duration,
+        speed: 1.0, volume: 1.0, scale: 1.0, transform_x: 0.0, transform_y: 0.0,
+        rotation: 0.0, brightness: 0.0, contrast: 1.0, saturation: 1.0,
+        effect: media::EffectPreset::None, effect_intensity: 1.0,
+        lift: [0.0; 3], gamma: [0.0; 3], gain: [0.0; 3], title: String::new(), title_size: 64,
+        transition_in: false, transition_duration: 0.5,
+    };
+    let link_audio = asset.has_video && asset.has_audio && track < video_tracks && audio_tracks > 0;
+    if link_audio { video.volume = 0.0; }
+    let mut clips = vec![video];
+    if link_audio {
+        let mut audio = clips[0].clone();
+        audio.id = first_id.saturating_add(1);
+        audio.track = video_tracks;
+        audio.volume = 1.0;
+        clips.push(audio);
+    }
+    clips
+}
+
+/// Связанный аудиоклип исходного видео (автоматический или от detach_audio):
+/// тот же источник, позиция и диапазон на аудиодорожке.
+fn linked_audio_clip<'a>(clips: &'a [Clip], clip: &Clip, video_tracks: usize) -> Option<&'a Clip> {
+    clips.iter().find(|candidate| candidate.id != clip.id && candidate.track >= video_tracks
+        && candidate.media_id == clip.media_id && candidate.start == clip.start
+        && candidate.source_in == clip.source_in && candidate.duration == clip.duration)
+}
+
+/// Диапазон волны источника, видимый в клипе: source_in..source_in+duration×speed.
+fn waveform_clip_uv(clip: &Clip, media_duration: f64) -> (f32, f32) {
+    if !media_duration.is_finite() || media_duration <= 0.0 { return (0.0, 1.0); }
+    let speed = clip_speed_or_one(clip.speed);
+    let start = (clip.source_in.max(0.0) / media_duration).clamp(0.0, 1.0);
+    let end_source = (clip.source_in.max(0.0) + clip.duration.max(0.0) * speed) / media_duration;
+    let end = end_source.clamp(start, 1.0);
+    (start as f32, end as f32)
+}
+
 fn timeline_thumbnail_index(source_at: f64, duration: f64, frame_count: usize) -> usize {
     if frame_count <= 1 || duration <= 0.0 { return 0; }
     ((source_at.max(0.0) / duration * frame_count as f64).floor() as usize).min(frame_count - 1)
@@ -1729,18 +1840,26 @@ impl KadrixApp {
                 self.status = "На V1 клипы не могут перекрываться: выберите свободное место или другую дорожку.".into();
                 return;
             }
+            let new_clips = added_media_clips(&asset, track, start, source_in, duration, self.video_tracks, self.audio_tracks, self.next_id);
+            let linked_audio = new_clips.len() > 1;
             self.remember_edit();
-            let clip = Clip { id: self.next_id, media_id: id, track, start, source_in, duration, speed: 1.0, volume: 1.0, scale: 1.0, transform_x: 0.0, transform_y: 0.0, rotation: 0.0, brightness: 0.0, contrast: 1.0, saturation: 1.0, effect: media::EffectPreset::None, effect_intensity: 1.0, lift: [0.0; 3], gamma: [0.0; 3], gain: [0.0; 3], title: String::new(), title_size: 64, transition_in: false, transition_duration: 0.5 };
-            self.next_id = self.next_id.saturating_add(1);
-            self.selected_clip = Some(clip.id);
-            self.clips.push(clip);
-            self.status = format!("Добавлено в монтаж: {}", asset.name());
+            self.next_id = self.next_id.saturating_add(new_clips.len() as u64);
+            self.selected_clip = Some(new_clips[0].id);
+            self.clips.extend(new_clips);
+            self.status = if linked_audio {
+                format!("Добавлено в монтаж: {} (видео + связанное аудио на A1; встроенный звук видео отключён)", asset.name())
+            } else {
+                format!("Добавлено в монтаж: {}", asset.name())
+            };
             self.seek_timeline();
         }
     }
 
     fn duplicate_clip(&mut self, id: u64) {
         let Some(mut duplicate) = self.clips.iter().find(|clip| clip.id == id).cloned() else { return; };
+        let linked_audio = if duplicate.track < self.video_tracks {
+            linked_audio_clip(&self.clips, &duplicate, self.video_tracks).cloned()
+        } else { None };
         duplicate.id = self.next_id;
         duplicate.start += duplicate.duration;
         if duplicate.track == 0 && v1_clip_conflicts(&self.clips, duplicate.id, duplicate.start, duplicate.duration) {
@@ -1751,20 +1870,45 @@ impl KadrixApp {
         self.next_id = self.next_id.saturating_add(1);
         self.selected_clip = Some(duplicate.id);
         self.clips.push(duplicate);
-        self.status = "Клип продублирован сразу после оригинала.".into();
+        if let Some(mut audio) = linked_audio {
+            audio.id = self.next_id;
+            audio.start += audio.duration;
+            self.next_id = self.next_id.saturating_add(1);
+            self.clips.push(audio);
+            self.status = "Клип вместе со связанным аудио продублирован сразу после оригинала.".into();
+        } else {
+            self.status = "Клип продублирован сразу после оригинала.".into();
+        }
     }
 
     fn detach_audio(&mut self, id: u64) {
-        let Some(mut audio_clip) = self.clips.iter().find(|clip| clip.id == id).cloned() else { return; };
-        let Some(asset) = self.media.iter().find(|asset| asset.id == audio_clip.media_id) else { return; };
+        let Some(index) = self.clips.iter().position(|clip| clip.id == id) else { return; };
+        let clip = self.clips[index].clone();
+        if clip.track >= self.video_tracks {
+            self.status = "Этот клип уже находится на аудиодорожке.".into();
+            return;
+        }
+        let Some(asset) = self.media.iter().find(|asset| asset.id == clip.media_id) else { return; };
         if !asset.has_audio { self.status = "У выбранного источника нет аудиодорожки.".into(); return; }
+        if self.audio_tracks == 0 {
+            self.status = "Нет аудиодорожки: добавьте дорожку A перед отсоединением звука.".into();
+            return;
+        }
+        if linked_audio_clip(&self.clips, &clip, self.video_tracks).is_some() {
+            self.status = "Аудио этого клипа уже находится на аудиодорожке.".into();
+            return;
+        }
         self.remember_edit();
+        let mut audio_clip = clip.clone();
         audio_clip.id = self.next_id;
         self.next_id = self.next_id.saturating_add(1);
         audio_clip.track = self.video_tracks;
+        // Встроенный звук видео отключаем, иначе звук играл бы дважды:
+        // из видеоклипа и с отдельной дорожки.
+        self.clips[index].volume = 0.0;
         self.selected_clip = Some(audio_clip.id);
         self.clips.push(audio_clip);
-        self.status = "Аудиокопия добавлена на дорожку A1.".into();
+        self.status = "Аудио отсоединено на дорожку A1; встроенный звук видео отключён. Отменить можно через Undo.".into();
     }
 
     fn open_browser_folder(&mut self, path: PathBuf) {
@@ -2037,16 +2181,36 @@ impl KadrixApp {
             self.clip_slider(index, ui, "Громкость", 0.0..=2.0, |clip| clip.volume, |clip, v| clip.volume = v);
         } else {
             ui.separator();
-            let old_end = self.clips[index].source_in + self.clips[index].duration;
-            let source_duration = self.media.iter().find(|asset| asset.id == self.clips[index].media_id).map(|asset| asset.duration).unwrap_or(old_end);
+            let source_duration = self.media.iter().find(|asset| asset.id == self.clips[index].media_id).map(|asset| asset.duration)
+                .unwrap_or_else(|| { let clip = &self.clips[index]; clip.source_in + clip.duration.max(0.0) * clip_speed_or_one(clip.speed) });
             let mut start = self.clips[index].source_in as f32;
             if ui.add(egui::Slider::new(&mut start, 0.0..=(source_duration - 0.05).max(0.0) as f32).text("Начало источника")).changed() {
+                let (source_in, duration, speed) = (self.clips[index].source_in, self.clips[index].duration, self.clips[index].speed);
+                let (new_source_in, new_duration) = source_start_trim(source_in, duration, speed, start as f64);
                 self.remember_edit_coalesced();
-                self.clips[index].source_in = start as f64;
-                self.clips[index].duration = (old_end - start as f64).max(0.05);
+                self.clips[index].source_in = new_source_in;
+                self.clips[index].duration = new_duration;
+                self.seek_timeline();
             }
             ui.label(format!("Позиция: {:.2} сек", self.clips[index].start));
             ui.label(format!("Длина: {:.2} сек", self.clips[index].duration));
+            let mut speed = self.clips[index].speed as f32;
+            if ui.add(egui::Slider::new(&mut speed, 0.25..=4.0).text("Скорость")).changed() {
+                let (clip_start, source_in, duration, old_speed, track, clip_id) = (
+                    self.clips[index].start, self.clips[index].source_in, self.clips[index].duration,
+                    self.clips[index].speed, self.clips[index].track, self.clips[index].id,
+                );
+                let max_span = (source_duration - source_in).max(0.05);
+                let new_duration = retimed_duration(duration, old_speed, speed as f64, max_span);
+                if track == 0 && v1_clip_conflicts(&self.clips, clip_id, clip_start, new_duration) {
+                    self.status = "Новая скорость изменит длину клипа и создаст перекрытие на V1. Сначала сдвиньте соседние клипы.".into();
+                } else {
+                    self.remember_edit_coalesced();
+                    self.clips[index].speed = speed as f64;
+                    self.clips[index].duration = new_duration;
+                    self.seek_timeline();
+                }
+            }
             ui.separator();
             ui.label("Текстовый титр");
             let mut title = self.clips[index].title.clone();
@@ -2426,8 +2590,8 @@ impl KadrixApp {
             if let Some(pointer) = released_at {
                 if rect.contains(pointer) && pointer.x >= left && pointer.y >= rect.top() + ruler_h {
                     if let Some(asset) = self.media.iter().find(|asset| asset.id == media_id).cloned() {
-                        let requested_track = (((pointer.y - rect.top() - ruler_h) / lane_h).floor() as usize).min(track_count - 1);
-                        let track = if asset.has_video { requested_track.min(self.video_tracks - 1) } else { self.video_tracks + requested_track.saturating_sub(self.video_tracks).min(self.audio_tracks - 1) };
+                        let requested_track = (((pointer.y - rect.top() - ruler_h) / lane_h).floor() as usize).min(track_count.saturating_sub(1));
+                        let track = if asset.has_video { requested_track.min(self.video_tracks.saturating_sub(1)) } else { self.video_tracks + requested_track.saturating_sub(self.video_tracks).min(self.audio_tracks.saturating_sub(1)) };
                         let mut start = (self.timeline_offset + ((pointer.x - left) / pps).max(0.0) as f64).max(0.0);
                         if self.snapping {
                             let target = self.clips.iter().flat_map(|clip| [clip.start, clip.end()])
@@ -2438,13 +2602,14 @@ impl KadrixApp {
                         if track == 0 && v1_clip_conflicts(&self.clips, clip_id, start, asset.duration) {
                             self.status = "На V1 клипы не могут перекрываться: отпустите на свободном участке или другой дорожке.".into();
                         } else {
+                            let new_clips = added_media_clips(&asset, track, start, 0.0, asset.duration, self.video_tracks, self.audio_tracks, clip_id);
+                            let linked_audio = new_clips.len() > 1;
                             self.remember_edit();
-                            self.next_id = self.next_id.saturating_add(1);
-                            let clip = Clip { id: clip_id, media_id: asset.id, track, start, source_in: 0.0, duration: asset.duration, speed: 1.0, volume: 1.0, scale: 1.0, transform_x: 0.0, transform_y: 0.0, rotation: 0.0, brightness: 0.0, contrast: 1.0, saturation: 1.0, effect: media::EffectPreset::None, effect_intensity: 1.0, lift: [0.0; 3], gamma: [0.0; 3], gain: [0.0; 3], title: String::new(), title_size: 64, transition_in: false, transition_duration: 0.5 };
-                            self.clips.push(clip);
+                            self.next_id = self.next_id.saturating_add(new_clips.len() as u64);
+                            self.clips.extend(new_clips);
                             self.selected_media = Some(asset.id);
                             self.selected_clip = Some(clip_id);
-                            self.status = format!("{} добавлен на дорожку {} в {:.2} сек.", asset.name(), track_label(track, self.video_tracks), start);
+                            self.status = format!("{} добавлен на дорожку {} в {:.2} сек.{}", asset.name(), track_label(track, self.video_tracks), start, if linked_audio { " + связанное аудио на A1" } else { "" });
                             self.seek_timeline();
                         }
                     }
@@ -2459,7 +2624,7 @@ impl KadrixApp {
         let clips_snapshot: Vec<Clip> = self.clips.iter().filter(|clip| clip.end() >= self.timeline_offset && clip.start <= visible_end && clip.track < track_count).cloned().collect();
         let mut timeline_thumbnail_requests = Vec::new();
         for clip in &clips_snapshot {
-            let track = clip.track.min(track_count - 1);
+            let track = clip.track.min(track_count.saturating_sub(1));
             let y = rect.top() + ruler_h + track as f32 * lane_h + 4.0;
             let x = left + (clip.start - self.timeline_offset) as f32 * pps;
             let width = (clip.duration as f32 * pps).max(16.0);
@@ -2500,7 +2665,9 @@ impl KadrixApp {
                     }
                 }
             } else if let Some(texture) = self.media.iter().find(|asset| asset.id == clip.media_id).and_then(|asset| self.media_waveforms.get(&asset.id)) {
-                painter.with_clip_rect(clip_rect).image(texture.id(), clip_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                let media_duration = self.media.iter().find(|asset| asset.id == clip.media_id).map(|asset| asset.duration).unwrap_or(0.0);
+                let (uv_start, uv_end) = waveform_clip_uv(clip, media_duration);
+                painter.with_clip_rect(clip_rect).image(texture.id(), clip_rect, Rect::from_min_max(Pos2::new(uv_start, 0.0), Pos2::new(uv_end, 1.0)), Color32::WHITE);
             }
             let label_height = clip_rect.height().min(16.0).max(10.0);
             painter.rect_filled(Rect::from_min_size(clip_rect.min, Vec2::new(clip_rect.width(), label_height)), 2.0, Color32::from_black_alpha(150));
@@ -2563,7 +2730,25 @@ impl KadrixApp {
                 6 => self.delete_selected(),
                 7 => if let Some(path) = self.clips.iter().find(|clip| clip.id == id).and_then(|clip| self.media.iter().find(|asset| asset.id == clip.media_id)).map(|asset| asset.path.clone()) { reveal_in_file_manager(&path); },
                 8 => { self.remember_edit(); if let Some(clip) = self.clips.iter_mut().find(|clip| clip.id == id) { clip.volume = if clip.volume > 0.0 { 0.0 } else { 1.0 }; } self.seek_timeline(); },
-                9 => { self.remember_edit(); if let Some(clip) = self.clips.iter_mut().find(|clip| clip.id == id) { clip.speed = match (clip.speed * 100.0).round() as i32 { 100 => 125, 125 => 150, 150 => 50, _ => 100 } as f64 / 100.0; self.status = format!("Скорость клипа: {:.2}×", clip.speed); } self.seek_timeline(); },
+                9 => {
+                    if let Some(clip) = self.clips.iter().find(|clip| clip.id == id).cloned() {
+                        let new_speed = match (clip.speed * 100.0).round() as i32 { 100 => 125, 125 => 150, 150 => 50, _ => 100 } as f64 / 100.0;
+                        let source_duration = self.media.iter().find(|asset| asset.id == clip.media_id).map(|asset| asset.duration).unwrap_or(f64::MAX);
+                        let max_span = (source_duration - clip.source_in).max(0.05);
+                        let new_duration = retimed_duration(clip.duration, clip.speed, new_speed, max_span);
+                        if clip.track == 0 && v1_clip_conflicts(&self.clips, clip.id, clip.start, new_duration) {
+                            self.status = "Новая скорость изменит длину клипа и создаст перекрытие на V1. Сначала сдвиньте соседние клипы.".into();
+                        } else {
+                            self.remember_edit();
+                            if let Some(current) = self.clips.iter_mut().find(|current| current.id == id) {
+                                current.speed = new_speed;
+                                current.duration = new_duration;
+                            }
+                            self.status = format!("Скорость клипа: {:.2}×", new_speed);
+                        }
+                        self.seek_timeline();
+                    }
+                },
                 _ => {}
             }
         }
@@ -2621,17 +2806,14 @@ impl KadrixApp {
                     let current_track = current.track;
                     let is_video = self.media.iter().find(|asset| asset.id == current.media_id).map(|asset| asset.has_video).unwrap_or(true);
                     let target_track = if matches!(drag.mode, DragMode::Move) {
-                        let requested = (((pointer.y - rect.top() - ruler_h) / lane_h).floor() as isize).clamp(0, track_count as isize - 1) as usize;
+                        let requested = (((pointer.y - rect.top() - ruler_h) / lane_h).floor() as isize).clamp(0, (track_count as isize - 1).max(0)) as usize;
                         if is_video { requested.min(self.video_tracks.saturating_sub(1)) }
                         else { self.video_tracks + requested.saturating_sub(self.video_tracks).min(self.audio_tracks.saturating_sub(1)) }
                     } else { current_track };
                     let (candidate_start, candidate_source_in, candidate_duration) = match drag.mode {
                         DragMode::Move => (moved_start, drag.source_in, drag.duration),
-                        DragMode::TrimStart => {
-                            let shift = delta.clamp((-drag.start).max(-drag.source_in), drag.duration - 0.05);
-                            (drag.start + shift, drag.source_in + shift, (drag.duration - shift).max(0.05))
-                        }
-                        DragMode::TrimEnd => (drag.start, drag.source_in, (drag.duration + delta).clamp(0.05, (source_duration - drag.source_in).max(0.05))),
+                        DragMode::TrimStart => drag_trim_start_values(drag.start, drag.source_in, drag.duration, current.speed, delta),
+                        DragMode::TrimEnd => drag_trim_end_values(drag.start, drag.source_in, drag.duration, current.speed, source_duration, delta),
                     };
                     if target_track == 0 && v1_clip_conflicts(&self.clips, drag.clip_id, candidate_start, candidate_duration) {
                         self.status = "Эта позиция недоступна: клипы V1 не могут перекрываться. Переместите указатель в свободное место или на V2/V3.".into();
@@ -2957,6 +3139,7 @@ impl KadrixApp {
         self.selected_media = None; self.selected_clip = None; self.active_preview = PreviewTarget::Timeline; self.timeline_texture = None; self.timeline_rgba = None;
         self.playhead = 0.0; self.timeline_offset = 0.0; self.video_tracks = 1; self.audio_tracks = 1;
         self.width = 1920; self.height = 1080; self.fps = 24;
+        self.undo_stack.clear(); self.redo_stack.clear(); self.last_coalesced_edit = None;
         self.last_autosave = Instant::now();
         self.project_dirty = false;
         self.status = "Новый проект готов к монтажу.".into();
@@ -2975,7 +3158,7 @@ impl KadrixApp {
         self.media_waveforms.clear(); self.waveform_waiting.clear(); self.pending_waveform_ids.clear();
         self.selected_media = None; self.selected_clip = None; self.active_preview = PreviewTarget::Timeline; self.timeline_texture = None; self.timeline_rgba = None;
         self.playhead = 0.0; self.timeline_offset = 0.0; self.video_tracks = 1; self.audio_tracks = 1;
-        self.undo_stack.clear(); self.redo_stack.clear();
+        self.undo_stack.clear(); self.redo_stack.clear(); self.last_coalesced_edit = None;
         self.active_project_path = Some(unique_project_path(&self.project_name));
         self.screen = AppScreen::Editor;
         self.create_project_open = false;
@@ -3160,17 +3343,13 @@ impl KadrixApp {
         let Some(id) = self.selected_clip else { return; };
         let Some(index) = self.clips.iter().position(|clip| clip.id == id) else { return; };
         let clip = self.clips[index].clone();
-        let local = self.playhead - clip.start;
-        if local < 0.05 || local > clip.duration - 0.05 { self.status = "Курсор должен находиться внутри выбранного клипа.".into(); return; }
+        let Some((left, right)) = split_clip_at(&clip, self.playhead, self.next_id) else {
+            self.status = "Курсор должен находиться внутри выбранного клипа.".into();
+            return;
+        };
         self.remember_edit();
-        self.clips[index].duration = local;
-        let mut right = clip;
-        right.id = self.next_id;
-        self.next_id += 1;
-        right.start = self.playhead;
-        right.source_in += local;
-        right.duration -= local;
-        right.transition_in = false;
+        self.next_id = self.next_id.saturating_add(1);
+        self.clips[index] = left;
         self.selected_clip = Some(right.id);
         self.clips.push(right);
         self.status = "Клип разделён.".into();
@@ -3210,14 +3389,13 @@ impl KadrixApp {
         let Some(id) = self.selected_clip else { return; };
         let Some(index) = self.clips.iter().position(|clip| clip.id == id) else { return; };
         let clip = self.clips[index].clone();
-        let cut = self.playhead - clip.start;
-        if cut < 0.05 || cut >= clip.duration - 0.05 {
+        let Some((cut, new_source_in, new_duration)) = trimmed_start_at(&clip, self.playhead) else {
             self.status = "Курсор должен находиться внутри клипа для Q.".into();
             return;
-        }
+        };
         self.remember_edit();
-        self.clips[index].source_in += cut;
-        self.clips[index].duration -= cut;
+        self.clips[index].source_in = new_source_in;
+        self.clips[index].duration = new_duration;
         for later in self.clips.iter_mut().filter(|other| other.id != id && other.start >= clip.end() - 0.001) {
             later.start = (later.start - cut).max(0.0);
         }
@@ -3846,7 +4024,7 @@ fn main() -> eframe::Result<()> {
 
 #[cfg(test)]
 mod project_tests {
-    use super::{collect_media_files, destination_must_be_confirmed, format_timecode, looks_like_project_file, next_marker_number, read_project_document, shift_audio_tracks_for_video_insertion, timeline_lane_height, timeline_time_at_x, timeline_x_at_time, timeline_thumbnail_bucket, timeline_thumbnail_index, v1_clip_conflicts, Clip, Media, ProjectDocument, TimelineMarker, Workspace};
+    use super::{added_media_clips, collect_media_files, destination_must_be_confirmed, drag_trim_end_values, drag_trim_start_values, format_timecode, linked_audio_clip, looks_like_project_file, next_marker_number, read_project_document, retimed_duration, shift_audio_tracks_for_video_insertion, source_start_trim, split_clip_at, timeline_lane_height, timeline_time_at_x, timeline_x_at_time, timeline_thumbnail_bucket, timeline_thumbnail_index, trimmed_start_at, v1_clip_conflicts, waveform_clip_uv, Clip, Media, ProjectDocument, TimelineMarker, Workspace};
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -4027,6 +4205,129 @@ mod project_tests {
         assert_eq!(timeline_lane_height(100.0, 28.0, 6, 0.0), 24.0);
         assert_eq!(timeline_lane_height(228.0, 28.0, 2, 10.0), 24.0);
         assert_eq!(timeline_lane_height(228.0, 28.0, 0, 48.0), 24.0);
+    }
+
+    fn speed_test_clip(start: f64, source_in: f64, duration: f64, speed: f64) -> Clip {
+        Clip {
+            id: 1, media_id: 7, track: 0, start, source_in, duration, speed,
+            volume: 1.0, scale: 1.0, transform_x: 0.0, transform_y: 0.0, rotation: 0.0,
+            brightness: 0.0, contrast: 1.0, saturation: 1.0, effect: super::media::EffectPreset::None, effect_intensity: 1.0,
+            lift: [0.0; 3], gamma: [0.0; 3], gain: [0.0; 3], title: String::new(), title_size: 64,
+            transition_in: true, transition_duration: 0.5,
+        }
+    }
+
+    #[test]
+    fn split_clip_at_scales_source_offset_by_speed_and_rejects_edges() {
+        let clip = speed_test_clip(10.0, 2.0, 4.0, 2.0);
+        let (left, right) = split_clip_at(&clip, 12.0, 99).unwrap();
+        assert_eq!(left.duration, 2.0);
+        assert_eq!(right.start, 12.0);
+        assert_eq!(right.source_in, 6.0);
+        assert_eq!(right.duration, 2.0);
+        assert_eq!(right.id, 99);
+        assert!(!right.transition_in);
+        assert!(split_clip_at(&clip, 10.01, 99).is_none());
+        assert!(split_clip_at(&clip, 13.99, 99).is_none());
+        assert!(split_clip_at(&clip, 15.0, 99).is_none());
+    }
+
+    #[test]
+    fn trimmed_start_at_scales_source_offset_by_speed() {
+        let clip = speed_test_clip(0.0, 1.0, 4.0, 0.5);
+        let (cut, source_in, duration) = trimmed_start_at(&clip, 1.0).unwrap();
+        assert_eq!((cut, source_in, duration), (1.0, 1.5, 3.0));
+        assert!(trimmed_start_at(&clip, 0.01).is_none());
+        assert!(trimmed_start_at(&clip, 3.99).is_none());
+    }
+
+    #[test]
+    fn drag_trim_start_uses_speed_and_never_inverts_clamp_bounds() {
+        let (start, source_in, duration) = drag_trim_start_values(5.0, 3.0, 4.0, 2.0, 0.5);
+        assert_eq!((start, source_in, duration), (5.5, 4.0, 3.5));
+        let (start, source_in, duration) = drag_trim_start_values(5.0, 3.0, 4.0, 2.0, -10.0);
+        assert_eq!((start, source_in, duration), (3.5, 0.0, 5.5));
+        let (_, _, duration) = drag_trim_start_values(0.0, 0.0, 0.03, 1.0, -1.0);
+        assert_eq!(duration, 0.05);
+    }
+
+    #[test]
+    fn drag_trim_end_limits_duration_by_remaining_source_at_speed() {
+        let (_, _, duration) = drag_trim_end_values(0.0, 3.0, 4.0, 2.0, 10.0, 1.0);
+        assert_eq!(duration, 3.5);
+        let (_, _, duration) = drag_trim_end_values(0.0, 3.0, 2.0, 2.0, 10.0, 1.0);
+        assert_eq!(duration, 3.0);
+        let (_, _, duration) = drag_trim_end_values(0.0, 3.0, 2.0, 1.0, 10.0, f64::NAN);
+        assert_eq!(duration, 2.0);
+    }
+
+    #[test]
+    fn source_start_trim_keeps_source_end_at_speed() {
+        assert_eq!(source_start_trim(2.0, 3.0, 2.0, 1.0), (1.0, 3.5));
+        assert_eq!(source_start_trim(2.0, 3.0, 1.0, 4.0), (4.0, 1.0));
+        let (start, duration) = source_start_trim(2.0, 3.0, 2.0, 100.0);
+        assert!(start <= 7.9 && duration >= 0.05);
+    }
+
+    #[test]
+    fn retimed_duration_keeps_source_span_and_caps_it() {
+        assert_eq!(retimed_duration(4.0, 1.0, 2.0, 100.0), 2.0);
+        assert_eq!(retimed_duration(4.0, 1.0, 0.5, 100.0), 8.0);
+        assert_eq!(retimed_duration(4.0, 2.0, 1.0, 5.0), 5.0);
+        assert_eq!(retimed_duration(4.0, 1.0, f64::NAN, 100.0), 4.0);
+        assert_eq!(retimed_duration(4.0, 0.0, 2.0, 100.0), 2.0);
+    }
+
+    fn import_test_asset(has_video: bool, has_audio: bool) -> Media {
+        Media { id: 7, path: PathBuf::from("imported.mp4"), duration: 12.0, width: 1920, height: 1080, fps: 30.0, has_video, has_audio, favorite: false }
+    }
+
+    #[test]
+    fn added_media_clips_links_audio_and_mutes_embedded_sound() {
+        let asset = import_test_asset(true, true);
+        let clips = added_media_clips(&asset, 0, 3.0, 1.0, 4.0, 1, 1, 10);
+        assert_eq!(clips.len(), 2);
+        assert_eq!((clips[0].id, clips[0].track, clips[0].volume), (10, 0, 0.0));
+        assert_eq!((clips[1].id, clips[1].track, clips[1].volume), (11, 1, 1.0));
+        assert_eq!((clips[1].start, clips[1].source_in, clips[1].duration), (3.0, 1.0, 4.0));
+        assert!(linked_audio_clip(&clips, &clips[0], 1).is_some());
+    }
+
+    #[test]
+    fn added_media_clips_without_audio_track_or_sound_stays_single() {
+        let video_only = import_test_asset(true, false);
+        let clips = added_media_clips(&video_only, 0, 0.0, 0.0, 5.0, 1, 1, 10);
+        assert_eq!(clips.len(), 1);
+        assert_eq!(clips[0].volume, 1.0);
+        let av = import_test_asset(true, true);
+        let clips = added_media_clips(&av, 0, 0.0, 0.0, 5.0, 1, 0, 10);
+        assert_eq!(clips.len(), 1);
+        assert_eq!(clips[0].volume, 1.0);
+        let audio_only = import_test_asset(false, true);
+        let clips = added_media_clips(&audio_only, 1, 0.0, 0.0, 5.0, 1, 1, 10);
+        assert_eq!(clips.len(), 1);
+        assert_eq!(clips[0].track, 1);
+    }
+
+    #[test]
+    fn linked_audio_clip_ignores_self_and_unrelated_clips() {
+        let asset = import_test_asset(true, true);
+        let clips = added_media_clips(&asset, 0, 3.0, 1.0, 4.0, 1, 1, 10);
+        assert!(linked_audio_clip(&clips, &clips[1], 1).is_none());
+        let mut other = clips.clone();
+        other[1].duration = 2.0;
+        assert!(linked_audio_clip(&other, &other[0], 1).is_none());
+    }
+
+    #[test]
+    fn waveform_clip_uv_maps_the_visible_source_range() {
+        let clip = speed_test_clip(0.0, 10.0, 5.0, 2.0);
+        assert_eq!(waveform_clip_uv(&clip, 100.0), (0.1, 0.2));
+        let clip = speed_test_clip(0.0, 0.0, 25.0, 1.0);
+        assert_eq!(waveform_clip_uv(&clip, 100.0), (0.0, 0.25));
+        assert_eq!(waveform_clip_uv(&clip, 0.0), (0.0, 1.0));
+        let clip = speed_test_clip(0.0, 90.0, 25.0, 1.0);
+        assert_eq!(waveform_clip_uv(&clip, 100.0), (0.9, 1.0));
     }
 
     #[test]
