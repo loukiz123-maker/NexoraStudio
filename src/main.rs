@@ -560,8 +560,8 @@ fn draw_external_drop_overlay(ctx: &egui::Context, editor: bool) {
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("external-drop-overlay")));
     painter.rect_filled(screen, 0.0, Color32::from_black_alpha(185));
     painter.rect_stroke(screen.shrink(20.0), 18.0, Stroke::new(4.0_f32, Color32::from_rgb(64, 230, 172)), egui::StrokeKind::Inside);
-    let hint = if editor { "📥 Отпустите файлы для импорта; над таймлайном — чтобы вставить клип" } else { "📥 Перетащите проект, видео или аудио сюда" };
-    painter.text(screen.center(), Align2::CENTER_CENTER, hint, FontId::proportional(24.0), Color32::from_rgb(148, 255, 219));
+    let hint = if editor { format!("{} Отпустите файлы для импорта; над таймлайном — чтобы вставить клип", icons::DOWNLOAD_SIMPLE) } else { format!("{} Перетащите проект, видео или аудио сюда", icons::DOWNLOAD_SIMPLE) };
+    painter.text(screen.center(), Align2::CENTER_CENTER, hint.as_str(), FontId::proportional(24.0), Color32::from_rgb(148, 255, 219));
 }
 
 fn default_video_tracks() -> usize { 1 }
@@ -1237,20 +1237,20 @@ impl KadrixApp {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("KS").size(28.0).strong().color(Color32::from_rgb(100,195,173)));
                 ui.vertical(|ui| {
-                    ui.heading("🏠 Мои проекты");
+                    ui.heading(format!("{} Мои проекты", icons::HOUSE));
                     ui.label(egui::RichText::new("Рабочее пространство NexoraStudio").color(Color32::from_gray(155)));
                 });
             });
             ui.add_space(22.0);
             ui.horizontal(|ui| {
-                if ui.add_sized([300.0, 58.0], egui::Button::new(egui::RichText::new("➕ Создать новый проект").size(18.0).strong()).fill(Color32::from_rgb(42,113,96))).clicked() {
+                if ui.add_sized([300.0, 58.0], egui::Button::new(egui::RichText::new(format!("{} Создать новый проект", icons::PLUS)).size(18.0).strong()).fill(Color32::from_rgb(42,113,96))).clicked() {
                     self.create_project_name = "Новый проект".into(); self.create_project_open = true;
                 }
-                if ui.add_sized([310.0, 58.0], egui::Button::new(egui::RichText::new("📂 Открыть проект с диска…").size(16.0))).clicked() { self.open_project(); }
+                if ui.add_sized([310.0, 58.0], egui::Button::new(egui::RichText::new(format!("{} Открыть проект с диска…", icons::FOLDER_OPEN)).size(16.0))).clicked() { self.open_project(); }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(egui::RichText::new(projects_directory().display().to_string()).size(11.0).color(Color32::from_gray(140)))
                         .on_hover_text("По умолчанию проекты хранятся в ~/KadrixProjects");
-                    if ui.small_button("📁 Открыть папку").clicked() {
+                    if ui.small_button(format!("{} Открыть папку", icons::FOLDER)).clicked() {
                         let folder = projects_directory();
                         let _ = std::fs::create_dir_all(&folder);
                         reveal_in_file_manager(&folder);
@@ -1322,12 +1322,12 @@ impl KadrixApp {
                                     }
                                     ui.add_space(5.0);
                                     ui.horizontal(|ui| {
-                                        if ui.button("▶ Открыть").clicked() { self.open_project_path(card.path.clone()); }
-                                        if ui.button("📋 Дублировать").clicked() && card.problem.is_none() { self.duplicate_project(&card.path); }
+                                        if ui.button(format!("{} Открыть", icons::PLAY)).clicked() { self.open_project_path(card.path.clone()); }
+                                        if ui.button(format!("{} Дублировать", icons::COPY)).clicked() && card.problem.is_none() { self.duplicate_project(&card.path); }
                                     });
                                     ui.horizontal(|ui| {
-                                        if ui.button("✏ Переименовать").clicked() && card.problem.is_none() { self.rename_value = card.name.clone(); self.rename_project = Some(card.path.clone()); }
-                                        if ui.button("🗑 Удалить").clicked() && card.problem.is_none() { self.delete_project = Some(card.path.clone()); }
+                                        if ui.button(format!("{} Переименовать", icons::PENCIL_SIMPLE)).clicked() && card.problem.is_none() { self.rename_value = card.name.clone(); self.rename_project = Some(card.path.clone()); }
+                                        if ui.button(format!("{} Удалить", icons::TRASH)).clicked() && card.problem.is_none() { self.delete_project = Some(card.path.clone()); }
                                     });
                                 });
                             }
@@ -1669,7 +1669,7 @@ impl KadrixApp {
                                 if ui.button("Удалить клип · Delete").clicked() { self.delete_selected(); ui.close_menu(); }
                                 if ui.button("Удалить со сдвигом · Shift+Delete").clicked() { self.ripple_delete_selected(); ui.close_menu(); }
                                 ui.separator();
-                                if ui.button(if self.snapping { "✓ Привязка включена · N" } else { "Привязка выключена · N" }).clicked() { self.snapping = !self.snapping; ui.close_menu(); }
+                                if ui.button(if self.snapping { format!("{} Привязка включена · N", icons::CHECK) } else { "Привязка выключена · N".to_string() }).clicked() { self.snapping = !self.snapping; ui.close_menu(); }
                                 if ui.button("Вписать таймлайн · Shift+Z").clicked() {
                                     self.timeline_offset = 0.0;
                                     let duration = self.timeline_duration().max(1.0);
@@ -1724,7 +1724,7 @@ impl KadrixApp {
                         },
                     );
                     ui.menu_button(
-                        egui::RichText::new("⚙  Настройки").size(13.5).strong().color(Color32::from_rgb(203, 206, 215)),
+                        egui::RichText::new(format!("{}  Настройки", icons::GEAR)).size(13.5).strong().color(Color32::from_rgb(203, 206, 215)),
                         |ui| {
                             if ui.button("Горячие клавиши…").clicked() { self.settings_window_open = true; ui.close_menu(); }
                             if ui.button("Рабочее пространство и масштаб…").clicked() { self.settings_window_open = true; ui.close_menu(); }
@@ -1781,7 +1781,7 @@ impl KadrixApp {
         });
         ui.horizontal(|ui| {
             if ui.selectable_label(!self.browser_tab, "Библиотека").clicked() { self.browser_tab = false; }
-            if ui.selectable_label(self.browser_tab, "📁 Проводник").clicked() { self.browser_tab = true; }
+            if ui.selectable_label(self.browser_tab, format!("{} Проводник", icons::FOLDER)).clicked() { self.browser_tab = true; }
         });
         if !self.browser_tab {
             egui::ComboBox::from_id_salt("material-category")
@@ -1796,10 +1796,10 @@ impl KadrixApp {
         if self.browser_tab {
             ui.horizontal_wrapped(|ui| {
                 for (label, folder) in [
-                    ("🏠 Домой", std::env::var_os("HOME").map(PathBuf::from)),
-                    ("🎬 Видео", dirs_video()), ("📥 Загрузки", dirs_downloads()),
-                    ("🎵 Музыка", dirs_music()), ("🖼 Изображения", dirs_pictures()),
-                    ("🚀 Nexora Media", Some(projects_root())),
+                    (format!("{} Домой", icons::HOUSE), std::env::var_os("HOME").map(PathBuf::from)),
+                    (format!("{} Видео", icons::VIDEO_CAMERA), dirs_video()), (format!("{} Загрузки", icons::DOWNLOAD_SIMPLE), dirs_downloads()),
+                    (format!("{} Музыка", icons::MUSIC_NOTES), dirs_music()), (format!("{} Изображения", icons::IMAGE), dirs_pictures()),
+                    (format!("{} Nexora Media", icons::ROCKET), Some(projects_root())),
                 ] {
                     if let Some(folder) = folder { if ui.small_button(label).clicked() { self.open_browser_folder(folder); } }
                 }
@@ -1887,7 +1887,7 @@ impl KadrixApp {
                 ui.colored_label(Color32::from_rgb(97, 209, 231), "Отпустите, чтобы импортировать файлы");
             }
             if visible_count == 0 {
-                ui.label(if category == MaterialCategory::Favorites { "Избранных файлов пока нет — нажмите ☆ на карточке материала." } else if self.media.is_empty() { "Выберите файлы или папку для фонового импорта. Исходники останутся на диске." } else { "В этой категории нет подходящих материалов." });
+                ui.label(if category == MaterialCategory::Favorites { "Избранных файлов пока нет — нажмите иконку звезды на карточке материала." } else if self.media.is_empty() { "Выберите файлы или папку для фонового импорта. Исходники останутся на диске." } else { "В этой категории нет подходящих материалов." });
             }
             egui::ScrollArea::vertical().id_salt("project_media").show(ui, |ui| {
             let ids: Vec<u64> = self.media.iter().filter(|asset| {
@@ -1919,7 +1919,7 @@ impl KadrixApp {
                 let tracks = format!("{} Видео   {} Аудио", if asset.has_video { icons::CHECK } else { icons::MINUS }, if asset.has_audio { icons::CHECK } else { icons::MINUS });
                 ui.painter().text(Pos2::new(info_x, card.top() + 50.0), Align2::LEFT_CENTER, tracks, FontId::proportional(9.0), Color32::from_gray(155));
                 let favorite_rect = Rect::from_min_size(Pos2::new(card.right() - 32.0, card.top() + 4.0), Vec2::new(25.0, 24.0));
-                if ui.put(favorite_rect, egui::Button::new(if asset.favorite { "★" } else { "☆" })).on_hover_text(if asset.favorite { "Убрать из избранного" } else { "Добавить в избранное" }).clicked() {
+                if ui.put(favorite_rect, egui::Button::new(egui::RichText::new(icons::STAR).color(if asset.favorite { Color32::from_rgb(245, 197, 66) } else { Color32::from_gray(150) }))).on_hover_text(if asset.favorite { "Убрать из избранного" } else { "Добавить в избранное" }).clicked() {
                     if let Some(item) = self.media.iter_mut().find(|item| item.id == id) { item.favorite = !item.favorite; }
                     self.project_dirty = true;
                 }
