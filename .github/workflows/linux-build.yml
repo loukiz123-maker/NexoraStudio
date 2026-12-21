@@ -17,6 +17,24 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - name: Install rustfmt
+        run: rustup component add rustfmt
+      - name: Generate rustfmt patch (manual dispatch only, temporary)
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          cargo fmt --all
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git diff -- src/main.rs src/media.rs src/user_settings.rs > /tmp/rustfmt.patch
+          wc -c /tmp/rustfmt.patch
+      - name: Upload rustfmt patch
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: rustfmt-patch
+          path: /tmp/rustfmt.patch
+          if-no-files-found: warn
+      - name: Check formatting
+        run: cargo fmt --all -- --check
       - name: Install native GUI build dependencies
         run: |
           sudo apt-get update
