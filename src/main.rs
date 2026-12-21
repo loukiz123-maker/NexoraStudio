@@ -1806,6 +1806,7 @@ impl KadrixApp {
             ui.label(egui::RichText::new(self.browser_path.display().to_string()).size(9.0).color(Color32::from_gray(135)));
             egui::ScrollArea::vertical().id_salt("folder_browser").max_height(280.0).show(ui, |ui| {
                 let entries = self.browser_entries.clone();
+                let shown = entries.len();
                 for entry in entries {
                     let label = if entry.is_dir { format!("{}  {}", icons::FOLDER, entry.name) } else { format!("{}  {}", icons::FILE, entry.name) };
                     let response = ui.allocate_response(Vec2::new(ui.available_width(), 24.0), Sense::click_and_drag());
@@ -1828,15 +1829,22 @@ impl KadrixApp {
                         if is_media_path(&entry.path) && ui.button("Импортировать в проект").clicked() { self.probe_paths(vec![entry.path.clone()]); ui.close_menu(); }
                     });
                 }
+                if let Some(hint) = browser_empty_hint(&self.browser_path, shown, self.browser_scan_in_flight) {
+                    ui.label(egui::RichText::new(hint).size(10.0).color(Color32::from_gray(165)));
+                }
             });
         } else {
             ui.label(egui::RichText::new(self.browser_path.display().to_string()).size(9.0).color(Color32::from_gray(135)));
             egui::ScrollArea::vertical().id_salt("folder_browser").max_height(150.0).show(ui, |ui| {
                 let entries = self.browser_entries.clone();
+                let shown = entries.len();
                 for entry in entries {
                     let label = if entry.is_dir { format!("{}  {}", icons::FOLDER, entry.name) } else { format!("{}  {}", icons::FILE, entry.name) };
                     let response = ui.selectable_label(false, label);
                     if response.clicked() { if entry.is_dir { self.open_browser_folder(entry.path.clone()); } else if is_media_path(&entry.path) { self.probe_paths(vec![entry.path.clone()]); } }
+                }
+                if let Some(hint) = browser_empty_hint(&self.browser_path, shown, self.browser_scan_in_flight) {
+                    ui.label(egui::RichText::new(hint).size(10.0).color(Color32::from_gray(165)));
                 }
             });
         }
@@ -2222,7 +2230,9 @@ impl KadrixApp {
     }
 
     fn choose_browser_folder(&mut self) {
-        if let Some(path) = rfd::FileDialog::new().pick_folder() { self.open_browser_folder(path); }
+        let mut dialog = rfd::FileDialog::new();
+        if self.browser_path.is_dir() { dialog = dialog.set_directory(&self.browser_path); }
+        if let Some(path) = dialog.pick_folder() { self.open_browser_folder(path); }
     }
 
     fn request_thumbnail(&mut self, id: u64, path: PathBuf, duration: f64) {
@@ -3351,8 +3361,11 @@ impl KadrixApp {
     fn choose_media(&self) {
         let tx = self.events_tx.clone();
         let repaint = self.repaint_context.clone();
+        let start_dir = self.browser_path.clone();
         thread::spawn(move || {
-            let paths = rfd::FileDialog::new()
+            let mut dialog = rfd::FileDialog::new();
+            if start_dir.is_dir() { dialog = dialog.set_directory(&start_dir); }
+            let paths = dialog
                 .add_filter("Видео и аудио", &["mp4", "mov", "mkv", "webm", "avi", "mpeg", "mpg", "m4v", "mp3", "wav", "flac", "aac", "m4a", "ogg", "opus"])
                 .pick_files();
             if let Some(paths) = paths { let _ = tx.send(AppEvent::Files(paths)); }
@@ -3363,8 +3376,11 @@ impl KadrixApp {
     fn choose_media_folder(&self) {
         let tx = self.events_tx.clone();
         let repaint = self.repaint_context.clone();
+        let start_dir = self.browser_path.clone();
         thread::spawn(move || {
-            if let Some(path) = rfd::FileDialog::new().pick_folder() { let _ = tx.send(AppEvent::ImportMediaFolder(path)); }
+            let mut dialog = rfd::FileDialog::new();
+            if start_dir.is_dir() { dialog = dialog.set_directory(&start_dir); }
+            if let Some(path) = dialog.pick_folder() { let _ = tx.send(AppEvent::ImportMediaFolder(path)); }
             wake_gui(&repaint);
         });
     }
@@ -4262,12 +4278,50 @@ fn project_preset_label(index: usize) -> &'static str {
     ["16:9 YouTube · 1920×1080", "16:9 4K UHD · 3840×2160", "9:16 Shorts / Reels / TikTok · 1080×1920", "1:1 Квадрат · 1080×1080"].get(index).copied().unwrap_or("16:9 YouTube · 1920×1080")
 }
 
-fn dirs_music() -> Option<PathBuf> { std::env::var_os("HOME").map(PathBuf::from).map(|home| home.join("Music")) }
-fn dirs_pictures() -> Option<PathBuf> { std::env::var_os("HOME").map(PathBuf::from).map(|home| home.join("Pictures")) }
+/// Разрешение стандартной пользовательской папки через XDG user-dirs.dirs
+/// (с учётом XDG_CONFIG_HOME; при изолированных HOME/XDG путь остаётся
+/// внутри изолированного окружения — чужие каталоги не подменяются).
+/// Fallback без файла конфигурации — классическое $HOME/<Name>.
+fn user_dir(key: &str, fallback_name: &str) -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from)?;
+    if let Some(dirs) = xdg_user_dirs(&home) {
+        if let Some(dir) = dirs.get(key) { return Some(dir.clone()); }
+    }
+    Some(home.join(fallback_name))
+}
+
+fn xdg_user_dirs(home: &Path) -> Option<HashMap<String, PathBuf>> {
+    let config_home = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|path| path.is_absolute())
+        .unwrap_or_else(|| home.join(".config"));
+    let content = std::fs::read_to_string(config_home.join("user-dirs.dirs")).ok()?;
+    Some(parse_xdg_user_dirs(&content, Some(home)))
+}
+
+/// Чистый парсер user-dirs.dirs: кавычки, $HOME-префикс, пробелы и
+/// не-ASCII в значениях; комментарии и посторонние строки игнорируются.
+fn parse_xdg_user_dirs(content: &str, home: Option<&Path>) -> HashMap<String, PathBuf> {
+    let mut dirs = HashMap::new();
+    for line in content.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') { continue; }
+        let Some((key, value)) = line.split_once('=') else { continue; };
+        let key = key.trim();
+        if !key.starts_with("XDG_") || !key.ends_with("_DIR") { continue; }
+        let mut value = value.trim().trim_matches('"').to_string();
+        if let Some(rest) = value.strip_prefix("$HOME") {
+            if let Some(home) = home { value = format!("{}{rest}", home.display()); }
+        }
+        if !value.is_empty() { dirs.insert(key.to_string(), PathBuf::from(value)); }
+    }
+    dirs
+}
+
+fn dirs_music() -> Option<PathBuf> { user_dir("XDG_MUSIC_DIR", "Music") }
+fn dirs_pictures() -> Option<PathBuf> { user_dir("XDG_PICTURES_DIR", "Pictures") }
 fn projects_root() -> PathBuf { std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join("KadrixProjects") }
 
-fn dirs_video() -> Option<PathBuf> { std::env::var_os("HOME").map(PathBuf::from).map(|home| home.join("Videos")) }
-fn dirs_downloads() -> Option<PathBuf> { std::env::var_os("HOME").map(PathBuf::from).map(|home| home.join("Downloads")) }
+fn dirs_video() -> Option<PathBuf> { user_dir("XDG_VIDEOS_DIR", "Videos") }
+fn dirs_downloads() -> Option<PathBuf> { user_dir("XDG_DOWNLOAD_DIR", "Downloads") }
 
 fn save_dropped_bytes(name: String, bytes: &[u8]) -> PathBuf {
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -4324,6 +4378,22 @@ fn collect_media_files(root: &Path, limit: usize) -> Vec<PathBuf> {
     let mut budget = 4096;
     if root.is_dir() && limit > 0 { visit(root, 0, limit.min(64), &mut budget, &mut files); }
     files
+}
+
+/// Подсказка для пустого списка браузера: различает отсутствующую папку,
+/// не-папку, нечитаемую папку и пустую (или без медиа) — вместо молча
+/// пустой области. Путь всегда виден в интерфейсе над списком.
+fn browser_empty_hint(path: &Path, entry_count: usize, scan_in_flight: bool) -> Option<String> {
+    if entry_count > 0 || scan_in_flight { return None; }
+    if !path.exists() {
+        Some(format!("Папка не существует: {}\nВ тестовом/изолированном окружении HOME и XDG могут указывать на временный каталог — это ожидаемо, личные файлы не затрагиваются. Выберите папку кнопкой «Открыть папку».", path.display()))
+    } else if !path.is_dir() {
+        Some(format!("Это не папка: {}", path.display()))
+    } else if std::fs::read_dir(path).is_err() {
+        Some(format!("Не удалось прочитать папку (нет доступа): {}", path.display()))
+    } else {
+        Some("В этой папке нет медиафайлов (показаны только папки и медиа). Выберите другую папку или перетащите в окно файлы для импорта.".into())
+    }
 }
 
 fn scan_folder(path: &Path) -> Vec<BrowserEntry> {
@@ -4438,7 +4508,7 @@ fn main() -> eframe::Result<()> {
 
 #[cfg(test)]
 mod project_tests {
-    use super::{added_media_clips, collect_media_files, counterpart_source_start_values, counterpart_trim_end_keep, counterpart_trimmed_start_values, destination_must_be_confirmed, drag_trim_end_values, drag_trim_start_values, format_timecode, ambiguous_link_error, link_group_issues, linked_counterpart, linked_delete_ids, linked_drag_candidate, linked_partner_lookup, looks_like_project_file, next_marker_number, read_project_document, retimed_duration, retimed_pair_durations, shift_audio_tracks_for_video_insertion, source_start_trim, split_clip_at, split_clip_with_linked, timeline_lane_height, timeline_time_at_x, timeline_x_at_time, timeline_thumbnail_bucket, timeline_thumbnail_index, trimmed_start_at, v1_clip_conflicts, waveform_clip_uv, Clip, DragMode, DragSnapshot, KadrixApp, Media, PartnerLookup, ProjectDocument, TimelineMarker, Workspace};
+    use super::{added_media_clips, collect_media_files, counterpart_source_start_values, counterpart_trim_end_keep, counterpart_trimmed_start_values, destination_must_be_confirmed, drag_trim_end_values, drag_trim_start_values, format_timecode, ambiguous_link_error, link_group_issues, linked_counterpart, linked_delete_ids, linked_drag_candidate, linked_partner_lookup, browser_empty_hint, looks_like_project_file, next_marker_number, parse_xdg_user_dirs, read_project_document, retimed_duration, retimed_pair_durations, shift_audio_tracks_for_video_insertion, source_start_trim, split_clip_at, split_clip_with_linked, timeline_lane_height, timeline_time_at_x, timeline_x_at_time, timeline_thumbnail_bucket, timeline_thumbnail_index, trimmed_start_at, v1_clip_conflicts, waveform_clip_uv, Clip, DragMode, DragSnapshot, KadrixApp, Media, PartnerLookup, ProjectDocument, TimelineMarker, Workspace};
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -5118,6 +5188,36 @@ mod project_tests {
         app.playhead = 1.0;
         app.split_selected();
         assert_eq!(app.clips.len(), 2);
+    }
+
+    #[test]
+    fn xdg_user_dirs_parse_quoted_spaces_home_and_non_ascii() {
+        let content = "# виртуалка\nXDG_DOWNLOAD_DIR=\"$HOME/Загрузки с пробелом\"\nXDG_VIDEOS_DIR=\"/mnt/media/Видео\"\nXDG_MUSIC_DIR=$HOME/Music\nNOT_A_DIR=1\n";
+        let home = PathBuf::from("/home/tester");
+        let dirs = parse_xdg_user_dirs(content, Some(&home));
+        assert_eq!(dirs.get("XDG_DOWNLOAD_DIR"), Some(&PathBuf::from("/home/tester/Загрузки с пробелом")));
+        assert_eq!(dirs.get("XDG_VIDEOS_DIR"), Some(&PathBuf::from("/mnt/media/Видео")));
+        assert_eq!(dirs.get("XDG_MUSIC_DIR"), Some(&PathBuf::from("/home/tester/Music")));
+        assert!(!dirs.contains_key("NOT_A_DIR"));
+        // Без HOME префикс $HOME не раскрывается, но запись не теряется.
+        let dirs = parse_xdg_user_dirs(content, None);
+        assert_eq!(dirs.get("XDG_MUSIC_DIR"), Some(&PathBuf::from("$HOME/Music")));
+    }
+
+    #[test]
+    fn browser_empty_hint_distinguishes_missing_file_and_empty_states() {
+        let root = temp_project_path().with_extension("пустая папка");
+        std::fs::create_dir_all(&root).unwrap();
+        let hint = browser_empty_hint(&root, 0, false).unwrap();
+        assert!(hint.contains("нет медиафайлов"));
+        assert!(browser_empty_hint(&root, 3, false).is_none());
+        assert!(browser_empty_hint(&root, 0, true).is_none());
+        let missing = root.join("нет такой папки");
+        assert!(browser_empty_hint(&missing, 0, false).unwrap().contains("не существует"));
+        let file = root.join("файл.txt");
+        std::fs::write(&file, b"x").unwrap();
+        assert!(browser_empty_hint(&file, 0, false).unwrap().contains("не папка"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

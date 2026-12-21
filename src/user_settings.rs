@@ -40,7 +40,7 @@ pub struct EditorSettings {
     pub show_media_panel: bool,
     #[serde(default = "default_inspector")]
     pub show_inspector: bool,
-    #[serde(default)]
+    #[serde(default = "default_single_viewer")]
     pub single_viewer: bool,
     #[serde(default = "default_swap_side_panels")]
     pub swap_side_panels: bool,
@@ -73,7 +73,7 @@ impl Default for EditorSettings {
             version: settings_version(),
             show_media_panel: true,
             show_inspector: true,
-            single_viewer: false,
+            single_viewer: true,
             swap_side_panels: default_swap_side_panels(),
             dock_layout_json: None,
             timeline_height: default_timeline_height(),
@@ -93,7 +93,7 @@ impl EditorSettings {
     pub fn reset_layout(&mut self) {
         self.show_media_panel = true;
         self.show_inspector = true;
-        self.single_viewer = false;
+        self.single_viewer = true;
         self.swap_side_panels = default_swap_side_panels();
         self.dock_layout_json = None;
         self.timeline_height = default_timeline_height();
@@ -273,6 +273,7 @@ fn settings_version() -> u32 { 2 }
 fn legacy_settings_version() -> u32 { 1 }
 fn default_media_panel() -> bool { true }
 fn default_inspector() -> bool { true }
+fn default_single_viewer() -> bool { true }
 fn default_swap_side_panels() -> bool { false }
 fn default_timeline_height() -> f32 { 270.0 }
 fn default_media_width() -> f32 { 280.0 }
@@ -362,6 +363,26 @@ mod tests {
         assert_eq!(settings.ui_scale, 1.0);
         assert_eq!(settings.active_workspace, "Color");
         assert_eq!(settings.shortcuts[0].key, "F");
+    }
+
+    #[test]
+    fn single_viewer_defaults_on_but_saved_choice_wins() {
+        assert!(EditorSettings::default().single_viewer);
+        let mut reset = EditorSettings { single_viewer: false, ..EditorSettings::default() };
+        reset.reset_layout();
+        assert!(reset.single_viewer);
+        // Файл без поля single_viewer (старые настройки) -> новый default.
+        let path = temp_path();
+        std::fs::write(&path, r#"{"version":1,"active_workspace":"Edit"}"#).unwrap();
+        let loaded = load(&path).unwrap();
+        assert!(loaded.single_viewer);
+        let _ = std::fs::remove_file(path);
+        // Явно сохранённый выбор «два монитора» НЕ перезаписывается.
+        let path = temp_path();
+        std::fs::write(&path, r#"{"version":2,"single_viewer":false}"#).unwrap();
+        let loaded = load(&path).unwrap();
+        assert!(!loaded.single_viewer);
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]
