@@ -11631,6 +11631,7 @@ mod project_tests {
 
     #[test]
     fn bundled_noto_sans_loads_and_is_first_proportional_font() {
+        use eframe::egui;
         let data = egui::FontData::from_static(super::NOTO_SANS);
         assert!(data.load().is_ok(), "bundled Noto Sans must parse");
         let fonts = super::bundled_font_definitions();
