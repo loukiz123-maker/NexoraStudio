@@ -1586,6 +1586,8 @@ struct KadrixApp {
     playing: bool,
     last_tick: Instant,
     playhead: f64,
+    loop_playback: bool,
+    viewer_timecode_text: String,
     playback_clip_ids: Vec<u64>,
     playback_audio_clip_ids: Vec<u64>,
     playback_stop: Option<Arc<AtomicBool>>,
@@ -1897,6 +1899,8 @@ impl Default for KadrixApp {
             playing: false,
             last_tick: Instant::now(),
             playhead: 0.0,
+            loop_playback: false,
+            viewer_timecode_text: String::new(),
             playback_clip_ids: Vec::new(),
             playback_audio_clip_ids: Vec::new(),
             playback_stop: None,
@@ -5677,16 +5681,56 @@ impl KadrixApp {
                 self.project_dirty = true;
                 self.seek_timeline();
             }
+            let loop_button = ui
+                .add_sized(
+                    [42.0, 34.0],
+                    egui::Button::new(icons::REPEAT).fill(if self.loop_playback {
+                        theme::ACCENT
+                    } else {
+                        Color32::TRANSPARENT
+                    }),
+                )
+                .on_hover_text("Зацикленное воспроизведение монтажа");
+            if loop_button.clicked() {
+                self.loop_playback = !self.loop_playback;
+            }
+            let timecode_response = ui.add(
+                egui::TextEdit::singleline(&mut self.viewer_timecode_text)
+                    .desired_width(112.0)
+                    .font(egui::FontId::monospace(13.0)),
+            );
+            if !timecode_response.has_focus() {
+                self.viewer_timecode_text = format_timecode(self.playhead, self.fps);
+            } else if timecode_response.lost_focus()
+                && ui.input(|input| input.key_pressed(egui::Key::Enter))
+            {
+                match parse_timecode_input(
+                    &self.viewer_timecode_text,
+                    self.fps,
+                    self.playhead,
+                    self.timeline_duration(),
+                ) {
+                    Some(target) => {
+                        self.stop_playback();
+                        self.playhead = target;
+                        self.project_dirty = true;
+                        self.seek_timeline();
+                    }
+                    None => {
+                        self.status =
+                            "Время: HH:MM:SS:FF, кадры числом или +N/-N кадров.".into();
+                    }
+                }
+            }
             ui.label(
                 egui::RichText::new(format!(
-                    "{} / {}",
-                    format_timecode(self.playhead, self.fps),
+                    "/ {}",
                     format_timecode(self.timeline_duration(), self.fps)
                 ))
                 .monospace()
                 .strong(),
             )
-            .on_hover_text("Текущее время / длительность монтажа");
+            .on_hover_text("Длительность монтажа");
         });
         ui.separator();
 
@@ -8868,6 +8912,14 @@ impl KadrixApp {
                 .duration_since(self.last_tick)
                 .as_secs_f64()
                 .clamp(0.0, 1.0);
+            let duration = self.timeline_duration();
+            if self.loop_playback && duration > 0.0 && self.playhead >= duration {
+                self.playhead %= duration;
+                self.timeline_offset = 0.0;
+                self.playback_clip_ids.clear();
+                self.playback_audio_clip_ids.clear();
+                self.start_playback_for_cursor();
+            }
             self.project_dirty = true;
             if self.playhead > self.timeline_offset + 35.0 {
                 self.timeline_offset = self.playhead - 30.0;
@@ -10002,6 +10054,67 @@ fn format_timecode(seconds: f64, fps: u32) -> String {
     )
 }
 
+/// Разбор пользовательского ввода таймкода вьювера Program.
+/// Поддерживается: `HH:MM:SS:FF` (старшие части можно опускать), голое число
+/// группами по две цифры справа (FF, SS, MM, HH), `+N`/`-N` — сдвиг в кадрах
+/// от текущего времени. Результат ограничивается `[0, duration]`.
+fn parse_timecode_input(input: &str, fps: u32, current: f64, duration: f64) -> Option<f64> {
+    let fps = fps.max(1) as i64;
+    let text = input.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let relative_sign = if text.starts_with('-') { -1.0 } else { 1.0 };
+    let relative_rest = text.strip_prefix('+').or_else(|| text.strip_prefix('-'));
+    let absolute_frames = |fields: [i64; 4]| -> Option<i64> {
+        let [hours, minutes, secs, frames] = fields;
+        if minutes > 59 || secs > 59 || frames >= fps {
+            return None;
+        }
+        Some((hours * 3600 + minutes * 60 + secs) * fps + frames)
+    };
+    let seconds = if let Some(rest) = relative_rest {
+        if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let frames: i64 = rest.parse().ok()?;
+        current + relative_sign * frames as f64 / fps as f64
+    } else if text.contains(':') {
+        let parts: Vec<&str> = text.split(':').collect();
+        if parts.is_empty() || parts.len() > 4 {
+            return None;
+        }
+        let mut fields = [0i64; 4];
+        for (index, part) in parts.iter().enumerate() {
+            if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            fields[3 - (parts.len() - 1 - index)] = part.parse().ok()?;
+        }
+        absolute_frames(fields)? as f64 / fps as f64
+    } else {
+        if !text.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let mut fields = [0i64; 4];
+        let mut rest = text;
+        for field in fields.iter_mut().rev() {
+            if rest.is_empty() {
+                break;
+            }
+            let take = rest.len().min(2);
+            let (group, tail) = rest.split_at(rest.len() - take);
+            *field = tail.parse().ok()?;
+            rest = group;
+        }
+        if !rest.is_empty() {
+            return None;
+        }
+        absolute_frames(fields)? as f64 / fps as f64
+    };
+    Some(seconds.clamp(0.0, duration.max(0.0)))
+}
+
 const NOTO_SANS: &[u8] = include_bytes!("../assets/fonts/NotoSans-Regular.ttf");
 
 /// Шрифты приложения: Noto Sans (OFL, кириллица) первым в пропорциональном
@@ -10326,6 +10439,26 @@ mod project_tests {
     fn timecode_uses_the_project_frame_rate() {
         assert_eq!(format_timecode(61.5, 30), "00:01:01:15");
         assert_eq!(format_timecode(1.0, 24), "00:00:01:00");
+    }
+
+    #[test]
+    fn timecode_input_parses_absolute_relative_and_rejects_invalid() {
+        use super::parse_timecode_input;
+        let frames = |input: &str, current: f64| {
+            parse_timecode_input(input, 25, current, 600.0).map(|s| (s * 25.0).round() as i64)
+        };
+        assert_eq!(frames("1000", 0.0), Some(250));
+        assert_eq!(frames("00:01:00:12", 0.0), Some(1512));
+        assert_eq!(frames("01:12", 0.0), Some(37));
+        assert_eq!(frames("12", 0.0), Some(12));
+        assert_eq!(frames("+12", 5.0), Some(137));
+        assert_eq!(frames("-5", 5.0), Some(120));
+        assert_eq!(frames("00:00:00:25", 0.0), None);
+        assert_eq!(frames("abc", 0.0), None);
+        assert_eq!(frames("", 0.0), None);
+        assert_eq!(frames("23595924", 0.0), Some(15000));
+        assert_eq!(frames("+99999", 0.0), Some(15000));
+        assert_eq!(frames("-99999", 0.0), Some(0));
     }
 
     #[test]
