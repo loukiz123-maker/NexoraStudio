@@ -2662,6 +2662,18 @@ impl KadrixApp {
             else { "Выберите видео в медиатеке слева" }
         });
         let timeline_hint = self.timeline_preview_error.as_deref().unwrap_or(timeline_hint);
+        // Чёрный кадр в Program не должен маскироваться под норму:
+        // - в gap устаревший чёрный кадр (например, после паузы посреди
+        //   пустого участка) сбрасываем, чтобы показалась подсказка выше;
+        // - при активных видеоклипах под курсором — предупреждающий оверлей.
+        let program_frame_black = !self.playing && self.timeline_rgba.as_deref().is_some_and(media::frame_is_effectively_black);
+        if program_frame_black && !active_video_online {
+            self.timeline_texture = None;
+            self.timeline_rgba = None;
+        }
+        let program_black_overlay: Option<(&str, u32)> = if program_frame_black && active_video_online {
+            Some(("Чёрный кадр при активных видеоклипах под курсором: проверьте позицию курсора и доступность исходников (ошибки FFmpeg — в статус-строке)", 12))
+        } else { None };
         let source_total = source_media.as_ref().map(|asset| asset.duration).unwrap_or(0.0);
         let source_title = format!("ИСТОЧНИК · {} / {}", format_duration(self.source_playhead), format_duration(source_total));
         let program_title = format!("МОНТАЖ / PROGRAM · {} / {}", format_timecode(self.playhead, self.fps), format_timecode(self.timeline_duration(), self.fps));
@@ -2671,12 +2683,12 @@ impl KadrixApp {
             if dual_view {
                 ui.columns(2, |columns| {
                     self.preview_panel(&mut columns[0], &source_title, self.source_texture.as_ref(), source_hint, None, None);
-                    self.preview_panel(&mut columns[1], &program_title, self.timeline_texture.as_ref(), timeline_hint, None, None);
+                    self.preview_panel(&mut columns[1], &program_title, self.timeline_texture.as_ref(), timeline_hint, program_black_overlay, None);
                 });
             } else {
                 match self.active_preview {
                     PreviewTarget::Source => self.preview_panel(ui, &source_title, self.source_texture.as_ref(), source_hint, None, None),
-                    PreviewTarget::Timeline => self.preview_panel(ui, &program_title, self.timeline_texture.as_ref(), timeline_hint, None, None),
+                    PreviewTarget::Timeline => self.preview_panel(ui, &program_title, self.timeline_texture.as_ref(), timeline_hint, program_black_overlay, None),
                 }
             }
         });

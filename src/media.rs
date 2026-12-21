@@ -491,6 +491,22 @@ pub fn compose_preview_frame(layers: &[PreviewLayer]) -> Result<Vec<u8>, String>
     Ok(output.stdout)
 }
 
+/// Кадр практически чёрный: выборочная средняя люминесценция RGB < 8/255.
+/// Пустой или неверного размера буфер чёрным не считается (неизвестно).
+pub fn frame_is_effectively_black(rgba: &[u8]) -> bool {
+    if rgba.is_empty() || rgba.len() % 4 != 0 { return false; }
+    let stride = 4 * 97;
+    let mut sum = 0u64;
+    let mut count = 0u64;
+    let mut i = 0usize;
+    while i + 2 < rgba.len() {
+        sum += (rgba[i] as u64 * 299 + rgba[i + 1] as u64 * 587 + rgba[i + 2] as u64 * 114) / 1000;
+        count += 1;
+        i += stride;
+    }
+    count > 0 && sum / count < 8
+}
+
 pub fn start_playback_decoder(
     layers: Vec<PreviewLayer>,
     duration: f64,
@@ -728,6 +744,21 @@ mod tests {
         let reloaded: Clip = serde_json::from_str(&resaved).unwrap();
         assert_eq!(reloaded.link_group, None);
         assert_eq!((reloaded.id, reloaded.duration), (5, 2.0));
+    }
+
+    #[test]
+    fn frame_blackness_detects_black_frames() {
+        let black = [0u8, 0, 0, 255].repeat(200 * 200);
+        assert!(super::frame_is_effectively_black(&black));
+        let white = [255u8, 255, 255, 255].repeat(200 * 200);
+        assert!(!super::frame_is_effectively_black(&white));
+        let dim = [12u8, 12, 12, 255].repeat(200 * 200);
+        assert!(!super::frame_is_effectively_black(&dim));
+        assert!(!super::frame_is_effectively_black(&[]));
+        assert!(!super::frame_is_effectively_black(&[0, 0, 0]));
+        let mut mixed = [0u8, 0, 0, 255].repeat(200 * 200);
+        for px in mixed.chunks_exact_mut(4).skip(100 * 200) { px[0] = 255; px[1] = 255; px[2] = 255; }
+        assert!(!super::frame_is_effectively_black(&mixed));
     }
 
     fn test_clip(id: u64, track: usize, start: f64, media_id: u64) -> Clip {
