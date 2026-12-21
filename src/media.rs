@@ -144,6 +144,11 @@ pub struct Clip {
     pub transition_in: bool,
     #[serde(default = "default_transition_duration")]
     pub transition_duration: f64,
+    /// Группа связанной пары видео↔аудио: клипы с одинаковым link_group на
+    /// противоположных сторонах редактируются вместе. None — не связан;
+    /// старые проекты без поля загружаются как несвязанные.
+    #[serde(default)]
+    pub link_group: Option<u64>,
 }
 
 fn default_transition_duration() -> f64 { 0.5 }
@@ -675,13 +680,25 @@ mod tests {
         assert_eq!(escape_filter_path("/tmp/a:b,c\\d'e.txt"), "/tmp/a\\:b\\,c\\\\d\\'e.txt");
     }
 
+    #[test]
+    fn clip_link_group_round_trips_through_json() {
+        let mut clip = test_clip(3, 0, 0.0, 9);
+        assert_eq!(clip.link_group, None);
+        clip.link_group = Some(3);
+        let json = serde_json::to_string(&clip).unwrap();
+        assert!(json.contains("\"link_group\":3"));
+        let reloaded: Clip = serde_json::from_str(&json).unwrap();
+        assert_eq!(reloaded.link_group, Some(3));
+        assert_eq!(reloaded.id, 3);
+    }
+
     fn test_clip(id: u64, track: usize, start: f64, media_id: u64) -> Clip {
         Clip {
             id, media_id, track, start, source_in: 0.0, duration: 2.0, speed: 1.0,
             volume: 1.0, scale: 1.0, transform_x: 0.0, transform_y: 0.0,
             rotation: 0.0, brightness: 0.0, contrast: 1.0, saturation: 1.0, effect: EffectPreset::None, effect_intensity: 1.0,
             lift: [0.0; 3], gamma: [0.0; 3], gain: [0.0; 3], title: String::new(), title_size: 64,
-            transition_in: false, transition_duration: 0.5,
+            transition_in: false, transition_duration: 0.5, link_group: None,
         }
     }
 
@@ -699,6 +716,7 @@ mod tests {
         let json = r#"{"id":1,"media_id":2,"track":0,"start":0.0,"source_in":0.0,"duration":2.0,"speed":1.0,"volume":1.0,"scale":1.0,"transform_x":0.0,"transform_y":0.0,"rotation":0.0,"brightness":0.0,"contrast":1.0,"saturation":1.0,"lift":[0.0,0.0,0.0],"gamma":[0.0,0.0,0.0],"gain":[0.0,0.0,0.0],"title":"","title_size":64}"#;
         let clip: Clip = serde_json::from_str(json).unwrap();
         assert!(!clip.transition_in);
+        assert_eq!(clip.link_group, None);
         assert_eq!(clip.transition_duration, 0.5);
         assert_eq!(clip.effect, EffectPreset::None);
         assert_eq!(clip.effect_intensity, 1.0);

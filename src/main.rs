@@ -244,7 +244,7 @@ fn added_media_clips(asset: &Media, track: usize, start: f64, source_in: f64, du
         rotation: 0.0, brightness: 0.0, contrast: 1.0, saturation: 1.0,
         effect: media::EffectPreset::None, effect_intensity: 1.0,
         lift: [0.0; 3], gamma: [0.0; 3], gain: [0.0; 3], title: String::new(), title_size: 64,
-        transition_in: false, transition_duration: 0.5,
+        transition_in: false, transition_duration: 0.5, link_group: None,
     };
     let link_audio = asset.has_video && asset.has_audio && track < video_tracks && audio_tracks > 0;
     if link_audio { video.volume = 0.0; }
@@ -2034,7 +2034,7 @@ impl KadrixApp {
                 speed: 1.0, volume: 1.0, scale: 1.0, transform_x: 0.0, transform_y: 0.0, rotation: 0.0,
                 brightness: 0.0, contrast: 1.0, saturation: 1.0, effect: media::EffectPreset::None, effect_intensity: 1.0,
                 lift: [0.0; 3], gamma: [0.0; 3], gain: [0.0; 3], title: String::new(), title_size: 64,
-                transition_in: false, transition_duration: 0.5,
+                transition_in: false, transition_duration: 0.5, link_group: None,
             };
             let fps = if asset.fps.is_finite() && asset.fps >= 1.0 { asset.fps.round().min(60.0) as u32 } else { 24 };
             let generation = self.source_generation.fetch_add(1, Ordering::AcqRel) + 1;
@@ -4060,7 +4060,7 @@ mod project_tests {
             volume: 1.0, scale: 1.0, transform_x: 0.0, transform_y: 0.0, rotation: 0.0,
             brightness: 0.0, contrast: 1.0, saturation: 1.0, effect: super::media::EffectPreset::None, effect_intensity: 1.0,
             lift: [0.0; 3], gamma: [0.0; 3], gain: [0.0; 3], title: String::new(), title_size: 64,
-            transition_in: false, transition_duration: 0.5,
+            transition_in: false, transition_duration: 0.5, link_group: None,
         };
         let clips = [clip];
         assert!(!v1_clip_conflicts(&clips, 2, 0.0, 2.0));
@@ -4104,7 +4104,7 @@ mod project_tests {
             volume: 1.0, scale: 1.0, transform_x: 0.0, transform_y: 0.0, rotation: 0.0,
             brightness: 0.1, contrast: 1.1, saturation: 0.9, effect: super::media::EffectPreset::Vintage, effect_intensity: 0.7,
             lift: [0.0; 3], gamma: [0.0; 3], gain: [0.0; 3], title: String::new(), title_size: 64,
-            transition_in: true, transition_duration: 0.75,
+            transition_in: true, transition_duration: 0.75, link_group: None,
         };
         let project = ProjectDocument {
             version: 4, name: "Material round trip".into(), media: vec![asset], clips: vec![clip], markers: Vec::new(),
@@ -4196,7 +4196,7 @@ mod project_tests {
             id, media_id: id, track, start: 0.0, source_in: 0.0, duration: 1.0, speed: 1.0,
             volume: 1.0, scale: 1.0, transform_x: 0.0, transform_y: 0.0, rotation: 0.0,
             brightness: 0.0, contrast: 1.0, saturation: 1.0, effect: super::media::EffectPreset::None, effect_intensity: 1.0, lift: [0.0; 3], gamma: [0.0; 3], gain: [0.0; 3],
-            title: String::new(), title_size: 64, transition_in: false, transition_duration: 0.5,
+            title: String::new(), title_size: 64, transition_in: false, transition_duration: 0.5, link_group: None,
         };
         let mut clips = vec![make_clip(1, 0), make_clip(2, 1), make_clip(3, 2), make_clip(4, 4)];
         shift_audio_tracks_for_video_insertion(&mut clips, 1, 2);
@@ -4224,7 +4224,7 @@ mod project_tests {
             volume: 1.0, scale: 1.0, transform_x: 0.0, transform_y: 0.0, rotation: 0.0,
             brightness: 0.0, contrast: 1.0, saturation: 1.0, effect: super::media::EffectPreset::None, effect_intensity: 1.0,
             lift: [0.0; 3], gamma: [0.0; 3], gain: [0.0; 3], title: String::new(), title_size: 64,
-            transition_in: true, transition_duration: 0.5,
+            transition_in: true, transition_duration: 0.5, link_group: None,
         }
     }
 
