@@ -3920,6 +3920,9 @@ impl KadrixApp {
                         DragMode::Move => (moved_start, drag.source_in, drag.duration),
                         DragMode::TrimStart => drag_trim_start_values(drag.start, drag.source_in, drag.duration, current.speed, delta),
                         DragMode::TrimEnd => drag_trim_end_values(drag.start, drag.source_in, drag.duration, current.speed, source_duration, delta),
+                        // Сюда попадают только Move/Trim (см. фильтр выше);
+                        // Roll/Slip/Slide обслуживаются baseline-блоком.
+                        DragMode::Roll | DragMode::Slip | DragMode::Slide => (drag.start, drag.source_in, drag.duration),
                     };
                     if target_track == 0 && v1_clip_conflicts(&self.clips, drag.clip_id, candidate_start, candidate_duration) {
                         self.status = "Эта позиция недоступна: клипы V1 не могут перекрываться. Переместите указатель в свободное место или на V2/V3.".into();
