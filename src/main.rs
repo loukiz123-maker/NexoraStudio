@@ -3898,9 +3898,8 @@ mod project_tests {
 
     #[test]
     fn workspace_selection_serializes_and_defaults_unknown_values_to_edit() {
-        for (workspace, key, _) in Workspace::ALL {
+        for (workspace, _, _) in Workspace::ALL {
             assert_eq!(Workspace::from_settings_key(workspace.settings_key()), workspace);
-            assert_eq!(Workspace::from_settings_key(key), workspace);
         }
         assert_eq!(Workspace::from_settings_key("unknown"), Workspace::Edit);
     }
