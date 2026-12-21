@@ -5717,8 +5717,7 @@ impl KadrixApp {
                         self.seek_timeline();
                     }
                     None => {
-                        self.status =
-                            "Время: HH:MM:SS:FF, кадры числом или +N/-N кадров.".into();
+                        self.status = "Время: HH:MM:SS:FF, кадры числом или +N/-N кадров.".into();
                     }
                 }
             }
