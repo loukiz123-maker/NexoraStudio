@@ -259,22 +259,68 @@ fn added_media_clips(asset: &Media, track: usize, start: f64, source_in: f64, du
     clips
 }
 
-/// Связанный партнёр клипа: единственный клип с тем же link_group на
-/// противоположной стороне (видео↔аудио). Связь определяется только явным
-/// полем link_group — без него (старые проекты) партнёра нет, ничего не
-/// угадываем. Неоднозначная группа (ручная правка JSON: два кандидата на
-/// противоположной стороне) — тоже None: пару вслепую не трогаем.
-fn linked_counterpart<'a>(clips: &'a [Clip], clip: &Clip, video_tracks: usize) -> Option<&'a Clip> {
-    let group = clip.link_group?;
+/// Состояние поиска партнёра по группе связи.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PartnerLookup {
+    /// Явной группы нет или партнёра нет (осиротевшая группа).
+    None,
+    /// Ровно один партнёр на противоположной стороне.
+    One(u64),
+    /// Несколько кандидатов на противоположной стороне: группа повреждена.
+    Ambiguous,
+}
+
+/// Поиск партнёра СТРОГО по явному link_group. Без поля группы партнёра нет —
+/// мы никогда не угадываем связи между клипами, в том числе при загрузке
+/// старых проектов: там клипы остаются несвязанными.
+fn linked_partner_lookup(clips: &[Clip], clip: &Clip, video_tracks: usize) -> PartnerLookup {
+    let Some(group) = clip.link_group else { return PartnerLookup::None; };
     let clip_is_video = clip.track < video_tracks;
-    let mut found: Option<&Clip> = None;
+    let mut found: Option<u64> = None;
     for candidate in clips {
         if candidate.id == clip.id || candidate.link_group != Some(group) { continue; }
         if (candidate.track < video_tracks) == clip_is_video { continue; }
-        if found.is_some() { return None; }
-        found = Some(candidate);
+        if found.is_some() { return PartnerLookup::Ambiguous; }
+        found = Some(candidate.id);
     }
-    found
+    match found { Some(id) => PartnerLookup::One(id), None => PartnerLookup::None }
+}
+
+/// Связанный партнёр клипа: единственный клип с тем же link_group на
+/// противоположной стороне (видео↔аудио). Неоднозначная группа — тоже None;
+/// операции редактирования при этом блокируются через ambiguous_link_error,
+/// а не применяют правку только к одному клипу молча.
+fn linked_counterpart<'a>(clips: &'a [Clip], clip: &Clip, video_tracks: usize) -> Option<&'a Clip> {
+    match linked_partner_lookup(clips, clip, video_tracks) {
+        PartnerLookup::One(id) => clips.iter().find(|candidate| candidate.id == id),
+        _ => None,
+    }
+}
+
+/// Ошибка для редактирования клипа с неоднозначной группой связи.
+/// Такие группы не чиним молча: парные операции над ними запрещены до
+/// явного разрыва связи (unlink остаётся доступным всегда).
+fn ambiguous_link_error(clips: &[Clip], clip: &Clip, video_tracks: usize) -> Option<String> {
+    if linked_partner_lookup(clips, clip, video_tracks) == PartnerLookup::Ambiguous {
+        Some("Группа связи повреждена: несколько клипов претендуют на роль связанного партнёра этого клипа. Редактирование заблокировано, чтобы не нарушить синхронизацию незаметно. Разорвите связь (меню клипа) или исправьте проект вручную.".into())
+    } else { None }
+}
+
+/// Подсчёт проблемных групп для предупреждения при загрузке (только
+/// информация в статус-строку; загрузка ничего не исправляет и не меняет):
+/// (число клипов с группой без партнёра, число неоднозначных групп).
+fn link_group_issues(clips: &[Clip], video_tracks: usize) -> (usize, usize) {
+    let mut orphaned = 0usize;
+    let mut ambiguous_groups: Vec<u64> = Vec::new();
+    for clip in clips {
+        let Some(group) = clip.link_group else { continue; };
+        match linked_partner_lookup(clips, clip, video_tracks) {
+            PartnerLookup::None => orphaned += 1,
+            PartnerLookup::Ambiguous => { if !ambiguous_groups.contains(&group) { ambiguous_groups.push(group); } }
+            PartnerLookup::One(_) => {}
+        }
+    }
+    (orphaned, ambiguous_groups.len())
 }
 
 /// Q: новые (source_in, duration) партнёра при обрезке начала в момент at.
@@ -360,40 +406,6 @@ fn linked_delete_ids(clips: &[Clip], clip: &Clip, video_tracks: usize) -> Vec<u6
     let mut ids = vec![clip.id];
     if let Some(partner) = linked_counterpart(clips, clip, video_tracks) { ids.push(partner.id); }
     ids
-}
-
-/// Миграция проектов прежнего формата (без link_group), где редактор сам
-/// создавал пары «видео+аудио»: восстанавливаем связь ТОЛЬКО для точного
-/// взаимно-однозначного совпадения параметров с отпечатком нашей пары
-/// (видео-сторона приглушена: volume == 0). Неоднозначные совпадения и
-/// клипы без этого отпечатка не трогаем. Возвращает число восстановленных пар.
-fn migrate_legacy_links(clips: &mut [Clip], video_tracks: usize) -> usize {
-    fn same_range(a: &Clip, b: &Clip) -> bool {
-        a.media_id == b.media_id && a.start == b.start && a.source_in == b.source_in && a.duration == b.duration && a.speed == b.speed
-    }
-    let mut restored = 0usize;
-    for i in 0..clips.len() {
-        if clips[i].link_group.is_some() || clips[i].track >= video_tracks || clips[i].volume != 0.0 { continue; }
-        let mut candidate: Option<usize> = None;
-        let mut ambiguous = false;
-        for j in 0..clips.len() {
-            if clips[j].link_group.is_some() || clips[j].track < video_tracks { continue; }
-            if same_range(&clips[i], &clips[j]) {
-                if candidate.is_some() { ambiguous = true; break; }
-                candidate = Some(j);
-            }
-        }
-        let Some(j) = candidate.filter(|_| !ambiguous) else { continue; };
-        let video_matches = clips.iter().filter(|clip| {
-            clip.link_group.is_none() && clip.track < video_tracks && clip.volume == 0.0 && same_range(clip, &clips[j])
-        }).count();
-        if video_matches != 1 { continue; }
-        let group = clips[i].id;
-        clips[i].link_group = Some(group);
-        clips[j].link_group = Some(group);
-        restored += 1;
-    }
-    restored
 }
 
 /// Снапшот клипа в начале drag: партнёр пересчитывается абсолютно от него
@@ -1088,8 +1100,11 @@ impl KadrixApp {
                             let thumbnails: Vec<(u64, PathBuf, f64)> = self.media.iter().filter(|asset| asset.has_video && asset.path.exists()).map(|asset| (asset.id, asset.path.clone(), asset.duration)).collect();
                             for (id, path, duration) in thumbnails.into_iter().take(MAX_THUMBNAILS) { self.request_thumbnail(id, path, duration); }
                             self.next_id = self.media.iter().map(|asset| asset.id).chain(self.clips.iter().map(|clip| clip.id)).max().unwrap_or(0).saturating_add(1);
-                            let restored_links = migrate_legacy_links(&mut self.clips, self.video_tracks);
-                            if restored_links > 0 { self.project_dirty = true; }
+                            // Загрузка НЕ связывает клипы автоматически: без явного
+                            // link_group клипы остаются несвязанными, проект не
+                            // помечается изменённым. Только предупреждаем о
+                            // повреждённых группах в статус-строке ниже.
+                            let (orphaned_links, ambiguous_links) = link_group_issues(&self.clips, self.video_tracks);
                             self.playhead = project.playhead.max(0.0);
                             self.selected_media = self.media.iter().find(|asset| asset.path.exists()).map(|asset| asset.id);
                             self.selected_clip = self.clips.iter().find(|clip| clip.track == 0).map(|clip| clip.id);
@@ -1100,7 +1115,8 @@ impl KadrixApp {
                             }
                             self.seek_timeline();
                             self.status = if self.missing_media.is_empty() { "Проект загружен.".into() } else { format!("Проект открыт. Не найдены исходники: {}. Выберите их заново.", self.missing_media.len()) };
-                            if restored_links > 0 { self.status = format!("{} Восстановлено связанных пар видео/аудио из формата прежних версий: {}. Проект помечен изменённым — сохраните его, чтобы закрепить связи.", self.status, restored_links); }
+                            if orphaned_links > 0 { self.status = format!("{} Клипов с группой связи без пары: {} — они ни с чем не связаны; файл проекта не изменён.", self.status, orphaned_links); }
+                            if ambiguous_links > 0 { self.status = format!("{} Повреждённых групп связи (несколько партнёров): {} — редактирование таких клипов заблокировано до разрыва связи.", self.status, ambiguous_links); }
                             if !self.pending_import_after_open.is_empty() {
                                 let imports = std::mem::take(&mut self.pending_import_after_open);
                                 self.probe_paths(imports);
@@ -2041,6 +2057,7 @@ impl KadrixApp {
 
     fn duplicate_clip(&mut self, id: u64) {
         let Some(original) = self.clips.iter().find(|clip| clip.id == id).cloned() else { return; };
+        if let Some(error) = self.ambiguous_link_error_for(&original) { self.status = error; return; }
         let partner = linked_counterpart(&self.clips, &original, self.video_tracks).cloned();
         let mut duplicate = original.clone();
         duplicate.id = self.next_id;
@@ -2099,6 +2116,7 @@ impl KadrixApp {
             self.status = "У этого видеоклипа уже есть связанный аудиоклип: отдельное дублирующее аудио не создаётся. Разорвать пару можно пунктом «Разорвать связь» в меню клипа.".into();
             return;
         }
+        if let Some(error) = self.ambiguous_link_error_for(&clip) { self.status = error; return; }
         self.remember_edit();
         let mut audio_clip = clip.clone();
         audio_clip.id = self.next_id;
@@ -2114,6 +2132,13 @@ impl KadrixApp {
         self.status = "Аудио отсоединено на дорожку A1 и связано с видео: перемещение, триммы, разрезание и скорость применяются к паре. Встроенный звук видео отключён; отменить можно через Undo.".into();
     }
 
+    /// Блокировка правок клипа с неоднозначной группой связи (см.
+    /// ambiguous_link_error). Unlink сознательно НЕ проверяется так — это
+    /// легальный выход из повреждённого состояния.
+    fn ambiguous_link_error_for(&self, clip: &Clip) -> Option<String> {
+        ambiguous_link_error(&self.clips, clip, self.video_tracks)
+    }
+
     /// Смена скорости клипа и его связанного партнёра одним действием:
     /// либо оба меняются под одной записью undo, либо отказ с причиной.
     fn apply_clip_speed(&mut self, id: u64, new_speed: f64, coalesce: bool) -> Result<(), String> {
@@ -2121,6 +2146,7 @@ impl KadrixApp {
         let clip = self.clips[index].clone();
         let partner = linked_counterpart(&self.clips, &clip, self.video_tracks).cloned();
         let media_duration = |media_id: u64| self.media.iter().find(|asset| asset.id == media_id).map(|asset| asset.duration).unwrap_or(f64::MAX);
+        if let Some(error) = self.ambiguous_link_error_for(&clip) { return Err(error); }
         let clip_span = (media_duration(clip.media_id) - clip.source_in).max(0.05);
         let partner_span = partner.as_ref().map(|partner| (media_duration(partner.media_id) - partner.source_in).max(0.05)).unwrap_or(0.0);
         let (new_duration, partner_duration) = retimed_pair_durations(&clip, partner.as_ref(), new_speed, clip_span, partner_span)
@@ -2151,6 +2177,7 @@ impl KadrixApp {
         let Some(index) = self.clips.iter().position(|clip| clip.id == id) else { return Err("Клип не найден.".into()); };
         let clip = self.clips[index].clone();
         let (new_source_in, new_duration) = source_start_trim(clip.source_in, clip.duration, clip.speed, target_source_in);
+        if let Some(error) = self.ambiguous_link_error_for(&clip) { return Err(error); }
         let partner = linked_counterpart(&self.clips, &clip, self.video_tracks).cloned();
         let mut partner_values: Option<(f64, f64)> = None;
         if let Some(partner) = &partner {
@@ -3056,22 +3083,26 @@ impl KadrixApp {
                 if clip_rect.contains(pointer) {
                     let dragged = self.clips.iter().find(|clip| clip.id == *clip_id).cloned();
                     if let Some(dragged) = dragged {
-                        self.stop_playback();
-                        self.remember_edit();
-                        self.selected_clip = Some(*clip_id);
-                        let edge = 8.0;
-                        let mode = if pointer.x < clip_rect.left() + edge { DragMode::TrimStart } else if pointer.x > clip_rect.right() - edge { DragMode::TrimEnd } else { DragMode::Move };
-                        let media_duration = |media_id: u64| self.media.iter().find(|asset| asset.id == media_id).map(|asset| asset.duration).unwrap_or(f64::MAX);
-                        let linked = linked_counterpart(&self.clips, &dragged, self.video_tracks).map(|partner| {
-                            (partner.id, DragSnapshot {
-                                start: partner.start, source_in: partner.source_in, duration: partner.duration,
-                                speed: partner.speed, track: partner.track, source_duration: media_duration(partner.media_id),
-                            })
-                        });
-                        self.drag = Some(DragState {
-                            clip_id: *clip_id, mode, pointer_x: pointer.x,
-                            start: dragged.start, source_in: dragged.source_in, duration: dragged.duration, track: dragged.track, linked,
-                        });
+                        if let Some(error) = self.ambiguous_link_error_for(&dragged) {
+                            self.status = error;
+                        } else {
+                            self.stop_playback();
+                            self.remember_edit();
+                            self.selected_clip = Some(*clip_id);
+                            let edge = 8.0;
+                            let mode = if pointer.x < clip_rect.left() + edge { DragMode::TrimStart } else if pointer.x > clip_rect.right() - edge { DragMode::TrimEnd } else { DragMode::Move };
+                            let media_duration = |media_id: u64| self.media.iter().find(|asset| asset.id == media_id).map(|asset| asset.duration).unwrap_or(f64::MAX);
+                            let linked = linked_counterpart(&self.clips, &dragged, self.video_tracks).map(|partner| {
+                                (partner.id, DragSnapshot {
+                                    start: partner.start, source_in: partner.source_in, duration: partner.duration,
+                                    speed: partner.speed, track: partner.track, source_duration: media_duration(partner.media_id),
+                                })
+                            });
+                            self.drag = Some(DragState {
+                                clip_id: *clip_id, mode, pointer_x: pointer.x,
+                                start: dragged.start, source_in: dragged.source_in, duration: dragged.duration, track: dragged.track, linked,
+                            });
+                        }
                     }
                 }
             }
@@ -3660,6 +3691,7 @@ impl KadrixApp {
         let Some(id) = self.selected_clip else { return; };
         let Some(clip) = self.clips.iter().find(|clip| clip.id == id).cloned() else { return; };
         let has_partner = linked_counterpart(&self.clips, &clip, self.video_tracks).is_some();
+        if let Some(error) = self.ambiguous_link_error_for(&clip) { self.status = error; return; }
         let Some(outcome) = split_clip_with_linked(&self.clips, id, self.playhead, self.next_id, self.video_tracks) else {
             self.status = if has_partner {
                 "Курсор должен находиться внутри обоих связанных клипов.".into()
@@ -3680,6 +3712,7 @@ impl KadrixApp {
         let Some(id) = self.selected_clip else { return; };
         let Some(clip) = self.clips.iter().find(|clip| clip.id == id).cloned() else { return; };
         let ids = linked_delete_ids(&self.clips, &clip, self.video_tracks);
+        if let Some(error) = self.ambiguous_link_error_for(&clip) { self.status = error; return; }
         let has_partner = ids.len() > 1;
         self.remember_edit();
         self.clips.retain(|clip| !ids.contains(&clip.id));
@@ -3695,6 +3728,7 @@ impl KadrixApp {
     fn ripple_delete_selected(&mut self) {
         let Some(id) = self.selected_clip else { return; };
         let Some(removed) = self.clips.iter().find(|clip| clip.id == id).cloned() else { return; };
+        if let Some(error) = self.ambiguous_link_error_for(&removed) { self.status = error; return; }
         let partner = linked_counterpart(&self.clips, &removed, self.video_tracks).cloned();
         if let Some(partner) = &partner {
             if (partner.start - removed.start).abs() > 1e-9 || (partner.end() - removed.end()).abs() > 1e-9 {
@@ -3727,6 +3761,7 @@ impl KadrixApp {
             self.status = "Курсор должен находиться внутри клипа для Q.".into();
             return;
         };
+        if let Some(error) = self.ambiguous_link_error_for(&clip) { self.status = error; return; }
         let partner = linked_counterpart(&self.clips, &clip, self.video_tracks).cloned();
         let mut partner_values: Option<(f64, f64)> = None;
         if let Some(partner) = &partner {
@@ -3768,6 +3803,7 @@ impl KadrixApp {
             return;
         }
         let removed_tail = clip.duration - keep;
+        if let Some(error) = self.ambiguous_link_error_for(&clip) { self.status = error; return; }
         let partner = linked_counterpart(&self.clips, &clip, self.video_tracks).cloned();
         let mut partner_keep: Option<f64> = None;
         if let Some(partner) = &partner {
@@ -4402,7 +4438,7 @@ fn main() -> eframe::Result<()> {
 
 #[cfg(test)]
 mod project_tests {
-    use super::{added_media_clips, collect_media_files, counterpart_source_start_values, counterpart_trim_end_keep, counterpart_trimmed_start_values, destination_must_be_confirmed, drag_trim_end_values, drag_trim_start_values, format_timecode, linked_counterpart, linked_delete_ids, linked_drag_candidate, looks_like_project_file, migrate_legacy_links, next_marker_number, read_project_document, retimed_duration, retimed_pair_durations, shift_audio_tracks_for_video_insertion, source_start_trim, split_clip_at, split_clip_with_linked, timeline_lane_height, timeline_time_at_x, timeline_x_at_time, timeline_thumbnail_bucket, timeline_thumbnail_index, trimmed_start_at, v1_clip_conflicts, waveform_clip_uv, Clip, DragMode, DragSnapshot, KadrixApp, Media, ProjectDocument, TimelineMarker, Workspace};
+    use super::{added_media_clips, collect_media_files, counterpart_source_start_values, counterpart_trim_end_keep, counterpart_trimmed_start_values, destination_must_be_confirmed, drag_trim_end_values, drag_trim_start_values, format_timecode, ambiguous_link_error, link_group_issues, linked_counterpart, linked_delete_ids, linked_drag_candidate, linked_partner_lookup, looks_like_project_file, next_marker_number, read_project_document, retimed_duration, retimed_pair_durations, shift_audio_tracks_for_video_insertion, source_start_trim, split_clip_at, split_clip_with_linked, timeline_lane_height, timeline_time_at_x, timeline_x_at_time, timeline_thumbnail_bucket, timeline_thumbnail_index, trimmed_start_at, v1_clip_conflicts, waveform_clip_uv, Clip, DragMode, DragSnapshot, KadrixApp, Media, PartnerLookup, ProjectDocument, TimelineMarker, Workspace};
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -4825,32 +4861,6 @@ mod project_tests {
     }
 
     #[test]
-    fn migrate_legacy_links_restores_only_unambiguous_editor_pairs() {
-        let mut clips = linked_pair_fixture();
-        for clip in clips.iter_mut() { clip.link_group = None; }
-        assert_eq!(migrate_legacy_links(&mut clips, 1), 1);
-        assert_eq!(clips[0].link_group, Some(10));
-        assert_eq!(clips[1].link_group, Some(10));
-        // Неприглушённое видео — не отпечаток нашей пары: не связываем.
-        let mut unmuted = linked_pair_fixture();
-        for clip in unmuted.iter_mut() { clip.link_group = None; }
-        unmuted[0].volume = 1.0;
-        assert_eq!(migrate_legacy_links(&mut unmuted, 1), 0);
-        // Два одинаковых аудиоклипа-кандидата — неоднозначно.
-        let mut ambiguous = linked_pair_fixture();
-        for clip in ambiguous.iter_mut() { clip.link_group = None; }
-        let mut extra_audio = ambiguous[1].clone();
-        extra_audio.id = 12;
-        ambiguous.push(extra_audio);
-        assert_eq!(migrate_legacy_links(&mut ambiguous, 1), 0);
-        // Другой источник — не пара.
-        let mut foreign = linked_pair_fixture();
-        for clip in foreign.iter_mut() { clip.link_group = None; }
-        foreign[1].media_id = 99;
-        assert_eq!(migrate_legacy_links(&mut foreign, 1), 0);
-    }
-
-    #[test]
     fn linked_delete_ids_includes_partner_only_when_linked() {
         let clips = linked_pair_fixture();
         assert_eq!(linked_delete_ids(&clips, &clips[0], 1), vec![10, 11]);
@@ -4883,10 +4893,11 @@ mod project_tests {
         assert_eq!(project.clips.len(), 2);
         assert_eq!(project.clips[0].link_group, None);
         assert_eq!(project.clips[1].link_group, None);
-        // Миграция на загруженном старом проекте восстанавливает именно эту пару.
-        let mut clips = project.clips;
-        assert_eq!(migrate_legacy_links(&mut clips, project.video_tracks), 1);
-        assert_eq!(clips[1].link_group, Some(10));
+        // Никакого автоматического связывания при загрузке: даже попарно
+        // одинаковые клипы остаются несвязанными без явной группы в файле.
+        assert!(linked_counterpart(&project.clips, &project.clips[0], project.video_tracks).is_none());
+        assert!(linked_counterpart(&project.clips, &project.clips[1], project.video_tracks).is_none());
+        assert_eq!(link_group_issues(&project.clips, project.video_tracks), (0, 0));
     }
 
     fn linked_pair_app() -> KadrixApp {
@@ -5044,6 +5055,69 @@ mod project_tests {
         assert_eq!(app.clips.len(), 2);
         assert!(app.undo_stack.is_empty());
         assert!(app.status.contains("обоих связанных"));
+    }
+
+    #[test]
+    fn partner_lookup_distinguishes_linked_orphaned_and_ambiguous() {
+        let clips = linked_pair_fixture();
+        assert_eq!(linked_partner_lookup(&clips, &clips[0], 1), PartnerLookup::One(11));
+        assert_eq!(linked_partner_lookup(&clips, &clips[1], 1), PartnerLookup::One(10));
+        assert!(ambiguous_link_error(&clips, &clips[0], 1).is_none());
+        assert_eq!(link_group_issues(&clips, 1), (0, 0));
+        // Осиротевшая группа: партнёра нет, редактирование не блокируется.
+        let mut orphaned = clips.clone();
+        orphaned.retain(|clip| clip.id != 11);
+        assert_eq!(linked_partner_lookup(&orphaned, &orphaned[0], 1), PartnerLookup::None);
+        assert!(ambiguous_link_error(&orphaned, &orphaned[0], 1).is_none());
+        assert_eq!(link_group_issues(&orphaned, 1), (1, 0));
+        // Неоднозначная группа: два аудиоклипа с той же группой.
+        let mut ambiguous = clips.clone();
+        let mut extra = clips[1].clone();
+        extra.id = 12;
+        ambiguous.push(extra);
+        assert_eq!(linked_partner_lookup(&ambiguous, &ambiguous[0], 1), PartnerLookup::Ambiguous);
+        let error = ambiguous_link_error(&ambiguous, &ambiguous[0], 1).unwrap();
+        assert!(error.contains("несколько клипов претендуют"));
+        assert_eq!(link_group_issues(&ambiguous, 1), (0, 1));
+    }
+
+    #[test]
+    fn ambiguous_group_blocks_edits_until_unlink() {
+        let mut app = linked_pair_app();
+        let mut extra_audio = app.clips[1].clone();
+        extra_audio.id = 12;
+        app.next_id = 13;
+        app.clips.push(extra_audio);
+        app.playhead = 2.0;
+        app.split_selected();
+        assert_eq!(app.clips.len(), 3);
+        assert!(app.undo_stack.is_empty());
+        assert!(app.status.contains("несколько клипов претендуют"));
+        app.delete_selected();
+        assert_eq!(app.clips.len(), 3);
+        assert!(app.apply_clip_speed(10, 2.0, false).is_err());
+        assert!(app.apply_clip_source_start(10, 1.0).is_err());
+        assert!(app.clips.iter().all(|clip| clip.speed == 1.0 && clip.source_in == 0.0));
+        app.duplicate_clip(10);
+        assert_eq!(app.clips.len(), 3);
+        // Unlink — легальный выход: снимает группу со всех трёх клипов,
+        // после чего обычные правки снова работают.
+        app.unlink_clip(10);
+        assert!(app.clips.iter().all(|clip| clip.link_group.is_none()));
+        app.split_selected();
+        assert_eq!(app.clips.len(), 4);
+    }
+
+    #[test]
+    fn orphaned_group_edits_single_clip_without_partner() {
+        let mut app = linked_pair_app();
+        app.clips.retain(|clip| clip.id != 11);
+        // Группа осталась, партнёра нет: правки идут по одному клипу.
+        app.apply_clip_speed(10, 2.0, false).unwrap();
+        assert_eq!((app.clips[0].speed, app.clips[0].duration), (2.0, 2.0));
+        app.playhead = 1.0;
+        app.split_selected();
+        assert_eq!(app.clips.len(), 2);
     }
 
     #[test]

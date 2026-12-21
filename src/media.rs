@@ -146,7 +146,8 @@ pub struct Clip {
     pub transition_duration: f64,
     /// Группа связанной пары видео↔аудио: клипы с одинаковым link_group на
     /// противоположных сторонах редактируются вместе. None — не связан;
-    /// старые проекты без поля загружаются как несвязанные.
+    /// старые проекты без поля загружаются как несвязанные, и приложение
+    /// никогда не угадывает связи при загрузке по похожести клипов.
     #[serde(default)]
     pub link_group: Option<u64>,
 }
@@ -690,6 +691,43 @@ mod tests {
         let reloaded: Clip = serde_json::from_str(&json).unwrap();
         assert_eq!(reloaded.link_group, Some(3));
         assert_eq!(reloaded.id, 3);
+    }
+
+    #[test]
+    fn older_clip_shape_ignores_link_group_and_drops_it_on_resave() {
+        // Симуляция формы Clip в сборке ДО link_group (только обязательные
+        // поля без default). serde игнорирует незнакомое поле при чтении,
+        // но при сохранении оно теряется: round-trip через старую версию
+        // НЕ сохраняет связи — откат не является lossless.
+        #[derive(serde::Serialize, serde::Deserialize)]
+        struct LegacyClip {
+            id: u64,
+            media_id: u64,
+            track: usize,
+            start: f64,
+            source_in: f64,
+            duration: f64,
+            volume: f64,
+            scale: f64,
+            brightness: f64,
+            contrast: f64,
+            saturation: f64,
+            lift: [f64; 3],
+            gamma: [f64; 3],
+            gain: [f64; 3],
+            title: String,
+            title_size: u32,
+        }
+        let mut clip = test_clip(5, 0, 0.0, 9);
+        clip.link_group = Some(5);
+        let json = serde_json::to_string(&clip).unwrap();
+        let legacy: LegacyClip = serde_json::from_str(&json).unwrap();
+        assert_eq!((legacy.id, legacy.start, legacy.duration), (5, 0.0, 2.0));
+        let resaved = serde_json::to_string(&legacy).unwrap();
+        assert!(!resaved.contains("link_group"));
+        let reloaded: Clip = serde_json::from_str(&resaved).unwrap();
+        assert_eq!(reloaded.link_group, None);
+        assert_eq!((reloaded.id, reloaded.duration), (5, 2.0));
     }
 
     fn test_clip(id: u64, track: usize, start: f64, media_id: u64) -> Clip {
