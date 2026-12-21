@@ -34,7 +34,7 @@ pub struct NamedShortcutPreset {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct EditorSettings {
-    #[serde(default = "settings_version")]
+    #[serde(default = "legacy_settings_version")]
     pub version: u32,
     #[serde(default = "default_media_panel")]
     pub show_media_panel: bool,
@@ -42,6 +42,10 @@ pub struct EditorSettings {
     pub show_inspector: bool,
     #[serde(default)]
     pub single_viewer: bool,
+    #[serde(default = "default_swap_side_panels")]
+    pub swap_side_panels: bool,
+    #[serde(default)]
+    pub dock_layout_json: Option<String>,
     #[serde(default = "default_timeline_height")]
     pub timeline_height: f32,
     #[serde(default = "default_media_width")]
@@ -67,6 +71,8 @@ impl Default for EditorSettings {
             show_media_panel: true,
             show_inspector: true,
             single_viewer: false,
+            swap_side_panels: default_swap_side_panels(),
+            dock_layout_json: None,
             timeline_height: default_timeline_height(),
             media_width: default_media_width(),
             inspector_width: default_inspector_width(),
@@ -84,6 +90,8 @@ impl EditorSettings {
         self.show_media_panel = true;
         self.show_inspector = true;
         self.single_viewer = false;
+        self.swap_side_panels = default_swap_side_panels();
+        self.dock_layout_json = None;
         self.timeline_height = default_timeline_height();
         self.media_width = default_media_width();
         self.inspector_width = default_inspector_width();
@@ -213,7 +221,16 @@ pub fn settings_path() -> PathBuf {
 
 pub fn load(path: &Path) -> Result<EditorSettings, String> {
     match std::fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| format!("неверный файл настроек NexoraStudio: {error}")),
+        Ok(bytes) => {
+            let mut settings: EditorSettings = serde_json::from_slice(&bytes)
+                .map_err(|error| format!("неверный файл настроек NexoraStudio: {error}"))?;
+            if settings.version < settings_version() {
+                // Old settings have no dock tree; preserve all existing preferences and workspace keys.
+                settings.dock_layout_json = None;
+                settings.version = settings_version();
+            }
+            Ok(settings)
+        },
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(EditorSettings::default()),
         Err(error) => Err(format!("не удалось прочитать настройки NexoraStudio: {error}")),
     }
@@ -247,9 +264,11 @@ pub fn save(path: &Path, settings: &EditorSettings) -> Result<(), String> {
     Ok(())
 }
 
-fn settings_version() -> u32 { 1 }
+fn settings_version() -> u32 { 2 }
+fn legacy_settings_version() -> u32 { 1 }
 fn default_media_panel() -> bool { true }
 fn default_inspector() -> bool { true }
+fn default_swap_side_panels() -> bool { false }
 fn default_timeline_height() -> f32 { 270.0 }
 fn default_media_width() -> f32 { 280.0 }
 fn default_inspector_width() -> f32 { 290.0 }
@@ -324,12 +343,38 @@ mod tests {
     fn resetting_layout_preserves_shortcuts_and_user_presets() {
         let mut settings = EditorSettings::default();
         settings.show_inspector = false;
+        settings.swap_side_panels = true;
+        settings.dock_layout_json = Some("{\"custom\":true}".into());
         settings.ui_scale = 1.3;
+        settings.active_workspace = "Color".into();
         settings.shortcuts[0].key = "F".into();
         settings.reset_layout();
         assert!(settings.show_media_panel && settings.show_inspector);
+        assert!(!settings.swap_side_panels);
+        assert!(settings.dock_layout_json.is_none());
         assert_eq!(settings.ui_scale, 1.0);
+        assert_eq!(settings.active_workspace, "Color");
         assert_eq!(settings.shortcuts[0].key, "F");
+    }
+
+    #[test]
+    fn docking_migration_preserves_legacy_workspace_and_user_preferences() {
+        let path = temp_path();
+        std::fs::write(&path, r#"{"version":1,"active_workspace":"Media","single_viewer":false,"show_media_panel":false,"show_inspector":false,"ui_scale":1.2,"timeline_height":330.0,"media_width":310.0,"inspector_width":320.0,"shortcuts":[{"command":"save_project","key":"P","ctrl":true}],"custom_shortcut_presets":[{"name":"Mine","bindings":[{"command":"save_project","key":"P","ctrl":true}]}]}"#).unwrap();
+        let settings = load(&path).unwrap();
+        let _ = std::fs::remove_file(path);
+        assert_eq!(settings.version, 2);
+        assert_eq!(settings.active_workspace, "Media");
+        assert!(!settings.single_viewer);
+        assert!(!settings.show_media_panel);
+        assert!(!settings.show_inspector);
+        assert_eq!(settings.ui_scale, 1.2);
+        assert_eq!(settings.timeline_height, 330.0);
+        assert_eq!(settings.media_width, 310.0);
+        assert_eq!(settings.inspector_width, 320.0);
+        assert_eq!(settings.shortcuts[0].key, "P");
+        assert_eq!(settings.custom_shortcut_presets[0].name, "Mine");
+        assert!(settings.dock_layout_json.is_none());
     }
 
     #[test]

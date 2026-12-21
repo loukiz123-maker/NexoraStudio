@@ -13,6 +13,7 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 use eframe::egui::{self, Align, Align2, Color32, FontId, Layout, Pos2, Rect, Sense, Stroke, Vec2};
 use egui_phosphor::regular as icons;
+use egui_dock::{DockArea, DockState, NodeIndex, Style as DockStyle, TabViewer};
 use media::{Clip, ColorGrade, Frame, FrameRequest, FrameRequestQueue, Media, PreviewLayer, PreviewTarget, FRAME_HEIGHT, FRAME_WIDTH, WAVEFORM_HEIGHT, WAVEFORM_WIDTH};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,6 +84,39 @@ impl Workspace {
         (Self::Deliver, icons::EXPORT, "DELIVER"),
         (Self::Photo, icons::FOLDER, "PHOTO"),
     ];
+}
+
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+enum EditorDockTab { Media, Viewer, Timeline, Inspector }
+
+fn default_editor_dock_state(settings: &user_settings::EditorSettings) -> DockState<EditorDockTab> {
+    // Approximate the legacy pixel widths/heights on a 1280×720 logical canvas.
+    // Once the user adjusts a dock, its serialized tree takes precedence.
+    let canvas_width = 1280.0_f32;
+    let canvas_height = 720.0_f32;
+    let media_width = settings.media_width.clamp(200.0, 480.0);
+    let inspector_width = settings.inspector_width.clamp(200.0, 480.0);
+    let timeline_height = settings.timeline_height.clamp(190.0, 480.0);
+    let left_fraction = (media_width / canvas_width).clamp(0.16, 0.36);
+    let remaining_width = (canvas_width - media_width).max(1.0);
+    let center_fraction = ((remaining_width - inspector_width) / remaining_width).clamp(0.50, 0.90);
+    let viewer_fraction = (1.0 - timeline_height / canvas_height).clamp(0.35, 0.78);
+    let mut state = DockState::new(vec![EditorDockTab::Viewer]);
+    let left_tab = if settings.swap_side_panels { EditorDockTab::Inspector } else { EditorDockTab::Media };
+    let right_tab = if settings.swap_side_panels { EditorDockTab::Media } else { EditorDockTab::Inspector };
+    let [main, _left] = state.main_surface_mut().split_left(NodeIndex::root(), left_fraction, vec![left_tab]);
+    let [main, _right] = state.main_surface_mut().split_right(main, center_fraction, vec![right_tab]);
+    let _ = state.main_surface_mut().split_below(main, viewer_fraction, vec![EditorDockTab::Timeline]);
+    state
+}
+
+fn set_dock_tab_visible(state: &mut DockState<EditorDockTab>, tab: EditorDockTab, visible: bool) {
+    match (visible, state.find_tab(&tab)) {
+        (true, None) => state.push_to_focused_leaf(tab),
+        (false, Some(location)) => { state.remove_tab(location); }
+        _ => {}
+    }
 }
 
 #[derive(Clone)]
@@ -259,7 +293,6 @@ struct KadrixApp {
     media_thumbnails: HashMap<u64, Vec<egui::TextureHandle>>,
     timeline_thumbnails: HashMap<(u64, i64), egui::TextureHandle>,
     media_waveforms: HashMap<u64, egui::TextureHandle>,
-    brand_icon: Option<egui::TextureHandle>,
     browser_path: PathBuf,
     browser_entries: Vec<BrowserEntry>,
     browser_tab: bool,
@@ -337,15 +370,53 @@ struct KadrixApp {
     project_load_error: Option<String>,
     project_open_in_flight: bool,
     editor_settings: user_settings::EditorSettings,
+    dock_state: Option<DockState<EditorDockTab>>,
     settings_window_open: bool,
     shortcut_query: String,
     shortcut_capture: Option<(String, Option<usize>)>,
     shortcut_message: String,
     shortcut_preset_name: String,
     editor_settings_dirty: bool,
-    apply_media_width: bool,
-    apply_inspector_width: bool,
     last_settings_save: Instant,
+}
+
+
+struct EditorDockTabViewer<'a> { app: &'a mut KadrixApp }
+
+impl TabViewer for EditorDockTabViewer<'_> {
+    type Tab = EditorDockTab;
+
+    fn title(&mut self, tab: &mut Self::Tab) -> egui::WidgetText {
+        match tab {
+            EditorDockTab::Media => "Медиатека".into(),
+            EditorDockTab::Viewer => "Монитор".into(),
+            EditorDockTab::Timeline => "Таймлайн".into(),
+            EditorDockTab::Inspector => "Инспектор".into(),
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, tab: &mut Self::Tab) {
+        match tab {
+            EditorDockTab::Media => self.app.draw_media_panel_ui(ui),
+            EditorDockTab::Viewer => self.app.draw_viewer_panel_ui(ui),
+            EditorDockTab::Timeline => self.app.draw_timeline_panel_ui(ui),
+            EditorDockTab::Inspector => self.app.draw_inspector_ui(ui),
+        }
+    }
+
+    fn closeable(&mut self, tab: &mut Self::Tab) -> bool {
+        matches!(tab, EditorDockTab::Media | EditorDockTab::Inspector)
+    }
+
+    fn on_close(&mut self, tab: &mut Self::Tab) -> bool {
+        match tab {
+            EditorDockTab::Media => self.app.editor_settings.show_media_panel = false,
+            EditorDockTab::Inspector => self.app.editor_settings.show_inspector = false,
+            _ => return false,
+        }
+        self.app.mark_editor_settings_changed();
+        true
+    }
 }
 
 impl Default for KadrixApp {
@@ -400,12 +471,17 @@ impl Default for KadrixApp {
             Err(error) => (user_settings::EditorSettings::default(), Some(error)),
         };
         let initial_workspace = Workspace::from_settings_key(&editor_settings.active_workspace);
+        let mut dock_state = editor_settings.dock_layout_json.as_deref()
+            .and_then(|layout| serde_json::from_str::<DockState<EditorDockTab>>(layout).ok())
+            .unwrap_or_else(|| default_editor_dock_state(&editor_settings));
+        set_dock_tab_visible(&mut dock_state, EditorDockTab::Media, editor_settings.show_media_panel);
+        set_dock_tab_visible(&mut dock_state, EditorDockTab::Inspector, editor_settings.show_inspector);
         let _ = background_tasks.try_send(BackgroundTask::ScanFolder(browser_path.clone()));
         Self {
             events_tx, events_rx, background_tasks, wake_context, background_shutdown, probing_paths: HashSet::new(), pending_thumbnail_ids: HashSet::new(), thumbnail_waiting: VecDeque::new(), thumbnail_order: VecDeque::new(), pending_timeline_thumbnail_keys: HashSet::new(), failed_timeline_thumbnail_keys: HashSet::new(), timeline_thumbnail_waiting: VecDeque::new(), timeline_thumbnail_order: VecDeque::new(), pending_waveform_ids: HashSet::new(), waveform_waiting: VecDeque::new(), browser_scan_in_flight: true, project_scan_in_flight: false, frame_requests, frame_worker_started: false,
             repaint_context: None, frame_tx, frame_rx,
             source_generation, timeline_generation, media: Vec::new(), clips: Vec::new(), markers: Vec::new(),
-            selected_media: None, selected_clip: None, transition_target: None, source_texture: None, timeline_texture: None, timeline_rgba: None, source_preview_error: None, timeline_preview_error: None, media_thumbnails: HashMap::new(), timeline_thumbnails: HashMap::new(), media_waveforms: HashMap::new(), brand_icon: None,
+            selected_media: None, selected_clip: None, transition_target: None, source_texture: None, timeline_texture: None, timeline_rgba: None, source_preview_error: None, timeline_preview_error: None, media_thumbnails: HashMap::new(), timeline_thumbnails: HashMap::new(), media_waveforms: HashMap::new(),
             browser_path, browser_entries, browser_tab: false, material_category: MaterialCategory::Video, material_search: String::new(), pending_browser_insert: HashMap::new(), pending_drag_path: None, pending_drop_positions: HashMap::new(), timeline_rect: None, pending_import_after_open: Vec::new(), missing_media: Vec::new(), relinking_media: None, source_playhead: 0.0, source_in: 0.0, source_out: 0.0, source_playing: false, source_stop: None, source_decoder: Arc::new(Mutex::new(None)), source_tick: Instant::now(),
             next_id: 1, status: settings_status.unwrap_or_else(|| "Импортируйте видео или аудио из папки либо перетащите файл в окно.".into()),
             workspace: initial_workspace, active_preview: PreviewTarget::Timeline, playing: false, last_tick: Instant::now(), playhead: 0.0,
@@ -415,7 +491,7 @@ impl Default for KadrixApp {
             width: 1920, height: 1080, fps: 24, render_profile: media::RenderProfile::Fast, project_cards: Vec::new(), projects_loaded: false, project_search: String::new(), project_sort: ProjectSort::Date,
             create_project_open: false, create_project_name: "Новый проект".into(), create_preset: 0, create_fps: 24,
             rename_project: None, rename_value: String::new(), delete_project: None, project_load_error: None, project_open_in_flight: false,
-            editor_settings, settings_window_open: false, shortcut_query: String::new(), shortcut_capture: None, shortcut_message: String::new(), shortcut_preset_name: String::new(), editor_settings_dirty: false, apply_media_width: false, apply_inspector_width: false, last_settings_save: Instant::now(),
+            editor_settings, dock_state: Some(dock_state), settings_window_open: false, shortcut_query: String::new(), shortcut_capture: None, shortcut_message: String::new(), shortcut_preset_name: String::new(), editor_settings_dirty: false, last_settings_save: Instant::now(),
         }
     }
 }
@@ -500,13 +576,9 @@ impl eframe::App for KadrixApp {
         self.handle_shortcuts(ctx);
         self.advance_playback();
         self.advance_source_playback();
-        self.draw_toolbar(ctx);
         self.draw_menu_bar(ctx);
         self.draw_editor_settings(ctx);
-        self.draw_workspace_tabs(ctx);
-        if self.editor_settings.show_media_panel { self.draw_media_panel(ctx); }
-        if self.editor_settings.show_inspector { self.draw_inspector(ctx); }
-        self.draw_editor(ctx);
+        self.draw_editor_dock(ctx);
         self.draw_transition_dialog(ctx);
         self.draw_export_overwrite_dialog(ctx);
         self.draw_missing_media_dialog(ctx);
@@ -1096,43 +1168,36 @@ impl KadrixApp {
     }
 
     fn draw_editor_settings(&mut self, ctx: &egui::Context) {
-        egui::TopBottomPanel::top("editor_preferences").exact_height(25.0).show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                if ui.small_button("⚙ Настройки редактора").clicked() { self.settings_window_open = !self.settings_window_open; }
-                ui.label(egui::RichText::new("F1 открывает панель настроек · масштаб и панели сохраняются").small().color(Color32::GRAY));
-            });
-        });
         if !self.settings_window_open { return; }
         let mut open = self.settings_window_open;
         egui::Window::new("Рабочее пространство и горячие клавиши")
             .open(&mut open).default_width(610.0).resizable(true).vscroll(true).show(ctx, |ui| {
                 ui.heading("Интерфейс");
                 let mut changed = false;
-                changed |= ui.checkbox(&mut self.editor_settings.show_media_panel, "Показывать медиатеку").changed();
-                changed |= ui.checkbox(&mut self.editor_settings.show_inspector, "Показывать инспектор").changed();
-                changed |= ui.checkbox(&mut self.editor_settings.single_viewer, "Один viewer (компактный режим)").changed();
+                let mut media_visible = self.dock_state.as_ref().is_some_and(|state| state.find_tab(&EditorDockTab::Media).is_some());
+                if ui.checkbox(&mut media_visible, "Медиатека").changed() {
+                    let state = self.dock_state.get_or_insert_with(|| default_editor_dock_state(&self.editor_settings));
+                    set_dock_tab_visible(state, EditorDockTab::Media, media_visible);
+                    self.editor_settings.show_media_panel = media_visible;
+                    changed = true;
+                }
+                let mut inspector_visible = self.dock_state.as_ref().is_some_and(|state| state.find_tab(&EditorDockTab::Inspector).is_some());
+                if ui.checkbox(&mut inspector_visible, "Инспектор").changed() {
+                    let state = self.dock_state.get_or_insert_with(|| default_editor_dock_state(&self.editor_settings));
+                    set_dock_tab_visible(state, EditorDockTab::Inspector, inspector_visible);
+                    self.editor_settings.show_inspector = inspector_visible;
+                    changed = true;
+                }
+                changed |= ui.checkbox(&mut self.editor_settings.single_viewer, "Один viewer: переключать «Источник» / «Монтаж»").changed();
+                ui.label(egui::RichText::new("Перетаскивайте вкладки, чтобы стыковать панели; вынесите вкладку за область редактора, чтобы сделать её плавающей. Компоновка сохраняется.").small().color(Color32::GRAY));
                 ui.horizontal(|ui| {
                     ui.label("Масштаб интерфейса");
                     changed |= ui.add(egui::Slider::new(&mut self.editor_settings.ui_scale, 0.8..=1.5).show_value(true)).changed();
                 });
-                ui.horizontal(|ui| {
-                    ui.label("Высота таймлайна");
-                    changed |= ui.add(egui::Slider::new(&mut self.editor_settings.timeline_height, 190.0..=480.0).suffix(" px")).changed();
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Ширина медиатеки");
-                    let media_width_changed = ui.add(egui::Slider::new(&mut self.editor_settings.media_width, 220.0..=420.0).suffix(" px")).changed();
-                    let inspector_width_changed = ui.add(egui::Slider::new(&mut self.editor_settings.inspector_width, 220.0..=420.0).suffix(" px")).changed();
-                    changed |= media_width_changed || inspector_width_changed;
-                    self.apply_media_width |= media_width_changed;
-                    self.apply_inspector_width |= inspector_width_changed;
-                    if ui.button("Сбросить компоновку").on_hover_text("Вернуть видимые панели и размеры NexoraStudio").clicked() {
-                        self.editor_settings.reset_layout();
-                        self.apply_media_width = true;
-                        self.apply_inspector_width = true;
-                        changed = true;
-                    }
-                });
+                if ui.button("Сбросить компоновку").on_hover_text("Вернуть исходное расположение и размеры док-панелей").clicked() {
+                    self.reset_editor_layout();
+                    changed = true;
+                }
                 ui.separator();
                 ui.heading("Горячие клавиши");
                 ui.label("DaVinci-inspired — только отдельные привязки к командам NexoraStudio; это не профиль совместимости с Resolve.");
@@ -1223,327 +1288,342 @@ impl KadrixApp {
         }
     }
 
-    fn draw_toolbar(&mut self, ctx: &egui::Context) {
-        egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                if let Some(icon) = &self.brand_icon {
-                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::hover());
-                    ui.painter().image(icon.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
-                }
-                ui.label(egui::RichText::new("NEXORA STUDIO").size(16.0).strong().color(Color32::from_rgb(100, 195, 173)));
-                if ui.button("🏠 Проекты").on_hover_text("Открыть менеджер проектов").clicked() { self.return_to_projects(ctx); }
-                ui.separator();
-                ui.label(&self.project_name);
-                ui.label(egui::RichText::new(if self.saving_project { "Сохранение…" } else if self.project_dirty { "Изменено" } else { "Сохранено" })
-                    .small().color(if self.project_dirty || self.saving_project { Color32::from_rgb(239, 191, 91) } else { Color32::from_rgb(121, 194, 154) }));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let can_export = self.has_exportable_video();
-                    let export = ui.add_enabled(!self.exporting && !self.export_choosing && self.pending_export_path.is_none() && can_export, egui::Button::new(format!("{} Экспорт MP4", icons::EXPORT)))
-                        .on_hover_text(if can_export { "Настроить экспорт видео в MP4" } else { "Сначала добавьте доступный видеоклип на V1–V3" });
-                    if export.clicked() { self.choose_export(); }
-                    if ui.button(format!("{} Сохранить · Ctrl+S", icons::FLOPPY_DISK)).clicked() { self.save_project(); }
-                    if self.exporting {
-                        if ui.button("Отменить экспорт").clicked() {
-                            self.export_cancel.store(true, Ordering::Release);
-                            self.status = "Останавливаем экспорт и удаляем только временный файл…".into();
-                        }
-                        ui.spinner();
-                    }
-                });
-            });
-            ui.add_space(4.0);
-        });
-    }
+
 
     fn draw_menu_bar(&mut self, ctx: &egui::Context) {
-        egui::TopBottomPanel::top("main_menu_bar").exact_height(26.0).show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.menu_button("Файл", |ui| {
-                    if ui.button("Импортировать медиа…").clicked() { self.choose_media(); ui.close_menu(); }
-                    if ui.button("Открыть проект…").clicked() { self.open_project(); ui.close_menu(); }
-                    if ui.button("Сохранить проект").clicked() { self.save_project(); ui.close_menu(); }
-                    ui.separator();
-                    if ui.button("Вернуться к проектам…").clicked() { self.return_to_projects(ctx); ui.close_menu(); }
-                });
-                ui.menu_button("Правка", |ui| {
-                    if ui.button("Отменить · Ctrl+Z").clicked() { self.undo(); ui.close_menu(); }
-                    if ui.button("Повторить · Ctrl+Shift+Z").clicked() { self.redo(); ui.close_menu(); }
-                });
-                ui.menu_button("Вид", |ui| {
-                    let mut changed = false;
-                    changed |= ui.checkbox(&mut self.editor_settings.show_media_panel, "Медиатека").changed();
-                    changed |= ui.checkbox(&mut self.editor_settings.show_inspector, "Инспектор").changed();
-                    if changed { self.mark_editor_settings_changed(); }
-                    ui.separator();
-                    if ui.button("Настройки интерфейса…").clicked() { self.settings_window_open = true; ui.close_menu(); }
-                });
-                ui.menu_button("Таймлайн", |ui| {
-                    if ui.button("Разрезать выбранный клип · S").clicked() { self.split_selected(); ui.close_menu(); }
-                    if ui.button("Удалить клип · Delete").clicked() { self.delete_selected(); ui.close_menu(); }
-                    if ui.button("Удалить со сдвигом · Shift+Delete").clicked() { self.ripple_delete_selected(); ui.close_menu(); }
-                    ui.separator();
-                    if ui.button(if self.snapping { "✓ Привязка включена · N" } else { "Привязка выключена · N" }).clicked() { self.snapping = !self.snapping; ui.close_menu(); }
-                    if ui.button("Вписать таймлайн · Shift+Z").clicked() {
-                        self.timeline_offset = 0.0;
-                        let duration = self.timeline_duration().max(1.0);
-                        self.zoom = (8.0 / duration as f32).clamp(0.25, 20.0);
-                        ui.close_menu();
-                    }
-                });
-                ui.menu_button("Воспроизведение", |ui| {
-                    let is_playing = if self.active_preview == PreviewTarget::Source { self.source_playing } else { self.playing };
-                    if ui.button(if is_playing { "Пауза · Space" } else { "Воспроизвести · Space" }).clicked() { self.toggle_active_playback(); ui.close_menu(); }
-                    if ui.button("На кадр назад · ←").clicked() { self.stop_playback(); self.playhead = (self.playhead - 1.0 / self.fps.max(1) as f64).max(0.0); self.seek_timeline(); ui.close_menu(); }
-                    if ui.button("На кадр вперёд · →").clicked() { self.stop_playback(); self.playhead += 1.0 / self.fps.max(1) as f64; self.seek_timeline(); ui.close_menu(); }
-                });
-                ui.menu_button("Рабочее пространство", |ui| {
-                    for (workspace, label) in [(Workspace::Edit, "Edit"), (Workspace::Color, "Color"), (Workspace::Fairlight, "Fairlight"), (Workspace::Deliver, "Deliver"), (Workspace::Media, "Media · общий монтажный интерфейс"), (Workspace::Cut, "Cut · общий монтажный интерфейс"), (Workspace::Fusion, "Fusion · В разработке"), (Workspace::Photo, "Photo · В разработке")] {
-                        if ui.selectable_label(self.workspace == workspace, label).clicked() { self.workspace = workspace; ui.close_menu(); }
-                    }
-                });
-                ui.menu_button("Настройки", |ui| {
-                    if ui.button("Горячие клавиши…").clicked() { self.settings_window_open = true; ui.close_menu(); }
-                    if ui.button("Рабочее пространство и масштаб…").clicked() { self.settings_window_open = true; ui.close_menu(); }
-                    if ui.button("Сбросить компоновку NexoraStudio").clicked() {
-                        self.editor_settings.reset_layout();
-                        self.apply_media_width = true;
-                        self.apply_inspector_width = true;
-                        self.mark_editor_settings_changed();
-                        ui.close_menu();
-                    }
-                });
-                ui.menu_button("Справка", |ui| {
-                    ui.label("NexoraStudio · монтажный редактор");
-                    ui.label("Горячие клавиши: Настройки → Горячие клавиши.");
-                    ui.label("Fusion и Photo пока не реализованы.");
+        egui::TopBottomPanel::top("main_menu_bar")
+            .exact_height(36.0)
+            .frame(egui::Frame::new()
+                .fill(Color32::from_rgb(34, 38, 45))
+                .inner_margin(egui::Margin::symmetric(10, 2)))
+            .show(ctx, |ui| {
+                ui.spacing_mut().button_padding = Vec2::new(9.0, 5.0);
+                ui.spacing_mut().item_spacing = Vec2::new(6.0, 0.0);
+                ui.horizontal_centered(|ui| {
+                    ui.menu_button(
+                        egui::RichText::new(format!("{}  Файл", icons::FILE)).size(13.5).strong().color(Color32::from_rgb(132, 190, 255)),
+                        |ui| {
+                            if ui.button(format!("{}  Проекты…", icons::FOLDER)).clicked() { self.return_to_projects(ctx); ui.close_menu(); }
+                            ui.label(format!("{} · {}", self.project_name, if self.saving_project { "Сохранение…" } else if self.project_dirty { "Изменено" } else { "Сохранено" }));
+                            ui.separator();
+                            if ui.button(format!("{}  Импортировать медиа…", icons::FOLDER_PLUS)).clicked() { self.choose_media(); ui.close_menu(); }
+                            if ui.button("Открыть проект…").clicked() { self.open_project(); ui.close_menu(); }
+                            if ui.button(format!("{}  Сохранить проект · Ctrl+S", icons::FLOPPY_DISK)).clicked() { self.save_project(); ui.close_menu(); }
+                            let can_export = self.has_exportable_video();
+                            let export = ui.add_enabled(
+                                can_export && !self.exporting && !self.export_choosing && self.pending_export_path.is_none(),
+                                egui::Button::new(format!("{}  Экспорт MP4…", icons::EXPORT)),
+                            ).on_hover_text(if can_export { "Экспортировать проект в MP4" } else { "Добавьте доступный видеоклип на таймлайн" });
+                            if export.clicked() { self.choose_export(); ui.close_menu(); }
+                            if self.exporting {
+                                ui.separator();
+                                if ui.button("Отменить экспорт").clicked() {
+                                    self.export_cancel.store(true, Ordering::Release);
+                                    self.status = "Останавливаем экспорт и удаляем только временный файл…".into();
+                                    ui.close_menu();
+                                }
+                            }
+                        },
+                    );
+                    ui.menu_button(
+                        egui::RichText::new("↶  Правка").size(13.5).strong().color(Color32::from_rgb(196, 166, 255)),
+                        |ui| {
+                            if ui.button("Отменить · Ctrl+Z").clicked() { self.undo(); ui.close_menu(); }
+                            if ui.button("Повторить · Ctrl+Shift+Z").clicked() { self.redo(); ui.close_menu(); }
+                        },
+                    );
+                    ui.menu_button(
+                        egui::RichText::new(format!("{}  Монтаж", icons::SCISSORS)).size(13.5).strong().color(Color32::from_rgb(255, 190, 117)),
+                        |ui| {
+                            ui.menu_button("Инструменты таймлайна", |ui| {
+                                if ui.button("Разрезать выбранный клип · S").clicked() { self.split_selected(); ui.close_menu(); }
+                                if ui.button("Удалить клип · Delete").clicked() { self.delete_selected(); ui.close_menu(); }
+                                if ui.button("Удалить со сдвигом · Shift+Delete").clicked() { self.ripple_delete_selected(); ui.close_menu(); }
+                                ui.separator();
+                                if ui.button(if self.snapping { "✓ Привязка включена · N" } else { "Привязка выключена · N" }).clicked() { self.snapping = !self.snapping; ui.close_menu(); }
+                                if ui.button("Вписать таймлайн · Shift+Z").clicked() {
+                                    self.timeline_offset = 0.0;
+                                    let duration = self.timeline_duration().max(1.0);
+                                    self.zoom = (8.0 / duration as f32).clamp(0.25, 20.0);
+                                    ui.close_menu();
+                                }
+                            });
+                            ui.menu_button("Воспроизведение", |ui| {
+                                let is_playing = if self.active_preview == PreviewTarget::Source { self.source_playing } else { self.playing };
+                                if ui.button(if is_playing { "Пауза · Space" } else { "Воспроизвести · Space" }).clicked() { self.toggle_active_playback(); ui.close_menu(); }
+                                if ui.button("На кадр назад · ←").clicked() { self.stop_playback(); self.playhead = (self.playhead - 1.0 / self.fps.max(1) as f64).max(0.0); self.seek_timeline(); ui.close_menu(); }
+                                if ui.button("На кадр вперёд · →").clicked() { self.stop_playback(); self.playhead += 1.0 / self.fps.max(1) as f64; self.seek_timeline(); ui.close_menu(); }
+                            });
+                        },
+                    );
+                    ui.menu_button(
+                        egui::RichText::new("▦  Вид").size(13.5).strong().color(Color32::from_rgb(111, 211, 184)),
+                        |ui| {
+                            let mut changed = false;
+                            let mut media_visible = self.dock_state.as_ref().is_some_and(|state| state.find_tab(&EditorDockTab::Media).is_some());
+                            if ui.checkbox(&mut media_visible, "Медиатека").changed() {
+                                let state = self.dock_state.get_or_insert_with(|| default_editor_dock_state(&self.editor_settings));
+                                set_dock_tab_visible(state, EditorDockTab::Media, media_visible);
+                                self.editor_settings.show_media_panel = media_visible;
+                                changed = true;
+                            }
+                            let mut inspector_visible = self.dock_state.as_ref().is_some_and(|state| state.find_tab(&EditorDockTab::Inspector).is_some());
+                            if ui.checkbox(&mut inspector_visible, "Инспектор").changed() {
+                                let state = self.dock_state.get_or_insert_with(|| default_editor_dock_state(&self.editor_settings));
+                                set_dock_tab_visible(state, EditorDockTab::Inspector, inspector_visible);
+                                self.editor_settings.show_inspector = inspector_visible;
+                                changed = true;
+                            }
+                            changed |= ui.checkbox(&mut self.editor_settings.single_viewer, "Один монитор: Источник / Монтаж").changed();
+                            if changed { self.mark_editor_settings_changed(); }
+                            ui.separator();
+                            ui.menu_button("Рабочее пространство", |ui| {
+                                for (workspace, _, _) in Workspace::ALL {
+                                    let title = match workspace {
+                                        Workspace::Media => "Media · общий монтажный интерфейс",
+                                        Workspace::Cut => "Cut · общий монтажный интерфейс",
+                                        Workspace::Edit => "Edit · Монтаж",
+                                        Workspace::Fusion => "Fusion · В разработке",
+                                        Workspace::Color => "Color · Цвет",
+                                        Workspace::Fairlight => "Fairlight · Звук",
+                                        Workspace::Deliver => "Deliver · Экспорт",
+                                        Workspace::Photo => "Photo · В разработке",
+                                    };
+                                    if ui.selectable_label(self.workspace == workspace, title).clicked() { self.workspace = workspace; ui.close_menu(); }
+                                }
+                            });
+                        },
+                    );
+                    ui.menu_button(
+                        egui::RichText::new("⚙  Настройки").size(13.5).strong().color(Color32::from_rgb(203, 206, 215)),
+                        |ui| {
+                            if ui.button("Горячие клавиши…").clicked() { self.settings_window_open = true; ui.close_menu(); }
+                            if ui.button("Рабочее пространство и масштаб…").clicked() { self.settings_window_open = true; ui.close_menu(); }
+                            if ui.button("Сбросить компоновку NexoraStudio").clicked() { self.reset_editor_layout(); ui.close_menu(); }
+                        },
+                    );
+                    ui.menu_button(
+                        egui::RichText::new("ⓘ  Справка").size(13.5).strong().color(Color32::from_rgb(180, 186, 198)),
+                        |ui| {
+                            ui.label("NexoraStudio · монтажный редактор");
+                            ui.label("Горячие клавиши: Настройки → Горячие клавиши.");
+                            ui.label("Fusion и Photo пока не реализованы.");
+                        },
+                    );
                 });
             });
-        });
     }
 
-    fn draw_workspace_tabs(&mut self, ctx: &egui::Context) {
-        egui::TopBottomPanel::bottom("workspace_tabs").frame(egui::Frame::new().fill(Color32::from_rgb(20, 23, 27)).inner_margin(egui::Margin::symmetric(8, 5))).show(ctx, |ui| {
-            ui.horizontal_centered(|ui| {
-                let button_width = ((ui.available_width() - 64.0) / Workspace::ALL.len() as f32).clamp(78.0, 112.0);
-                for (workspace, glyph, label) in Workspace::ALL {
-                    let selected = self.workspace == workspace;
-                    let button = egui::Button::new(egui::RichText::new(format!("{glyph}  {label}")).strong().size(11.0));
-                    let button = if selected { button.fill(Color32::from_rgb(39, 74, 68)).stroke(Stroke::new(1.0_f32, Color32::from_rgb(84, 177, 154))) } else { button.fill(Color32::from_rgb(30, 34, 39)) };
-                    let tooltip = match workspace {
-                        Workspace::Media => "Отдельная страница Media в разработке; медиатека доступна в Edit",
-                        Workspace::Cut => "Отдельная страница Cut в разработке; используется общий таймлайн Edit",
-                        Workspace::Fusion => "Fusion · в разработке",
-                        Workspace::Photo => "Photo · в разработке",
-                        _ => "Рабочая страница NexoraStudio",
-                    };
-                    let response = ui.add_sized([button_width, 34.0], button).on_hover_text(tooltip);
-                    if selected {
-                        ui.painter().line_segment([response.rect.left_bottom() + Vec2::new(8.0, -2.0), response.rect.right_bottom() + Vec2::new(-8.0, -2.0)], Stroke::new(2.0_f32, Color32::from_rgb(104, 215, 184)));
-                    }
-                    if response.clicked() { self.workspace = workspace; }
-                }
-            });
-        });
+    fn reset_editor_layout(&mut self) {
+        self.editor_settings.reset_layout();
+        self.dock_state = Some(default_editor_dock_state(&self.editor_settings));
+        self.mark_editor_settings_changed();
     }
 
-    fn draw_media_panel(&mut self, ctx: &egui::Context) {
-        let requested_width = self.editor_settings.media_width.clamp(200.0, 480.0);
-        let apply_width = self.apply_media_width;
-        let panel = if apply_width {
-            egui::SidePanel::left("media_bin").resizable(false).exact_width(requested_width)
-        } else {
-            egui::SidePanel::left("media_bin").resizable(true).default_width(requested_width).width_range(200.0..=480.0)
-        };
-        let panel_response = panel.show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.heading("Материалы");
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.small_button(icons::FOLDER_PLUS).on_hover_text("Импортировать поддерживаемые файлы из папки (не перемещает и не удаляет исходники)").clicked() { self.choose_media_folder(); }
-                    if ui.small_button(icons::FOLDER_OPEN).on_hover_text("Выбрать видео- и аудиофайлы").clicked() { self.choose_media(); }
+    fn draw_editor_dock(&mut self, ctx: &egui::Context) {
+        let mut state = self.dock_state.take().unwrap_or_else(|| default_editor_dock_state(&self.editor_settings));
+        set_dock_tab_visible(&mut state, EditorDockTab::Media, self.editor_settings.show_media_panel);
+        set_dock_tab_visible(&mut state, EditorDockTab::Inspector, self.editor_settings.show_inspector);
+        {
+            let mut viewer = EditorDockTabViewer { app: self };
+            DockArea::new(&mut state)
+                .style(DockStyle::from_egui(ctx.style().as_ref()))
+                .show(ctx, &mut viewer);
+        }
+        let serialized = serde_json::to_string(&state).ok();
+        self.dock_state = Some(state);
+        if let Some(serialized) = serialized {
+            if self.editor_settings.dock_layout_json.as_deref() != Some(serialized.as_str()) {
+                self.editor_settings.dock_layout_json = Some(serialized);
+                self.mark_editor_settings_changed();
+            }
+        }
+    }
+
+
+
+    fn draw_media_panel_ui(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.heading("Материалы");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.small_button(icons::FOLDER_PLUS).on_hover_text("Импортировать поддерживаемые файлы из папки (не перемещает и не удаляет исходники)").clicked() { self.choose_media_folder(); }
+                if ui.small_button(icons::FOLDER_OPEN).on_hover_text("Выбрать видео- и аудиофайлы").clicked() { self.choose_media(); }
+            });
+        });
+        ui.horizontal(|ui| {
+            if ui.selectable_label(!self.browser_tab, "Библиотека").clicked() { self.browser_tab = false; }
+            if ui.selectable_label(self.browser_tab, "📁 Проводник").clicked() { self.browser_tab = true; }
+        });
+        if !self.browser_tab {
+            egui::ComboBox::from_id_salt("material-category")
+                .selected_text(self.material_category.label())
+                .width(ui.available_width())
+                .show_ui(ui, |ui| {
+                    for (category, label) in MaterialCategory::ALL { ui.selectable_value(&mut self.material_category, category, label); }
                 });
+            ui.add(egui::TextEdit::singleline(&mut self.material_search).hint_text("Поиск материалов по имени…").desired_width(f32::INFINITY));
+            ui.label(egui::RichText::new("Локальные файлы · онлайн-каталог не подключён").size(9.0).color(Color32::from_gray(135)));
+        }
+        if self.browser_tab {
+            ui.horizontal_wrapped(|ui| {
+                for (label, folder) in [
+                    ("🏠 Домой", std::env::var_os("HOME").map(PathBuf::from)),
+                    ("🎬 Видео", dirs_video()), ("📥 Загрузки", dirs_downloads()),
+                    ("🎵 Музыка", dirs_music()), ("🖼 Изображения", dirs_pictures()),
+                    ("🚀 Nexora Media", Some(projects_root())),
+                ] {
+                    if let Some(folder) = folder { if ui.small_button(label).clicked() { self.open_browser_folder(folder); } }
+                }
             });
             ui.horizontal(|ui| {
-                if ui.selectable_label(!self.browser_tab, "Библиотека").clicked() { self.browser_tab = false; }
-                if ui.selectable_label(self.browser_tab, "📁 Проводник").clicked() { self.browser_tab = true; }
+                if ui.small_button("← Назад").clicked() { if let Some(parent) = self.browser_path.parent() { self.open_browser_folder(parent.to_path_buf()); } }
+                if ui.small_button("Обновить").clicked() { self.request_browser_scan(); }
             });
-            if !self.browser_tab {
-                egui::ComboBox::from_id_salt("material-category")
-                    .selected_text(self.material_category.label())
-                    .width(ui.available_width())
-                    .show_ui(ui, |ui| {
-                        for (category, label) in MaterialCategory::ALL { ui.selectable_value(&mut self.material_category, category, label); }
-                    });
-                ui.add(egui::TextEdit::singleline(&mut self.material_search).hint_text("Поиск материалов по имени…").desired_width(f32::INFINITY));
-                ui.label(egui::RichText::new("Локальные файлы · онлайн-каталог не подключён").size(9.0).color(Color32::from_gray(135)));
-            }
-            if self.browser_tab {
-                ui.horizontal_wrapped(|ui| {
-                    for (label, folder) in [
-                        ("🏠 Домой", std::env::var_os("HOME").map(PathBuf::from)),
-                        ("🎬 Видео", dirs_video()), ("📥 Загрузки", dirs_downloads()),
-                        ("🎵 Музыка", dirs_music()), ("🖼 Изображения", dirs_pictures()),
-                        ("🚀 Nexora Media", Some(projects_root())),
-                    ] {
-                        if let Some(folder) = folder { if ui.small_button(label).clicked() { self.open_browser_folder(folder); } }
+            ui.label(egui::RichText::new(self.browser_path.display().to_string()).size(9.0).color(Color32::from_gray(135)));
+            egui::ScrollArea::vertical().id_salt("folder_browser").max_height(280.0).show(ui, |ui| {
+                let entries = self.browser_entries.clone();
+                for entry in entries {
+                    let label = if entry.is_dir { format!("{}  {}", icons::FOLDER, entry.name) } else { format!("{}  {}", icons::FILE, entry.name) };
+                    let response = ui.allocate_response(Vec2::new(ui.available_width(), 24.0), Sense::click_and_drag());
+                    ui.painter().text(response.rect.left_center() + Vec2::new(6.0, 0.0), Align2::LEFT_CENTER, label, FontId::proportional(11.0), Color32::from_gray(220));
+                    if response.clicked() && entry.is_dir { self.open_browser_folder(entry.path.clone()); }
+                    if response.double_clicked() && is_media_path(&entry.path) {
+                        let existing = self.media.iter().find(|media| media.path == entry.path).map(|media| media.id);
+                        if let Some(id) = existing { self.select_source_media(id); self.add_media_to_timeline(id, 0, self.playhead); }
+                        else { self.pending_browser_insert.insert(entry.path.clone(), self.playhead); self.probe_paths(vec![entry.path.clone()]); }
+                    } else if response.clicked() && is_media_path(&entry.path) {
+                        if let Some(id) = self.media.iter().find(|media| media.path == entry.path).map(|media| media.id) { self.select_source_media(id); }
+                        else { self.probe_paths(vec![entry.path.clone()]); }
                     }
-                });
-                ui.horizontal(|ui| {
-                    if ui.small_button("← Назад").clicked() { if let Some(parent) = self.browser_path.parent() { self.open_browser_folder(parent.to_path_buf()); } }
-                    if ui.small_button("Обновить").clicked() { self.request_browser_scan(); }
-                });
-                ui.label(egui::RichText::new(self.browser_path.display().to_string()).size(9.0).color(Color32::from_gray(135)));
-                egui::ScrollArea::vertical().id_salt("folder_browser").max_height(280.0).show(ui, |ui| {
-                    let entries = self.browser_entries.clone();
-                    for entry in entries {
-                        let label = if entry.is_dir { format!("{}  {}", icons::FOLDER, entry.name) } else { format!("{}  {}", icons::FILE, entry.name) };
-                        let response = ui.allocate_response(Vec2::new(ui.available_width(), 24.0), Sense::click_and_drag());
-                        ui.painter().text(response.rect.left_center() + Vec2::new(6.0, 0.0), Align2::LEFT_CENTER, label, FontId::proportional(11.0), Color32::from_gray(220));
-                        if response.clicked() && entry.is_dir { self.open_browser_folder(entry.path.clone()); }
-                        if response.double_clicked() && is_media_path(&entry.path) {
-                            let existing = self.media.iter().find(|media| media.path == entry.path).map(|media| media.id);
-                            if let Some(id) = existing { self.select_source_media(id); self.add_media_to_timeline(id, 0, self.playhead); }
-                            else { self.pending_browser_insert.insert(entry.path.clone(), self.playhead); self.probe_paths(vec![entry.path.clone()]); }
-                        } else if response.clicked() && is_media_path(&entry.path) {
-                            if let Some(id) = self.media.iter().find(|media| media.path == entry.path).map(|media| media.id) { self.select_source_media(id); }
-                            else { self.probe_paths(vec![entry.path.clone()]); }
-                        }
-                        if response.drag_started() && is_media_path(&entry.path) {
-                            if let Some(id) = self.media.iter().find(|media| media.path == entry.path).map(|media| media.id) { self.media_drag = Some(id); }
-                            else { self.pending_drag_path = Some(entry.path.clone()); self.probe_paths(vec![entry.path.clone()]); }
-                        }
-                        response.context_menu(|ui| {
-                            if entry.is_dir && ui.button("Открыть папку").clicked() { self.open_browser_folder(entry.path.clone()); ui.close_menu(); }
-                            if is_media_path(&entry.path) && ui.button("Импортировать в проект").clicked() { self.probe_paths(vec![entry.path.clone()]); ui.close_menu(); }
-                        });
+                    if response.drag_started() && is_media_path(&entry.path) {
+                        if let Some(id) = self.media.iter().find(|media| media.path == entry.path).map(|media| media.id) { self.media_drag = Some(id); }
+                        else { self.pending_drag_path = Some(entry.path.clone()); self.probe_paths(vec![entry.path.clone()]); }
                     }
-                });
-            } else {
-                ui.label(egui::RichText::new(self.browser_path.display().to_string()).size(9.0).color(Color32::from_gray(135)));
-                egui::ScrollArea::vertical().id_salt("folder_browser").max_height(150.0).show(ui, |ui| {
-                    let entries = self.browser_entries.clone();
-                    for entry in entries {
-                        let label = if entry.is_dir { format!("{}  {}", icons::FOLDER, entry.name) } else { format!("{}  {}", icons::FILE, entry.name) };
-                        let response = ui.selectable_label(false, label);
-                        if response.clicked() { if entry.is_dir { self.open_browser_folder(entry.path.clone()); } else if is_media_path(&entry.path) { self.probe_paths(vec![entry.path.clone()]); } }
-                    }
-                });
-            }
-            ui.separator();
-            match self.material_category {
-                MaterialCategory::Video => { ui.label(egui::RichText::new("Показываются локальные видео. Импорт изображений пока не поддерживается.").size(9.0).color(Color32::from_gray(145))); }
-                MaterialCategory::Audio => { ui.label(egui::RichText::new("Локальные аудиофайлы; источник перед добавлением можно прослушать.").size(9.0).color(Color32::from_gray(145))); }
-                MaterialCategory::Graphics => {
-                    ui.label("Графические файлы, статичные изображения и оверлеи пока нельзя добавлять как монтажные клипы. Исходники не копируются и не перемещаются.");
-                }
-                MaterialCategory::Titles => {
-                    ui.label("Доступны простые текстовые титры в инспекторе выбранного клипа. Импорт шрифтов, цвет титра и графические титры пока не поддерживаются.");
-                }
-                MaterialCategory::TransitionsEffects => self.draw_material_effects(ui),
-                MaterialCategory::ColorLut => {
-                    ui.label("Яркость, контраст, насыщенность и Lift/Gamma/Gain доступны в рабочей области Color.");
-                    ui.label("Импорт 3D LUT в формате .cube пока не поддерживается.");
-                }
-                _ => {}
-            }
-            if matches!(self.material_category, MaterialCategory::Video | MaterialCategory::Audio | MaterialCategory::Favorites) {
-                let query = self.material_search.trim().to_lowercase();
-                let category = self.material_category;
-                let visible_count = self.media.iter().filter(|asset| {
-                    let matches_category = match category {
-                        MaterialCategory::Video => asset.has_video,
-                        MaterialCategory::Audio => asset.has_audio,
-                        MaterialCategory::Favorites => asset.favorite,
-                        _ => false,
-                    };
-                    matches_category && (query.is_empty() || asset.name().to_lowercase().contains(&query))
-                }).count();
-                ui.label(egui::RichText::new(format!("В проекте · {visible_count} материалов")).size(10.0).color(Color32::from_gray(145)));
-                if ui.ctx().input(|input| !input.raw.hovered_files.is_empty()) {
-                    ui.colored_label(Color32::from_rgb(97, 209, 231), "Отпустите, чтобы импортировать файлы");
-                }
-                if visible_count == 0 {
-                    ui.label(if category == MaterialCategory::Favorites { "Избранных файлов пока нет — нажмите ☆ на карточке материала." } else if self.media.is_empty() { "Выберите файлы или папку для фонового импорта. Исходники останутся на диске." } else { "В этой категории нет подходящих материалов." });
-                }
-                egui::ScrollArea::vertical().id_salt("project_media").show(ui, |ui| {
-                let ids: Vec<u64> = self.media.iter().filter(|asset| {
-                    let matches_category = match category {
-                        MaterialCategory::Video => asset.has_video,
-                        MaterialCategory::Audio => asset.has_audio,
-                        MaterialCategory::Favorites => asset.favorite,
-                        _ => false,
-                    };
-                    matches_category && (query.is_empty() || asset.name().to_lowercase().contains(&query))
-                }).map(|asset| asset.id).collect();
-                for id in ids {
-                    let Some(asset) = self.media.iter().find(|asset| asset.id == id).cloned() else { continue; };
-                    let selected = self.selected_media == Some(id);
-                    let (card, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 96.0), Sense::click_and_drag());
-                    let fill = if selected { Color32::from_rgb(37, 61, 70) } else if response.hovered() { Color32::from_gray(39) } else { Color32::from_gray(31) };
-                    ui.painter().rect_filled(card, 4.0, fill);
-                    let thumb = Rect::from_min_size(card.min + Vec2::new(6.0, 6.0), Vec2::new(100.0, 56.0));
-                    ui.painter().rect_filled(thumb, 2.0, Color32::from_rgb(14, 16, 18));
-                    if let Some(texture) = self.media_thumbnails.get(&id).and_then(|frames| frames.first()) {
-                        ui.painter().image(texture.id(), thumb, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
-                    } else {
-                        ui.painter().text(thumb.center(), Align2::CENTER_CENTER, if asset.has_video { icons::FILM_STRIP } else { icons::WAVEFORM }, FontId::proportional(22.0), Color32::from_gray(125));
-                    }
-                    let info_x = thumb.right() + 8.0;
-                    ui.painter().text(Pos2::new(info_x, card.top() + 15.0), Align2::LEFT_CENTER, asset.name(), FontId::proportional(11.0), Color32::from_gray(232));
-                    let kind = if asset.has_video { format!("{}×{}  ·  {}", asset.width, asset.height, format_duration(asset.duration)) } else { format!("Аудио  ·  {}", format_duration(asset.duration)) };
-                    ui.painter().text(Pos2::new(info_x, card.top() + 34.0), Align2::LEFT_CENTER, kind, FontId::proportional(9.0), Color32::from_gray(165));
-                    let tracks = format!("{} Видео   {} Аудио", if asset.has_video { icons::CHECK } else { icons::MINUS }, if asset.has_audio { icons::CHECK } else { icons::MINUS });
-                    ui.painter().text(Pos2::new(info_x, card.top() + 50.0), Align2::LEFT_CENTER, tracks, FontId::proportional(9.0), Color32::from_gray(155));
-                    let favorite_rect = Rect::from_min_size(Pos2::new(card.right() - 32.0, card.top() + 4.0), Vec2::new(25.0, 24.0));
-                    if ui.put(favorite_rect, egui::Button::new(if asset.favorite { "★" } else { "☆" })).on_hover_text(if asset.favorite { "Убрать из избранного" } else { "Добавить в избранное" }).clicked() {
-                        if let Some(item) = self.media.iter_mut().find(|item| item.id == id) { item.favorite = !item.favorite; }
-                        self.project_dirty = true;
-                    }
-                    let add_rect = Rect::from_min_size(Pos2::new(card.right() - 32.0, card.bottom() - 31.0), Vec2::new(25.0, 25.0));
-                    let add = ui.interact(add_rect, ui.id().with(("add-media", id)), Sense::click());
-                    ui.painter().rect_filled(add_rect, 3.0, if add.hovered() { Color32::from_rgb(55, 133, 115) } else { Color32::from_rgb(42, 93, 82) });
-                    ui.painter().text(add_rect.center(), Align2::CENTER_CENTER, "+", FontId::proportional(17.0), Color32::WHITE);
-                    if add.clicked() { self.add_media_to_timeline(id, 0, self.playhead); }
-                    if response.clicked() { self.select_source_media(id); }
-                    if response.double_clicked() { self.select_source_media(id); self.add_media_to_timeline(id, 0, self.playhead); }
-                    if response.drag_started() { self.media_drag = Some(id); }
                     response.context_menu(|ui| {
-                        if ui.button("Открыть в мониторе источника").clicked() { self.select_source_media(id); ui.close_menu(); }
-                        if ui.button("Добавить на V1 / A1").clicked() { self.add_media_to_timeline(id, 0, self.playhead); ui.close_menu(); }
-                        if ui.button("Создать дорожку и добавить").clicked() {
-                            if asset.has_video && self.video_tracks < 3 { self.add_video_track(); self.add_media_to_timeline(id, self.video_tracks - 1, self.playhead); }
-                            else if !asset.has_video && self.audio_tracks < 3 { self.add_audio_track(); self.add_media_to_timeline(id, self.audio_tracks - 1, self.playhead); }
-                            else { self.status = "Достигнут предел в три дорожки этого типа.".into(); }
-                            ui.close_menu();
-                        }
-                        if ui.button("Показать файл в папке").clicked() { reveal_in_file_manager(&asset.path); ui.close_menu(); }
-                        if ui.button("Удалить из проекта").clicked() {
-                            self.media.retain(|item| item.id != id);
-                            self.project_dirty = true;
-                            self.clips.retain(|clip| clip.media_id != id);
-                            self.media_thumbnails.remove(&id);
-                            self.clear_timeline_thumbnail_cache(Some(id));
-                            self.media_waveforms.remove(&id);
-                            self.thumbnail_order.retain(|cached| *cached != id);
-                            self.thumbnail_waiting.retain(|(queued, _, _)| *queued != id);
-                            self.pending_thumbnail_ids.remove(&id);
-                            self.waveform_waiting.retain(|(queued, _)| *queued != id);
-                            self.pending_waveform_ids.remove(&id);
-                            if self.selected_media == Some(id) { self.selected_media = None; self.source_texture = None; }
-                            ui.close_menu();
-                        }
+                        if entry.is_dir && ui.button("Открыть папку").clicked() { self.open_browser_folder(entry.path.clone()); ui.close_menu(); }
+                        if is_media_path(&entry.path) && ui.button("Импортировать в проект").clicked() { self.probe_paths(vec![entry.path.clone()]); ui.close_menu(); }
                     });
-                    if response.drag_stopped() && self.media_drag == Some(id) { /* таймлайн обработает отпускание */ }
-                    ui.add_space(4.0);
                 }
             });
+        } else {
+            ui.label(egui::RichText::new(self.browser_path.display().to_string()).size(9.0).color(Color32::from_gray(135)));
+            egui::ScrollArea::vertical().id_salt("folder_browser").max_height(150.0).show(ui, |ui| {
+                let entries = self.browser_entries.clone();
+                for entry in entries {
+                    let label = if entry.is_dir { format!("{}  {}", icons::FOLDER, entry.name) } else { format!("{}  {}", icons::FILE, entry.name) };
+                    let response = ui.selectable_label(false, label);
+                    if response.clicked() { if entry.is_dir { self.open_browser_folder(entry.path.clone()); } else if is_media_path(&entry.path) { self.probe_paths(vec![entry.path.clone()]); } }
+                }
+            });
+        }
+        ui.separator();
+        match self.material_category {
+            MaterialCategory::Video => { ui.label(egui::RichText::new("Показываются локальные видео. Импорт изображений пока не поддерживается.").size(9.0).color(Color32::from_gray(145))); }
+            MaterialCategory::Audio => { ui.label(egui::RichText::new("Локальные аудиофайлы; источник перед добавлением можно прослушать.").size(9.0).color(Color32::from_gray(145))); }
+            MaterialCategory::Graphics => {
+                ui.label("Графические файлы, статичные изображения и оверлеи пока нельзя добавлять как монтажные клипы. Исходники не копируются и не перемещаются.");
+            }
+            MaterialCategory::Titles => {
+                ui.label("Доступны простые текстовые титры в инспекторе выбранного клипа. Импорт шрифтов, цвет титра и графические титры пока не поддерживаются.");
+            }
+            MaterialCategory::TransitionsEffects => self.draw_material_effects(ui),
+            MaterialCategory::ColorLut => {
+                ui.label("Яркость, контраст, насыщенность и Lift/Gamma/Gain доступны в рабочей области Color.");
+                ui.label("Импорт 3D LUT в формате .cube пока не поддерживается.");
+            }
+            _ => {}
+        }
+        if matches!(self.material_category, MaterialCategory::Video | MaterialCategory::Audio | MaterialCategory::Favorites) {
+            let query = self.material_search.trim().to_lowercase();
+            let category = self.material_category;
+            let visible_count = self.media.iter().filter(|asset| {
+                let matches_category = match category {
+                    MaterialCategory::Video => asset.has_video,
+                    MaterialCategory::Audio => asset.has_audio,
+                    MaterialCategory::Favorites => asset.favorite,
+                    _ => false,
+                };
+                matches_category && (query.is_empty() || asset.name().to_lowercase().contains(&query))
+            }).count();
+            ui.label(egui::RichText::new(format!("В проекте · {visible_count} материалов")).size(10.0).color(Color32::from_gray(145)));
+            if ui.ctx().input(|input| !input.raw.hovered_files.is_empty()) {
+                ui.colored_label(Color32::from_rgb(97, 209, 231), "Отпустите, чтобы импортировать файлы");
+            }
+            if visible_count == 0 {
+                ui.label(if category == MaterialCategory::Favorites { "Избранных файлов пока нет — нажмите ☆ на карточке материала." } else if self.media.is_empty() { "Выберите файлы или папку для фонового импорта. Исходники останутся на диске." } else { "В этой категории нет подходящих материалов." });
+            }
+            egui::ScrollArea::vertical().id_salt("project_media").show(ui, |ui| {
+            let ids: Vec<u64> = self.media.iter().filter(|asset| {
+                let matches_category = match category {
+                    MaterialCategory::Video => asset.has_video,
+                    MaterialCategory::Audio => asset.has_audio,
+                    MaterialCategory::Favorites => asset.favorite,
+                    _ => false,
+                };
+                matches_category && (query.is_empty() || asset.name().to_lowercase().contains(&query))
+            }).map(|asset| asset.id).collect();
+            for id in ids {
+                let Some(asset) = self.media.iter().find(|asset| asset.id == id).cloned() else { continue; };
+                let selected = self.selected_media == Some(id);
+                let (card, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 96.0), Sense::click_and_drag());
+                let fill = if selected { Color32::from_rgb(37, 61, 70) } else if response.hovered() { Color32::from_gray(39) } else { Color32::from_gray(31) };
+                ui.painter().rect_filled(card, 4.0, fill);
+                let thumb = Rect::from_min_size(card.min + Vec2::new(6.0, 6.0), Vec2::new(100.0, 56.0));
+                ui.painter().rect_filled(thumb, 2.0, Color32::from_rgb(14, 16, 18));
+                if let Some(texture) = self.media_thumbnails.get(&id).and_then(|frames| frames.first()) {
+                    ui.painter().image(texture.id(), thumb, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                } else {
+                    ui.painter().text(thumb.center(), Align2::CENTER_CENTER, if asset.has_video { icons::FILM_STRIP } else { icons::WAVEFORM }, FontId::proportional(22.0), Color32::from_gray(125));
+                }
+                let info_x = thumb.right() + 8.0;
+                ui.painter().text(Pos2::new(info_x, card.top() + 15.0), Align2::LEFT_CENTER, asset.name(), FontId::proportional(11.0), Color32::from_gray(232));
+                let kind = if asset.has_video { format!("{}×{}  ·  {}", asset.width, asset.height, format_duration(asset.duration)) } else { format!("Аудио  ·  {}", format_duration(asset.duration)) };
+                ui.painter().text(Pos2::new(info_x, card.top() + 34.0), Align2::LEFT_CENTER, kind, FontId::proportional(9.0), Color32::from_gray(165));
+                let tracks = format!("{} Видео   {} Аудио", if asset.has_video { icons::CHECK } else { icons::MINUS }, if asset.has_audio { icons::CHECK } else { icons::MINUS });
+                ui.painter().text(Pos2::new(info_x, card.top() + 50.0), Align2::LEFT_CENTER, tracks, FontId::proportional(9.0), Color32::from_gray(155));
+                let favorite_rect = Rect::from_min_size(Pos2::new(card.right() - 32.0, card.top() + 4.0), Vec2::new(25.0, 24.0));
+                if ui.put(favorite_rect, egui::Button::new(if asset.favorite { "★" } else { "☆" })).on_hover_text(if asset.favorite { "Убрать из избранного" } else { "Добавить в избранное" }).clicked() {
+                    if let Some(item) = self.media.iter_mut().find(|item| item.id == id) { item.favorite = !item.favorite; }
+                    self.project_dirty = true;
+                }
+                let add_rect = Rect::from_min_size(Pos2::new(card.right() - 32.0, card.bottom() - 31.0), Vec2::new(25.0, 25.0));
+                let add = ui.interact(add_rect, ui.id().with(("add-media", id)), Sense::click());
+                ui.painter().rect_filled(add_rect, 3.0, if add.hovered() { Color32::from_rgb(55, 133, 115) } else { Color32::from_rgb(42, 93, 82) });
+                ui.painter().text(add_rect.center(), Align2::CENTER_CENTER, "+", FontId::proportional(17.0), Color32::WHITE);
+                if add.clicked() { self.add_media_to_timeline(id, 0, self.playhead); }
+                if response.clicked() { self.select_source_media(id); }
+                if response.double_clicked() { self.select_source_media(id); self.add_media_to_timeline(id, 0, self.playhead); }
+                if response.drag_started() { self.media_drag = Some(id); }
+                response.context_menu(|ui| {
+                    if ui.button("Открыть в мониторе источника").clicked() { self.select_source_media(id); ui.close_menu(); }
+                    if ui.button("Добавить на V1 / A1").clicked() { self.add_media_to_timeline(id, 0, self.playhead); ui.close_menu(); }
+                    if ui.button("Создать дорожку и добавить").clicked() {
+                        if asset.has_video && self.video_tracks < 3 { self.add_video_track(); self.add_media_to_timeline(id, self.video_tracks - 1, self.playhead); }
+                        else if !asset.has_video && self.audio_tracks < 3 { self.add_audio_track(); self.add_media_to_timeline(id, self.audio_tracks - 1, self.playhead); }
+                        else { self.status = "Достигнут предел в три дорожки этого типа.".into(); }
+                        ui.close_menu();
+                    }
+                    if ui.button("Показать файл в папке").clicked() { reveal_in_file_manager(&asset.path); ui.close_menu(); }
+                    if ui.button("Удалить из проекта").clicked() {
+                        self.media.retain(|item| item.id != id);
+                        self.project_dirty = true;
+                        self.clips.retain(|clip| clip.media_id != id);
+                        self.media_thumbnails.remove(&id);
+                        self.clear_timeline_thumbnail_cache(Some(id));
+                        self.media_waveforms.remove(&id);
+                        self.thumbnail_order.retain(|cached| *cached != id);
+                        self.thumbnail_waiting.retain(|(queued, _, _)| *queued != id);
+                        self.pending_thumbnail_ids.remove(&id);
+                        self.waveform_waiting.retain(|(queued, _)| *queued != id);
+                        self.pending_waveform_ids.remove(&id);
+                        if self.selected_media == Some(id) { self.selected_media = None; self.source_texture = None; }
+                        ui.close_menu();
+                    }
+                });
+                if response.drag_stopped() && self.media_drag == Some(id) { /* таймлайн обработает отпускание */ }
+                ui.add_space(4.0);
             }
         });
-        self.apply_media_width = false;
-        let actual_width = panel_response.response.rect.width().clamp(200.0, 480.0);
-        if (actual_width - self.editor_settings.media_width).abs() > 1.0 {
-            self.editor_settings.media_width = actual_width;
-            self.mark_editor_settings_changed();
         }
     }
 
@@ -1823,169 +1903,154 @@ impl KadrixApp {
     }
 
 
-    fn draw_inspector(&mut self, ctx: &egui::Context) {
-        let requested_width = self.editor_settings.inspector_width.clamp(200.0, 480.0);
-        let apply_width = self.apply_inspector_width;
-        let panel = if apply_width {
-            egui::SidePanel::right("inspector").resizable(false).exact_width(requested_width)
-        } else {
-            egui::SidePanel::right("inspector").resizable(true).default_width(requested_width).width_range(200.0..=480.0)
-        };
-        let panel_response = panel.show(ctx, |ui| {
-            let title = match self.workspace { Workspace::Fusion => "Fusion · Узлы", Workspace::Color => "Color · Грейд", Workspace::Fairlight => "Fairlight · Микшер", Workspace::Deliver => "Deliver · Экспорт", Workspace::Photo => "Photo · Изображения", _ => "Инспектор" };
-            ui.heading(title);
-            ui.separator();
-            if self.workspace == Workspace::Fusion {
-                ui.label("Здесь будет нодовый граф и параметры VFX.");
-                ui.label("В текущей версии узловой движок и композитинг Fusion ещё не реализованы.");
-                return;
-            }
-            if self.workspace == Workspace::Photo {
-                ui.label("Рабочая область для статичных изображений.");
-                ui.label("Отдельный фото-пайплайн пока не реализован.");
-                return;
-            }
-            if self.workspace == Workspace::Deliver {
-                let has_video = self.has_exportable_video();
-                ui.label("Формат вывода: MP4");
-                ui.label(format!("Видео: H.264 · {}×{} · {} FPS", self.width, self.height, self.fps));
-                ui.label("Аудио: AAC · 48 кГц");
-                ui.add_space(6.0);
-                ui.label("Профиль кодирования");
-                egui::ComboBox::from_id_salt("render_profile")
-                    .selected_text(self.render_profile.label())
-                    .width(ui.available_width())
-                    .show_ui(ui, |ui| {
-                        for profile in [media::RenderProfile::Fast, media::RenderProfile::Balanced, media::RenderProfile::Quality] {
-                            ui.selectable_value(&mut self.render_profile, profile, profile.label());
-                        }
-                    });
-                ui.label(egui::RichText::new("Быстрый профиль выбран по умолчанию, чтобы меньше загружать систему при экспорте 1080p.").size(10.0).color(Color32::from_gray(145)));
-                ui.add_space(8.0);
-                if ui.add_enabled(!self.exporting && !self.export_choosing && self.pending_export_path.is_none() && has_video, egui::Button::new("Выбрать файл и начать рендер")).clicked() { self.choose_export(); }
-                if self.export_choosing { ui.label("Выберите место сохранения в диалоге…"); }
-                if self.exporting && ui.button("Отменить экспорт").clicked() {
-                    self.export_cancel.store(true, Ordering::Release);
-                    self.status = "Останавливаем экспорт и удаляем только временный файл…".into();
-                }
-                if !has_video { ui.label("Добавьте доступный видеоклип на дорожку V1–V3."); }
-                ui.label("Слои: V1 снизу, V2 и V3 поверх.");
-                ui.label("Рендер запускает системный FFmpeg.");
-                if let Some(path) = self.last_export_path.clone().filter(|path| path.is_file()) {
-                    ui.separator();
-                    ui.label(format!("Готовый файл: {}", path.display()));
-                    ui.horizontal(|ui| {
-                        if ui.button("Открыть файл").clicked() {
-                            if let Err(error) = Command::new("xdg-open").arg(&path).spawn() { self.status = format!("Не удалось открыть экспорт: {error}"); }
-                        }
-                        if ui.button("Показать в папке").clicked() { reveal_in_file_manager(&path); }
-                    });
-                }
-                return;
-            }
-            let Some(clip_id) = self.selected_clip else {
-                ui.label("Выберите клип на таймлайне.");
-                return;
-            };
-            let Some(index) = self.clips.iter().position(|clip| clip.id == clip_id) else { return; };
-            let asset = self.media.iter().find(|asset| asset.id == self.clips[index].media_id).cloned();
-            if let Some(asset) = asset {
-                ui.label(egui::RichText::new(asset.name()).strong());
-                ui.label(format!("Длительность источника: {:.2} сек", asset.duration));
-            }
-            ui.separator();
-            ui.label("Преобразование");
-            let mut scale = self.clips[index].scale as f32;
-            if ui.add(egui::Slider::new(&mut scale, 0.5..=2.0).text("Масштаб")).changed() {
-                self.remember_edit_coalesced();
-                self.clips[index].scale = scale as f64;
-                self.seek_timeline();
-            }
-            let mut transform_x = self.clips[index].transform_x as f32;
-            if ui.add(egui::Slider::new(&mut transform_x, -100.0..=100.0).text("Смещение X")).changed() { self.remember_edit_coalesced(); self.clips[index].transform_x = transform_x as f64; self.seek_timeline(); }
-            let mut transform_y = self.clips[index].transform_y as f32;
-            if ui.add(egui::Slider::new(&mut transform_y, -100.0..=100.0).text("Смещение Y")).changed() { self.remember_edit_coalesced(); self.clips[index].transform_y = transform_y as f64; self.seek_timeline(); }
-            let mut rotation = self.clips[index].rotation as f32;
-            if ui.add(egui::Slider::new(&mut rotation, -180.0..=180.0).text("Поворот")).changed() { self.remember_edit_coalesced(); self.clips[index].rotation = rotation as f64; self.seek_timeline(); }
-            ui.separator();
-            ui.label("Эффекты клипа");
-            let original_effect = self.clips[index].effect;
-            let mut selected_effect = original_effect;
-            egui::ComboBox::from_id_salt(("clip_effect_preset", clip_id))
-                .selected_text(selected_effect.label())
+    fn draw_inspector_ui(&mut self, ui: &mut egui::Ui) {
+        let title = match self.workspace { Workspace::Fusion => "Fusion · Узлы", Workspace::Color => "Color · Грейд", Workspace::Fairlight => "Fairlight · Микшер", Workspace::Deliver => "Deliver · Экспорт", Workspace::Photo => "Photo · Изображения", _ => "Инспектор" };
+        ui.heading(title);
+        ui.separator();
+        if self.workspace == Workspace::Fusion {
+            ui.label("Здесь будет нодовый граф и параметры VFX.");
+            ui.label("В текущей версии узловой движок и композитинг Fusion ещё не реализованы.");
+            return;
+        }
+        if self.workspace == Workspace::Photo {
+            ui.label("Рабочая область для статичных изображений.");
+            ui.label("Отдельный фото-пайплайн пока не реализован.");
+            return;
+        }
+        if self.workspace == Workspace::Deliver {
+            let has_video = self.has_exportable_video();
+            ui.label("Формат вывода: MP4");
+            ui.label(format!("Видео: H.264 · {}×{} · {} FPS", self.width, self.height, self.fps));
+            ui.label("Аудио: AAC · 48 кГц");
+            ui.add_space(6.0);
+            ui.label("Профиль кодирования");
+            egui::ComboBox::from_id_salt("render_profile")
+                .selected_text(self.render_profile.label())
                 .width(ui.available_width())
                 .show_ui(ui, |ui| {
-                    for effect in [media::EffectPreset::None, media::EffectPreset::Monochrome, media::EffectPreset::WarmFilm, media::EffectPreset::CoolTone, media::EffectPreset::Vintage, media::EffectPreset::Vignette, media::EffectPreset::Sharpen, media::EffectPreset::SoftFocus] {
-                        ui.selectable_value(&mut selected_effect, effect, effect.label());
+                    for profile in [media::RenderProfile::Fast, media::RenderProfile::Balanced, media::RenderProfile::Quality] {
+                        ui.selectable_value(&mut self.render_profile, profile, profile.label());
                     }
                 });
-            if selected_effect != original_effect {
-                self.remember_edit_coalesced();
-                self.clips[index].effect = selected_effect;
-                self.seek_timeline();
+            ui.label(egui::RichText::new("Быстрый профиль выбран по умолчанию, чтобы меньше загружать систему при экспорте 1080p.").size(10.0).color(Color32::from_gray(145)));
+            ui.add_space(8.0);
+            if ui.add_enabled(!self.exporting && !self.export_choosing && self.pending_export_path.is_none() && has_video, egui::Button::new("Выбрать файл и начать рендер")).clicked() { self.choose_export(); }
+            if self.export_choosing { ui.label("Выберите место сохранения в диалоге…"); }
+            if self.exporting && ui.button("Отменить экспорт").clicked() {
+                self.export_cancel.store(true, Ordering::Release);
+                self.status = "Останавливаем экспорт и удаляем только временный файл…".into();
             }
-            let mut intensity = self.clips[index].effect_intensity as f32;
-            if ui.add_enabled(selected_effect != media::EffectPreset::None, egui::Slider::new(&mut intensity, 0.0..=1.0).text("Сила эффекта")).changed() {
-                self.remember_edit_coalesced();
-                self.clips[index].effect_intensity = intensity as f64;
-                self.seek_timeline();
-            }
-            ui.label(egui::RichText::new("Обрабатывается FFmpeg при просмотре и экспорте.").size(10.0).color(Color32::from_gray(145)));
-            if self.workspace == Workspace::Color {
+            if !has_video { ui.label("Добавьте доступный видеоклип на дорожку V1–V3."); }
+            ui.label("Слои: V1 снизу, V2 и V3 поверх.");
+            ui.label("Рендер запускает системный FFmpeg.");
+            if let Some(path) = self.last_export_path.clone().filter(|path| path.is_file()) {
                 ui.separator();
-                ui.label("Lift / Gamma / Gain");
+                ui.label(format!("Готовый файл: {}", path.display()));
                 ui.horizontal(|ui| {
-                    let mut lift = self.clips[index].lift;
-                    if color_wheel_widget(ui, "Lift", &mut lift) { self.remember_edit_coalesced(); self.clips[index].lift = lift; self.seek_timeline(); }
-                    let mut gamma = self.clips[index].gamma;
-                    if color_wheel_widget(ui, "Gamma", &mut gamma) { self.remember_edit_coalesced(); self.clips[index].gamma = gamma; self.seek_timeline(); }
-                    let mut gain = self.clips[index].gain;
-                    if color_wheel_widget(ui, "Gain", &mut gain) { self.remember_edit_coalesced(); self.clips[index].gain = gain; self.seek_timeline(); }
+                    if ui.button("Открыть файл").clicked() {
+                        if let Err(error) = Command::new("xdg-open").arg(&path).spawn() { self.status = format!("Не удалось открыть экспорт: {error}"); }
+                    }
+                    if ui.button("Показать в папке").clicked() { reveal_in_file_manager(&path); }
                 });
-                ui.separator();
-                ui.label("Коррекция выбранного клипа");
-                self.clip_slider(index, ui, "Яркость", -1.0..=1.0, |clip| clip.brightness, |clip, v| clip.brightness = v);
-                self.clip_slider(index, ui, "Контраст", 0.0..=3.0, |clip| clip.contrast, |clip, v| clip.contrast = v);
-                self.clip_slider(index, ui, "Насыщенность", 0.0..=3.0, |clip| clip.saturation, |clip, v| clip.saturation = v);
-            } else if self.workspace == Workspace::Fairlight {
-                ui.separator();
-                self.clip_slider(index, ui, "Громкость", 0.0..=2.0, |clip| clip.volume, |clip, v| clip.volume = v);
-            } else {
-                ui.separator();
-                let old_end = self.clips[index].source_in + self.clips[index].duration;
-                let source_duration = self.media.iter().find(|asset| asset.id == self.clips[index].media_id).map(|asset| asset.duration).unwrap_or(old_end);
-                let mut start = self.clips[index].source_in as f32;
-                if ui.add(egui::Slider::new(&mut start, 0.0..=(source_duration - 0.05).max(0.0) as f32).text("Начало источника")).changed() {
-                    self.remember_edit_coalesced();
-                    self.clips[index].source_in = start as f64;
-                    self.clips[index].duration = (old_end - start as f64).max(0.05);
-                }
-                ui.label(format!("Позиция: {:.2} сек", self.clips[index].start));
-                ui.label(format!("Длина: {:.2} сек", self.clips[index].duration));
-                ui.separator();
-                ui.label("Текстовый титр");
-                let mut title = self.clips[index].title.clone();
-                if ui.text_edit_singleline(&mut title).changed() {
-                    self.remember_edit_coalesced();
-                    self.clips[index].title = title;
-                    self.seek_timeline();
-                }
-                let mut title_size = self.clips[index].title_size as f32;
-                if ui.add(egui::Slider::new(&mut title_size, 16.0..=120.0).text("Размер титра")).changed() {
-                    self.remember_edit_coalesced();
-                    self.clips[index].title_size = title_size as u32;
-                    self.seek_timeline();
-                }
             }
-            ui.add_space(12.0);
-            ui.label(egui::RichText::new(&self.status).size(10.0).color(Color32::from_gray(150)));
-        });
-        self.apply_inspector_width = false;
-        let actual_width = panel_response.response.rect.width().clamp(200.0, 480.0);
-        if (actual_width - self.editor_settings.inspector_width).abs() > 1.0 {
-            self.editor_settings.inspector_width = actual_width;
-            self.mark_editor_settings_changed();
+            return;
         }
+        let Some(clip_id) = self.selected_clip else {
+            ui.label("Выберите клип на таймлайне.");
+            return;
+        };
+        let Some(index) = self.clips.iter().position(|clip| clip.id == clip_id) else { return; };
+        let asset = self.media.iter().find(|asset| asset.id == self.clips[index].media_id).cloned();
+        if let Some(asset) = asset {
+            ui.label(egui::RichText::new(asset.name()).strong());
+            ui.label(format!("Длительность источника: {:.2} сек", asset.duration));
+        }
+        ui.separator();
+        ui.label("Преобразование");
+        let mut scale = self.clips[index].scale as f32;
+        if ui.add(egui::Slider::new(&mut scale, 0.5..=2.0).text("Масштаб")).changed() {
+            self.remember_edit_coalesced();
+            self.clips[index].scale = scale as f64;
+            self.seek_timeline();
+        }
+        let mut transform_x = self.clips[index].transform_x as f32;
+        if ui.add(egui::Slider::new(&mut transform_x, -100.0..=100.0).text("Смещение X")).changed() { self.remember_edit_coalesced(); self.clips[index].transform_x = transform_x as f64; self.seek_timeline(); }
+        let mut transform_y = self.clips[index].transform_y as f32;
+        if ui.add(egui::Slider::new(&mut transform_y, -100.0..=100.0).text("Смещение Y")).changed() { self.remember_edit_coalesced(); self.clips[index].transform_y = transform_y as f64; self.seek_timeline(); }
+        let mut rotation = self.clips[index].rotation as f32;
+        if ui.add(egui::Slider::new(&mut rotation, -180.0..=180.0).text("Поворот")).changed() { self.remember_edit_coalesced(); self.clips[index].rotation = rotation as f64; self.seek_timeline(); }
+        ui.separator();
+        ui.label("Эффекты клипа");
+        let original_effect = self.clips[index].effect;
+        let mut selected_effect = original_effect;
+        egui::ComboBox::from_id_salt(("clip_effect_preset", clip_id))
+            .selected_text(selected_effect.label())
+            .width(ui.available_width())
+            .show_ui(ui, |ui| {
+                for effect in [media::EffectPreset::None, media::EffectPreset::Monochrome, media::EffectPreset::WarmFilm, media::EffectPreset::CoolTone, media::EffectPreset::Vintage, media::EffectPreset::Vignette, media::EffectPreset::Sharpen, media::EffectPreset::SoftFocus] {
+                    ui.selectable_value(&mut selected_effect, effect, effect.label());
+                }
+            });
+        if selected_effect != original_effect {
+            self.remember_edit_coalesced();
+            self.clips[index].effect = selected_effect;
+            self.seek_timeline();
+        }
+        let mut intensity = self.clips[index].effect_intensity as f32;
+        if ui.add_enabled(selected_effect != media::EffectPreset::None, egui::Slider::new(&mut intensity, 0.0..=1.0).text("Сила эффекта")).changed() {
+            self.remember_edit_coalesced();
+            self.clips[index].effect_intensity = intensity as f64;
+            self.seek_timeline();
+        }
+        ui.label(egui::RichText::new("Обрабатывается FFmpeg при просмотре и экспорте.").size(10.0).color(Color32::from_gray(145)));
+        if self.workspace == Workspace::Color {
+            ui.separator();
+            ui.label("Lift / Gamma / Gain");
+            ui.horizontal(|ui| {
+                let mut lift = self.clips[index].lift;
+                if color_wheel_widget(ui, "Lift", &mut lift) { self.remember_edit_coalesced(); self.clips[index].lift = lift; self.seek_timeline(); }
+                let mut gamma = self.clips[index].gamma;
+                if color_wheel_widget(ui, "Gamma", &mut gamma) { self.remember_edit_coalesced(); self.clips[index].gamma = gamma; self.seek_timeline(); }
+                let mut gain = self.clips[index].gain;
+                if color_wheel_widget(ui, "Gain", &mut gain) { self.remember_edit_coalesced(); self.clips[index].gain = gain; self.seek_timeline(); }
+            });
+            ui.separator();
+            ui.label("Коррекция выбранного клипа");
+            self.clip_slider(index, ui, "Яркость", -1.0..=1.0, |clip| clip.brightness, |clip, v| clip.brightness = v);
+            self.clip_slider(index, ui, "Контраст", 0.0..=3.0, |clip| clip.contrast, |clip, v| clip.contrast = v);
+            self.clip_slider(index, ui, "Насыщенность", 0.0..=3.0, |clip| clip.saturation, |clip, v| clip.saturation = v);
+        } else if self.workspace == Workspace::Fairlight {
+            ui.separator();
+            self.clip_slider(index, ui, "Громкость", 0.0..=2.0, |clip| clip.volume, |clip, v| clip.volume = v);
+        } else {
+            ui.separator();
+            let old_end = self.clips[index].source_in + self.clips[index].duration;
+            let source_duration = self.media.iter().find(|asset| asset.id == self.clips[index].media_id).map(|asset| asset.duration).unwrap_or(old_end);
+            let mut start = self.clips[index].source_in as f32;
+            if ui.add(egui::Slider::new(&mut start, 0.0..=(source_duration - 0.05).max(0.0) as f32).text("Начало источника")).changed() {
+                self.remember_edit_coalesced();
+                self.clips[index].source_in = start as f64;
+                self.clips[index].duration = (old_end - start as f64).max(0.05);
+            }
+            ui.label(format!("Позиция: {:.2} сек", self.clips[index].start));
+            ui.label(format!("Длина: {:.2} сек", self.clips[index].duration));
+            ui.separator();
+            ui.label("Текстовый титр");
+            let mut title = self.clips[index].title.clone();
+            if ui.text_edit_singleline(&mut title).changed() {
+                self.remember_edit_coalesced();
+                self.clips[index].title = title;
+                self.seek_timeline();
+            }
+            let mut title_size = self.clips[index].title_size as f32;
+            if ui.add(egui::Slider::new(&mut title_size, 16.0..=120.0).text("Размер титра")).changed() {
+                self.remember_edit_coalesced();
+                self.clips[index].title_size = title_size as u32;
+                self.seek_timeline();
+            }
+        }
+        ui.add_space(12.0);
+        ui.label(egui::RichText::new(&self.status).size(10.0).color(Color32::from_gray(150)));
     }
 
     fn clip_slider<F, G>(&mut self, index: usize, ui: &mut egui::Ui, label: &str, range: std::ops::RangeInclusive<f32>, get: F, set: G)
@@ -1998,159 +2063,143 @@ impl KadrixApp {
         }
     }
 
-    fn draw_editor(&mut self, ctx: &egui::Context) {
+    fn draw_viewer_panel_ui(&mut self, ui: &mut egui::Ui) {
         if matches!(self.workspace, Workspace::Fusion | Workspace::Photo) {
             let fusion = self.workspace == Workspace::Fusion;
-            let (page, icon, heading, detail) = if fusion {
-                ("FUSION", icons::FILE, "Нодовые визуальные эффекты", "Fusion-страница запланирована: граф обработки, композитинг, маски и анимация. Узловой движок пока не реализован.")
-            } else {
-                ("PHOTO", icons::FOLDER, "Работа со статичными изображениями", "Фото-страница запланирована. В этой версии пока нет отдельного пайплайна цветокоррекции и управления фотоматериалами.")
-            };
-            egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::from_rgb(21, 24, 28))).show(ctx, |ui| {
-                ui.centered_and_justified(|ui| {
-                    ui.vertical_centered(|ui| {
-                        ui.label(egui::RichText::new(icon).size(38.0).color(Color32::from_rgb(91, 189, 163)));
-                        ui.add_space(10.0);
-                        ui.label(egui::RichText::new(page).size(11.0).strong().color(Color32::from_gray(145)));
-                        ui.heading(heading);
-                        ui.add_space(8.0);
-                        ui.label(egui::RichText::new(detail).size(13.0).color(Color32::from_gray(170)));
-                        ui.add_space(18.0);
-                        if ui.button("Перейти в Edit").clicked() { self.workspace = Workspace::Edit; }
-                    });
+            ui.vertical_centered(|ui| {
+                ui.add_space((ui.available_height() * 0.25).max(20.0));
+                ui.label(egui::RichText::new(if fusion { icons::FILE } else { icons::FOLDER }).size(38.0).color(Color32::from_rgb(91, 189, 163)));
+                ui.label(egui::RichText::new(if fusion { "FUSION" } else { "PHOTO" }).size(11.0).strong().color(Color32::from_gray(145)));
+                ui.heading(if fusion { "Нодовые визуальные эффекты" } else { "Работа со статичными изображениями" });
+                ui.label(if fusion {
+                    "Fusion-страница запланирована: граф обработки, композитинг, маски и анимация. Узловой движок пока не реализован."
+                } else {
+                    "Фото-страница запланирована. В этой версии пока нет отдельного пайплайна цветокоррекции и управления фотоматериалами."
                 });
+                if ui.button("Перейти в Edit").clicked() { self.workspace = Workspace::Edit; }
             });
             return;
         }
-        egui::CentralPanel::default().show(ctx, |ui| {
-            if matches!(self.workspace, Workspace::Media | Workspace::Cut) {
-                ui.colored_label(Color32::from_rgb(224, 183, 93), if self.workspace == Workspace::Media {
-                    "Media: отдельная страница пока не реализована; медиатека доступна слева в общем редакторе."
-                } else {
-                    "Cut: отдельный быстрый монтажный режим пока не реализован; используется общий таймлайн Edit."
-                });
-            }
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(format!("{} · {} клипов", self.project_name, self.clips.len())).strong());
-                ui.separator();
-                let transport = |ui: &mut egui::Ui, label: &str, hint: &str, width: f32| ui.add_sized([width, 34.0], egui::Button::new(label)).on_hover_text(hint);
-                if transport(ui, "⏮", "Перейти в начало", 42.0).clicked() { self.stop_playback(); self.playhead = 0.0; self.timeline_offset = 0.0; self.project_dirty = true; self.seek_timeline(); }
-                if transport(ui, "−1 кадр", "На один кадр назад", 62.0).clicked() { self.stop_playback(); self.playhead = (self.playhead - 1.0 / self.fps.max(1) as f64).max(0.0); self.project_dirty = true; self.seek_timeline(); }
-                let play_label = if self.playing { "⏸" } else { "▶" };
-                if transport(ui, play_label, if self.playing { "Пауза монтажа" } else { "Воспроизвести монтаж" }, 42.0).clicked() { self.toggle_playback(); }
-                if transport(ui, "+1 кадр", "На один кадр вперёд", 62.0).clicked() { self.stop_playback(); self.playhead += 1.0 / self.fps.max(1) as f64; self.project_dirty = true; self.seek_timeline(); }
-                if transport(ui, "⏭", "Перейти в конец таймлайна", 42.0).clicked() { self.stop_playback(); self.playhead = self.timeline_duration(); self.project_dirty = true; self.seek_timeline(); }
-                ui.label(egui::RichText::new(format!("{} / {}", format_timecode(self.playhead, self.fps), format_timecode(self.timeline_duration(), self.fps))).monospace().strong())
-                    .on_hover_text("Текущее время / длительность монтажа");
-            });
-            ui.separator();
-
-            let source_media = self.selected_media.and_then(|id| self.media.iter().find(|asset| asset.id == id)).cloned();
-            ui.horizontal_wrapped(|ui| {
-                if ui.selectable_label(self.active_preview == PreviewTarget::Timeline, "Монтаж").clicked() && self.active_preview != PreviewTarget::Timeline {
-                    if self.editor_settings.single_viewer { self.stop_source_playback(); }
-                    self.active_preview = PreviewTarget::Timeline;
-                    self.seek_timeline();
-                }
-                if ui.selectable_label(self.active_preview == PreviewTarget::Source, "Источник").clicked() && self.active_preview != PreviewTarget::Source {
-                    if self.editor_settings.single_viewer { self.stop_playback(); }
-                    self.active_preview = PreviewTarget::Source;
-                    if let Some(asset) = source_media.as_ref().filter(|asset| asset.has_video) {
-                        self.request_frame(PreviewTarget::Source, asset.path.clone(), self.source_playhead, None);
-                    }
-                }
-                if self.active_preview == PreviewTarget::Source {
-                    ui.separator();
-                    if let Some(asset) = source_media.as_ref() {
-                        let play_button = if self.source_playing { "⏸" } else { "▶" };
-                        if ui.add_sized([34.0, 28.0], egui::Button::new(play_button)).on_hover_text(if self.source_playing { "Остановить предпросмотр источника" } else { "Воспроизвести источник" }).clicked() {
-                            if self.source_playing { self.stop_source_playback(); }
-                            else if asset.has_audio || asset.has_video { self.play_source_media(asset.clone(), self.source_playhead, (self.source_out - self.source_playhead).max(0.1)); }
-                        }
-                        let mut at = self.source_playhead.clamp(0.0, asset.duration);
-                        let slider_width = (ui.available_width() - 310.0).max(80.0);
-                        if ui.add_sized([slider_width, 24.0], egui::Slider::new(&mut at, 0.0..=asset.duration).show_value(false)).changed() {
-                            self.stop_source_playback();
-                            self.source_playhead = at;
-                            if asset.has_video { self.request_frame(PreviewTarget::Source, asset.path.clone(), at, None); }
-                        }
-                        ui.label(format!("{} / {}", format_duration(self.source_playhead), format_duration(asset.duration)));
-                        if ui.small_button("In").on_hover_text("Установить начало выделения на текущем кадре").clicked() { self.source_in = self.source_playhead; }
-                        if ui.small_button("Out").on_hover_text("Установить конец выделения на текущем кадре").clicked() { self.source_out = self.source_playhead.max(self.source_in + 0.05).min(asset.duration); }
-                        if ui.small_button("Сброс In/Out").on_hover_text("Выбрать весь источник").clicked() { self.source_in = 0.0; self.source_out = asset.duration; }
-                        if ui.small_button("＋ Вставить").on_hover_text("Вставить выбранный диапазон на таймлайн").clicked() {
-                            self.add_media_to_timeline(asset.id, if asset.has_video { 0 } else { self.video_tracks }, self.playhead);
-                        }
-                    } else {
-                        ui.label("Выберите файл в медиатеке для просмотра.");
-                    }
-                } else {
-                    ui.separator();
-                    ui.label(egui::RichText::new(format!("Курсор монтажа: {}", format_timecode(self.playhead, self.fps))).color(Color32::from_gray(170)));
-                }
-            });
-
-            let available = ui.available_size();
-            let timeline_min_height = if available.x < 640.0 { 250.0 } else { 220.0 };
-            let timeline_height = self.editor_settings.timeline_height.clamp(timeline_min_height, (available.y - 205.0).max(timeline_min_height));
-            let active_video_clips: Vec<&Clip> = self.clips.iter()
-                .filter(|clip| clip.track < self.video_tracks && self.playhead >= clip.start && self.playhead < clip.end())
-                .collect();
-            let active_video_online = active_video_clips.iter().any(|clip| self.media.iter()
-                .find(|asset| asset.id == clip.media_id).is_some_and(|asset| asset.has_video && asset.path.is_file()));
-            let active_audio = self.clips.iter().any(|clip| clip.track >= self.video_tracks && self.playhead >= clip.start && self.playhead < clip.end());
-            let timeline_has_video = self.clips.iter().any(|clip| clip.track < self.video_tracks);
-            let timeline_hint = if active_video_online {
-                "Загрузка кадра монтажа…"
-            } else if !active_video_clips.is_empty() && active_video_clips.iter().any(|clip| self.media.iter().all(|asset| asset.id != clip.media_id)) {
-                "Исходник клипа не найден в проекте — перепривяжите медиа"
-            } else if !active_video_clips.is_empty() && active_video_clips.iter().any(|clip| self.media.iter().find(|asset| asset.id == clip.media_id).is_some_and(|asset| !asset.path.is_file())) {
-                "Файл исходника недоступен — перепривяжите медиа или проверьте диск"
-            } else if !active_video_clips.is_empty() && active_video_clips.iter().all(|clip| self.media.iter().find(|asset| asset.id == clip.media_id).is_some_and(|asset| !asset.has_video)) {
-                "В активном клипе нет видеодорожки"
-            } else if !active_video_clips.is_empty() {
-                "Видеоклип выбран; ожидание кадра или ошибка декодирования"
-            } else if active_audio {
-                "На этой позиции есть аудио, но нет видеоклипа"
-            } else if timeline_has_video {
-                "Пустой участок (gap): на этой позиции нет видеоклипа"
+        if matches!(self.workspace, Workspace::Media | Workspace::Cut) {
+            ui.colored_label(Color32::from_rgb(224, 183, 93), if self.workspace == Workspace::Media {
+                "Media: отдельная страница пока не реализована; медиатека доступна слева в общем редакторе."
             } else {
-                "Добавьте видеоклип на таймлайн"
-            };
-            let source_hint = self.source_preview_error.as_deref().unwrap_or_else(|| {
-                if source_media.as_ref().is_some_and(|asset| !asset.path.is_file()) { "Файл источника недоступен — перепривяжите медиа" }
-                else if source_media.as_ref().is_some_and(|asset| !asset.has_video) { "Выбран аудиофайл — у него нет видеокадра" }
-                else if source_media.is_some() { "Загрузка кадра источника…" }
-                else { "Выберите видео в медиатеке слева" }
+                "Cut: отдельный быстрый монтажный режим пока не реализован; используется общий таймлайн Edit."
             });
-            let timeline_hint = self.timeline_preview_error.as_deref().unwrap_or(timeline_hint);
-            let source_total = source_media.as_ref().map(|asset| asset.duration).unwrap_or(0.0);
-            let source_title = format!("ИСТОЧНИК · {} / {}", format_duration(self.source_playhead), format_duration(source_total));
-            let program_title = format!("МОНТАЖ / PROGRAM · {} / {}", format_timecode(self.playhead, self.fps), format_timecode(self.timeline_duration(), self.fps));
-            let preview_height = (ui.available_height() - timeline_height - 12.0).max(160.0);
-            ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), preview_height), Layout::top_down(Align::Min), |ui| {
-                let dual_view = !self.editor_settings.single_viewer && ui.available_width() >= 760.0;
-                if dual_view {
-                    ui.columns(2, |columns| {
-                        self.preview_panel(&mut columns[0], &source_title, self.source_texture.as_ref(), source_hint, None, None);
-                        self.preview_panel(&mut columns[1], &program_title, self.timeline_texture.as_ref(), timeline_hint, None, None);
-                    });
-                } else {
-                    match self.active_preview {
-                        PreviewTarget::Source => self.preview_panel(ui, &source_title, self.source_texture.as_ref(), source_hint, None, None),
-                        PreviewTarget::Timeline => self.preview_panel(ui, &program_title, self.timeline_texture.as_ref(), timeline_hint, None, None),
-                    }
-                }
-            });
-            let (grip, grip_response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 7.0), Sense::drag());
-            ui.painter().line_segment([Pos2::new(grip.left() + 12.0, grip.center().y), Pos2::new(grip.right() - 12.0, grip.center().y)], Stroke::new(2.0, Color32::from_gray(82)));
-            if grip_response.hovered() || grip_response.dragged() { ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical); }
-            if grip_response.dragged() {
-                self.editor_settings.timeline_height = (self.editor_settings.timeline_height - ui.ctx().input(|input| input.pointer.delta().y)).clamp(190.0, 480.0);
-                self.mark_editor_settings_changed();
-            }
-            self.timeline_panel(ui, timeline_height);
+        }
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(format!("{} · {} клипов", self.project_name, self.clips.len())).strong());
+            ui.separator();
+            let transport = |ui: &mut egui::Ui, label: &str, hint: &str, width: f32| ui.add_sized([width, 34.0], egui::Button::new(label)).on_hover_text(hint);
+            if transport(ui, "⏮", "Перейти в начало", 42.0).clicked() { self.stop_playback(); self.playhead = 0.0; self.timeline_offset = 0.0; self.project_dirty = true; self.seek_timeline(); }
+            if transport(ui, "−1 кадр", "На один кадр назад", 62.0).clicked() { self.stop_playback(); self.playhead = (self.playhead - 1.0 / self.fps.max(1) as f64).max(0.0); self.project_dirty = true; self.seek_timeline(); }
+            let play_label = if self.playing { "⏸" } else { "▶" };
+            if transport(ui, play_label, if self.playing { "Пауза монтажа" } else { "Воспроизвести монтаж" }, 42.0).clicked() { self.toggle_playback(); }
+            if transport(ui, "+1 кадр", "На один кадр вперёд", 62.0).clicked() { self.stop_playback(); self.playhead += 1.0 / self.fps.max(1) as f64; self.project_dirty = true; self.seek_timeline(); }
+            if transport(ui, "⏭", "Перейти в конец таймлайна", 42.0).clicked() { self.stop_playback(); self.playhead = self.timeline_duration(); self.project_dirty = true; self.seek_timeline(); }
+            ui.label(egui::RichText::new(format!("{} / {}", format_timecode(self.playhead, self.fps), format_timecode(self.timeline_duration(), self.fps))).monospace().strong())
+                .on_hover_text("Текущее время / длительность монтажа");
         });
+        ui.separator();
+
+        let source_media = self.selected_media.and_then(|id| self.media.iter().find(|asset| asset.id == id)).cloned();
+        ui.horizontal_wrapped(|ui| {
+            if ui.selectable_label(self.active_preview == PreviewTarget::Timeline, "Монтаж").clicked() && self.active_preview != PreviewTarget::Timeline {
+                if self.editor_settings.single_viewer { self.stop_source_playback(); }
+                self.active_preview = PreviewTarget::Timeline;
+                self.seek_timeline();
+            }
+            if ui.selectable_label(self.active_preview == PreviewTarget::Source, "Источник").clicked() && self.active_preview != PreviewTarget::Source {
+                if self.editor_settings.single_viewer { self.stop_playback(); }
+                self.active_preview = PreviewTarget::Source;
+                if let Some(asset) = source_media.as_ref().filter(|asset| asset.has_video) {
+                    self.request_frame(PreviewTarget::Source, asset.path.clone(), self.source_playhead, None);
+                }
+            }
+            if self.active_preview == PreviewTarget::Source {
+                ui.separator();
+                if let Some(asset) = source_media.as_ref() {
+                    let play_button = if self.source_playing { "⏸" } else { "▶" };
+                    if ui.add_sized([34.0, 28.0], egui::Button::new(play_button)).on_hover_text(if self.source_playing { "Остановить предпросмотр источника" } else { "Воспроизвести источник" }).clicked() {
+                        if self.source_playing { self.stop_source_playback(); }
+                        else if asset.has_audio || asset.has_video { self.play_source_media(asset.clone(), self.source_playhead, (self.source_out - self.source_playhead).max(0.1)); }
+                    }
+                    let mut at = self.source_playhead.clamp(0.0, asset.duration);
+                    let slider_width = (ui.available_width() - 310.0).max(80.0);
+                    if ui.add_sized([slider_width, 24.0], egui::Slider::new(&mut at, 0.0..=asset.duration).show_value(false)).changed() {
+                        self.stop_source_playback();
+                        self.source_playhead = at;
+                        if asset.has_video { self.request_frame(PreviewTarget::Source, asset.path.clone(), at, None); }
+                    }
+                    ui.label(format!("{} / {}", format_duration(self.source_playhead), format_duration(asset.duration)));
+                    if ui.small_button("In").on_hover_text("Установить начало выделения на текущем кадре").clicked() { self.source_in = self.source_playhead; }
+                    if ui.small_button("Out").on_hover_text("Установить конец выделения на текущем кадре").clicked() { self.source_out = self.source_playhead.max(self.source_in + 0.05).min(asset.duration); }
+                    if ui.small_button("Сброс In/Out").on_hover_text("Выбрать весь источник").clicked() { self.source_in = 0.0; self.source_out = asset.duration; }
+                    if ui.small_button("＋ Вставить").on_hover_text("Вставить выбранный диапазон на таймлайн").clicked() {
+                        self.add_media_to_timeline(asset.id, if asset.has_video { 0 } else { self.video_tracks }, self.playhead);
+                    }
+                } else {
+                    ui.label("Выберите файл в медиатеке для просмотра.");
+                }
+            } else {
+                ui.separator();
+                ui.label(egui::RichText::new(format!("Курсор монтажа: {}", format_timecode(self.playhead, self.fps))).color(Color32::from_gray(170)));
+            }
+        });
+        let active_video_clips: Vec<&Clip> = self.clips.iter()
+            .filter(|clip| clip.track < self.video_tracks && self.playhead >= clip.start && self.playhead < clip.end())
+            .collect();
+        let active_video_online = active_video_clips.iter().any(|clip| self.media.iter()
+            .find(|asset| asset.id == clip.media_id).is_some_and(|asset| asset.has_video && asset.path.is_file()));
+        let active_audio = self.clips.iter().any(|clip| clip.track >= self.video_tracks && self.playhead >= clip.start && self.playhead < clip.end());
+        let timeline_has_video = self.clips.iter().any(|clip| clip.track < self.video_tracks);
+        let timeline_hint = if active_video_online {
+            "Загрузка кадра монтажа…"
+        } else if !active_video_clips.is_empty() && active_video_clips.iter().any(|clip| self.media.iter().all(|asset| asset.id != clip.media_id)) {
+            "Исходник клипа не найден в проекте — перепривяжите медиа"
+        } else if !active_video_clips.is_empty() && active_video_clips.iter().any(|clip| self.media.iter().find(|asset| asset.id == clip.media_id).is_some_and(|asset| !asset.path.is_file())) {
+            "Файл исходника недоступен — перепривяжите медиа или проверьте диск"
+        } else if !active_video_clips.is_empty() && active_video_clips.iter().all(|clip| self.media.iter().find(|asset| asset.id == clip.media_id).is_some_and(|asset| !asset.has_video)) {
+            "В активном клипе нет видеодорожки"
+        } else if !active_video_clips.is_empty() {
+            "Видеоклип выбран; ожидание кадра или ошибка декодирования"
+        } else if active_audio {
+            "На этой позиции есть аудио, но нет видеоклипа"
+        } else if timeline_has_video {
+            "Пустой участок (gap): на этой позиции нет видеоклипа"
+        } else {
+            "Добавьте видеоклип на таймлайн"
+        };
+        let source_hint = self.source_preview_error.as_deref().unwrap_or_else(|| {
+            if source_media.as_ref().is_some_and(|asset| !asset.path.is_file()) { "Файл источника недоступен — перепривяжите медиа" }
+            else if source_media.as_ref().is_some_and(|asset| !asset.has_video) { "Выбран аудиофайл — у него нет видеокадра" }
+            else if source_media.is_some() { "Загрузка кадра источника…" }
+            else { "Выберите видео в медиатеке слева" }
+        });
+        let timeline_hint = self.timeline_preview_error.as_deref().unwrap_or(timeline_hint);
+        let source_total = source_media.as_ref().map(|asset| asset.duration).unwrap_or(0.0);
+        let source_title = format!("ИСТОЧНИК · {} / {}", format_duration(self.source_playhead), format_duration(source_total));
+        let program_title = format!("МОНТАЖ / PROGRAM · {} / {}", format_timecode(self.playhead, self.fps), format_timecode(self.timeline_duration(), self.fps));
+        let preview_height = (ui.available_height() - 8.0).max(120.0);
+        ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), preview_height), Layout::top_down(Align::Min), |ui| {
+            let dual_view = !self.editor_settings.single_viewer && ui.available_width() >= 760.0;
+            if dual_view {
+                ui.columns(2, |columns| {
+                    self.preview_panel(&mut columns[0], &source_title, self.source_texture.as_ref(), source_hint, None, None);
+                    self.preview_panel(&mut columns[1], &program_title, self.timeline_texture.as_ref(), timeline_hint, None, None);
+                });
+            } else {
+                match self.active_preview {
+                    PreviewTarget::Source => self.preview_panel(ui, &source_title, self.source_texture.as_ref(), source_hint, None, None),
+                    PreviewTarget::Timeline => self.preview_panel(ui, &program_title, self.timeline_texture.as_ref(), timeline_hint, None, None),
+                }
+            }
+        });
+    }
+
+    fn draw_timeline_panel_ui(&mut self, ui: &mut egui::Ui) {
+        let height = ui.available_height();
+        self.timeline_panel(ui, height);
     }
 
     fn preview_panel(&self, ui: &mut egui::Ui, title: &str, texture: Option<&egui::TextureHandle>, hint: &str, overlay: Option<(&str, u32)>, transform: Option<(f32, f32, f32, f32)>) {
@@ -3754,13 +3803,7 @@ fn main() -> eframe::Result<()> {
         visuals.widgets.hovered.bg_fill = Color32::from_rgb(56, 65, 71);
         visuals.widgets.active.bg_fill = Color32::from_rgb(46, 112, 101);
         cc.egui_ctx.set_visuals(visuals);
-        let mut app = KadrixApp::default();
-        if let Ok(icon_image) = image::load_from_memory(include_bytes!("../assets/icon.png")) {
-            let rgba = icon_image.into_rgba8();
-            let color_image = egui::ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw());
-            app.brand_icon = Some(cc.egui_ctx.load_texture("kadrix-brand-icon", color_image, egui::TextureOptions::LINEAR));
-        }
-        Ok(Box::new(app))
+        Ok(Box::new(KadrixApp::default()))
     }))
 }
 
