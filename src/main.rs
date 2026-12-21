@@ -3552,8 +3552,8 @@ impl KadrixApp {
                     ui.menu_button(
                         egui::RichText::new(format!("{}  Правка", icons::ARROW_COUNTER_CLOCKWISE))
                             .size(13.5)
-                        .strong()
-                        .color(theme::TEXT_PRIMARY),
+                            .strong()
+                            .color(theme::TEXT_PRIMARY),
                         |ui| {
                             if ui.button("Отменить · Ctrl+Z").clicked() {
                                 self.undo();
