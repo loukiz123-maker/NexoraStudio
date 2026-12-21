@@ -420,32 +420,31 @@ struct DragSnapshot {
     source_duration: f64,
 }
 
+/// Сторона клипа для drag-перемещения: по has_video медиа; если медиа не
+/// найдено (висячий media_id), сохраняем текущую сторону клипа вместо
+/// молчаливого отнесения аудиоклипа к видео.
+fn clip_drag_is_video(asset_has_video: Option<bool>, current_track: usize, video_tracks: usize) -> bool {
+    asset_has_video.unwrap_or(current_track < video_tracks)
+}
+
 /// Кандидат для связанного партнёра при drag-операции над основным клипом.
-/// Move: та же дельта позиции (включая snap), сдвиг дорожки клампится в
-/// диапазон стороны партнёра. TrimStart/TrimEnd: те же drag-правила от
-/// снапшота партнёра; если кламп партнёра дал другую дельту — None, и
-/// вызывающий код отказывает паре целиком (применять половину нельзя).
+/// Move: та же дельта позиции по времени (включая snap); дорожка партнёра
+/// НЕ меняется от вертикального перемещения основного клипа — дорожки
+/// видео и аудио выбираются независимо, синхронизация временна́я.
+/// TrimStart/TrimEnd: те же drag-правила от снапшота партнёра; если кламп
+/// партнёра дал другую дельту — None, и вызывающий код отказывает паре
+/// целиком (применять половину нельзя).
 fn linked_drag_candidate(
     mode: DragMode,
     orig: DragSnapshot,
     candidate: (f64, f64, f64),
-    target_track: usize,
     partner_orig: DragSnapshot,
     delta: f64,
-    video_tracks: usize,
-    audio_tracks: usize,
 ) -> Option<(f64, f64, f64, usize)> {
     match mode {
         DragMode::Move => {
             let start = partner_orig.start + (candidate.0 - orig.start);
-            let (min_track, max_track) = if partner_orig.track >= video_tracks {
-                (video_tracks, video_tracks + audio_tracks)
-            } else { (0, video_tracks) };
-            let track_delta = target_track as isize - orig.track as isize;
-            let track = if max_track > min_track {
-                (partner_orig.track as isize + track_delta).clamp(min_track as isize, max_track as isize - 1).max(0) as usize
-            } else { partner_orig.track };
-            Some((start, partner_orig.source_in, partner_orig.duration, track))
+            Some((start, partner_orig.source_in, partner_orig.duration, partner_orig.track))
         }
         DragMode::TrimStart => {
             let (start, source_in, duration) = drag_trim_start_values(partner_orig.start, partner_orig.source_in, partner_orig.duration, partner_orig.speed, delta);
@@ -2222,6 +2221,56 @@ impl KadrixApp {
         self.status = "Связь видео/аудио разорвана: клипы теперь редактируются по отдельности. Undo вернёт связь.".into();
     }
 
+    /// «Убрать аудио»: аудиоклип связанной пары снимается с таймлайна,
+    /// видео остаётся и принудительно приглушается (volume = 0), чтобы
+    /// встроенный звук не вернулся и не дублировался; связь пары при этом
+    /// растворяется (link_group видео очищается). Для несвязанного видео
+    /// со звуком действие только отключает встроенный звук. Исходный файл
+    /// медиа и библиотека проекта не затрагиваются; undo восстанавливает
+    /// пару, громкость и связь целиком.
+    fn remove_clip_audio(&mut self, id: u64) {
+        let Some(index) = self.clips.iter().position(|clip| clip.id == id) else { return; };
+        let clip = self.clips[index].clone();
+        if let Some(error) = self.ambiguous_link_error_for(&clip) { self.status = error; return; }
+        let partner = linked_counterpart(&self.clips, &clip, self.video_tracks).cloned();
+        let clip_is_video = clip.track < self.video_tracks;
+        let (video_id, audio_id) = match (&partner, clip_is_video) {
+            (Some(partner), true) => (clip.id, Some(partner.id)),
+            (Some(partner), false) => (partner.id, Some(clip.id)),
+            (None, true) => (clip.id, None),
+            (None, false) => {
+                self.status = "Этот клип — отдельное аудио без связанного видео. Чтобы убрать его с таймлайна, используйте обычное удаление (Delete).".into();
+                return;
+            }
+        };
+        let Some(video_index) = self.clips.iter().position(|candidate| candidate.id == video_id) else { return; };
+        let video = self.clips[video_index].clone();
+        let asset_has_audio = self.media.iter().find(|asset| asset.id == video.media_id).map(|asset| asset.has_audio).unwrap_or(false);
+        if audio_id.is_none() && !asset_has_audio {
+            self.status = "У этого видеоклипа нет аудиодорожки — убирать нечего.".into();
+            return;
+        }
+        if audio_id.is_none() && video.volume <= 0.0 && video.link_group.is_none() {
+            self.status = "Аудио уже убрано: связанного аудиоклипа нет, встроенный звук видео отключён.".into();
+            return;
+        }
+        self.remember_edit();
+        if let Some(audio_id) = audio_id {
+            self.clips.retain(|candidate| candidate.id != audio_id);
+            if self.selected_clip == Some(audio_id) { self.selected_clip = Some(video_id); }
+        }
+        if let Some(video_slot) = self.clips.iter_mut().find(|candidate| candidate.id == video_id) {
+            video_slot.volume = 0.0;
+            video_slot.link_group = None;
+        }
+        self.status = if audio_id.is_some() {
+            "Аудио убрано с таймлайна: остался только видеоклип без звука (встроенный звук видео отключён, связь пары снята). Исходный файл не изменён. Undo вернёт пару.".into()
+        } else {
+            "Встроенный звук видеоклипа отключён: аудио убрано. Undo вернёт громкость.".into()
+        };
+        self.seek_timeline();
+    }
+
     fn open_browser_folder(&mut self, path: PathBuf) {
         if path == projects_root() { let _ = std::fs::create_dir_all(&path); }
         self.browser_path = path;
@@ -2533,6 +2582,7 @@ impl KadrixApp {
             ui.separator();
             ui.label(format!("{} Связанная пара видео/аудио: перемещение, триммы, разрезание, удаление и скорость применяются к обоим клипам.", icons::LINK));
             if ui.button(format!("{} Разорвать связь", icons::LINK_BREAK)).clicked() { self.unlink_clip(clip_id); }
+            if ui.button(format!("{} Убрать аудио (видео останется без звука)", icons::SPEAKER_X)).clicked() { self.remove_clip_audio(clip_id); }
         }
         ui.add_space(12.0);
         ui.label(egui::RichText::new(&self.status).size(10.0).color(Color32::from_gray(150)));
@@ -3017,6 +3067,7 @@ impl KadrixApp {
             let clip_linked = linked_counterpart(&self.clips, clip, self.video_tracks).is_some();
             let clip_media_has_audio = self.media.iter().find(|asset| asset.id == clip.media_id).map(|asset| asset.has_audio).unwrap_or(false);
             let clip_is_video_side = clip.track < self.video_tracks;
+            let clip_audio_removable = clip_linked || (clip_is_video_side && clip_media_has_audio);
             clip_response.context_menu(|ui| {
                 let muted = clip.volume <= 0.0;
                 if ui.button(format!("{} Разрезать здесь", icons::SCISSORS)).clicked() { clip_action = Some((clip.id, 4)); ui.close_menu(); }
@@ -3030,6 +3081,9 @@ impl KadrixApp {
                 }
                 if clip_linked {
                     if ui.button(format!("{} Разорвать связь", icons::LINK_BREAK)).clicked() { clip_action = Some((clip.id, 10)); ui.close_menu(); }
+                }
+                if clip_audio_removable {
+                    if ui.button(format!("{} Убрать аудио с таймлайна", icons::SPEAKER_X)).clicked() { clip_action = Some((clip.id, 11)); ui.close_menu(); }
                 }
             });
         }
@@ -3076,6 +3130,7 @@ impl KadrixApp {
                     }
                 },
                 10 => self.unlink_clip(id),
+                11 => self.remove_clip_audio(id),
                 _ => {}
             }
         }
@@ -3145,7 +3200,7 @@ impl KadrixApp {
                 }
                 if let Some(current) = self.clips.iter().find(|clip| clip.id == drag.clip_id) {
                     let current_track = current.track;
-                    let is_video = self.media.iter().find(|asset| asset.id == current.media_id).map(|asset| asset.has_video).unwrap_or(true);
+                    let is_video = clip_drag_is_video(self.media.iter().find(|asset| asset.id == current.media_id).map(|asset| asset.has_video), current_track, self.video_tracks);
                     let target_track = if matches!(drag.mode, DragMode::Move) {
                         let requested = (((pointer.y - rect.top() - ruler_h) / lane_h).floor() as isize).clamp(0, (track_count as isize - 1).max(0)) as usize;
                         if is_video { requested.min(self.video_tracks.saturating_sub(1)) }
@@ -3163,7 +3218,7 @@ impl KadrixApp {
                         let mut linked_candidate: Option<(u64, f64, f64, f64, usize)> = None;
                         let mut linked_error: Option<String> = None;
                         if let Some((partner_id, partner_orig)) = drag.linked {
-                            match linked_drag_candidate(drag.mode, drag_orig, (candidate_start, candidate_source_in, candidate_duration), target_track, partner_orig, delta, self.video_tracks, self.audio_tracks) {
+                            match linked_drag_candidate(drag.mode, drag_orig, (candidate_start, candidate_source_in, candidate_duration), partner_orig, delta) {
                                 Some((partner_start, partner_source_in, partner_duration, partner_track)) => {
                                     if partner_track == 0 && v1_clip_conflicts(&self.clips, partner_id, partner_start, partner_duration) {
                                         linked_error = Some("Связанный видеоклип не помещается на V1 в этой позиции — пара не изменена.".into());
@@ -4520,7 +4575,7 @@ fn main() -> eframe::Result<()> {
 
 #[cfg(test)]
 mod project_tests {
-    use super::{added_media_clips, collect_media_files, counterpart_source_start_values, counterpart_trim_end_keep, counterpart_trimmed_start_values, destination_must_be_confirmed, drag_trim_end_values, drag_trim_start_values, format_timecode, ambiguous_link_error, link_group_issues, linked_counterpart, linked_delete_ids, linked_drag_candidate, linked_partner_lookup, browser_empty_hint, looks_like_project_file, next_marker_number, parse_xdg_user_dirs, read_project_document, retimed_duration, retimed_pair_durations, shift_audio_tracks_for_video_insertion, source_start_trim, split_clip_at, split_clip_with_linked, timeline_lane_height, timeline_time_at_x, timeline_x_at_time, timeline_thumbnail_bucket, timeline_thumbnail_index, trimmed_start_at, v1_clip_conflicts, waveform_clip_uv, Clip, DragMode, DragSnapshot, KadrixApp, Media, PartnerLookup, ProjectDocument, TimelineMarker, Workspace};
+    use super::{added_media_clips, collect_media_files, counterpart_source_start_values, counterpart_trim_end_keep, counterpart_trimmed_start_values, destination_must_be_confirmed, drag_trim_end_values, drag_trim_start_values, format_timecode, ambiguous_link_error, link_group_issues, linked_counterpart, linked_delete_ids, linked_drag_candidate, linked_partner_lookup, browser_empty_hint, looks_like_project_file, next_marker_number, parse_xdg_user_dirs, read_project_document, retimed_duration, retimed_pair_durations, shift_audio_tracks_for_video_insertion, source_start_trim, split_clip_at, split_clip_with_linked, timeline_lane_height, timeline_time_at_x, timeline_x_at_time, timeline_thumbnail_bucket, timeline_thumbnail_index, trimmed_start_at, v1_clip_conflicts, waveform_clip_uv, Clip, DragMode, clip_drag_is_video, DragSnapshot, KadrixApp, Media, PartnerLookup, ProjectDocument, TimelineMarker, Workspace};
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -4878,26 +4933,14 @@ mod project_tests {
     }
 
     #[test]
-    fn linked_drag_move_shifts_partner_and_clamps_its_track() {
-        let orig = DragSnapshot { start: 0.0, source_in: 0.0, duration: 4.0, speed: 1.0, track: 0, source_duration: 12.0 };
-        let partner = DragSnapshot { start: 0.0, source_in: 0.0, duration: 4.0, speed: 1.0, track: 3, source_duration: 12.0 };
-        // Видео V1->V3 при 3 видео- и 2 аудио-дорожках: аудио A1->A3 клампится в A2.
-        let (start, source_in, duration, track) = linked_drag_candidate(DragMode::Move, orig, (5.0, 0.0, 4.0), 2, partner, 5.0, 3, 2).unwrap();
-        assert_eq!((start, source_in, duration, track), (5.0, 0.0, 4.0, 4));
-        // Одна аудиодорожка: партнёр остаётся на ней.
-        let (_, _, _, track) = linked_drag_candidate(DragMode::Move, orig, (5.0, 0.0, 4.0), 2, partner, 5.0, 3, 1).unwrap();
-        assert_eq!(track, 3);
-    }
-
-    #[test]
     fn linked_drag_trim_start_refuses_when_partner_clamp_diverges() {
         let orig = DragSnapshot { start: 5.0, source_in: 5.0, duration: 4.0, speed: 1.0, track: 0, source_duration: 12.0 };
         let same = DragSnapshot { start: 5.0, source_in: 5.0, duration: 4.0, speed: 1.0, track: 1, source_duration: 12.0 };
         let candidate = drag_trim_start_values(orig.start, orig.source_in, orig.duration, orig.speed, -2.0);
-        assert!(linked_drag_candidate(DragMode::TrimStart, orig, candidate, 0, same, -2.0, 1, 1).is_some());
+        assert!(linked_drag_candidate(DragMode::TrimStart, orig, candidate, same, -2.0).is_some());
         // Партнёр у начала исходника: его кламп не даст тот же сдвиг.
         let divergent = DragSnapshot { source_in: 0.5, ..same };
-        assert!(linked_drag_candidate(DragMode::TrimStart, orig, candidate, 0, divergent, -2.0, 1, 1).is_none());
+        assert!(linked_drag_candidate(DragMode::TrimStart, orig, candidate, divergent, -2.0).is_none());
     }
 
     #[test]
@@ -4905,9 +4948,9 @@ mod project_tests {
         let orig = DragSnapshot { start: 0.0, source_in: 6.0, duration: 2.0, speed: 1.0, track: 0, source_duration: 10.0 };
         let same = DragSnapshot { track: 1, ..orig };
         let candidate = drag_trim_end_values(orig.start, orig.source_in, orig.duration, orig.speed, orig.source_duration, 5.0);
-        assert!(linked_drag_candidate(DragMode::TrimEnd, orig, candidate, 0, same, 5.0, 1, 1).is_some());
+        assert!(linked_drag_candidate(DragMode::TrimEnd, orig, candidate, same, 5.0).is_some());
         let divergent = DragSnapshot { source_duration: 7.0, ..same };
-        assert!(linked_drag_candidate(DragMode::TrimEnd, orig, candidate, 0, divergent, 5.0, 1, 1).is_none());
+        assert!(linked_drag_candidate(DragMode::TrimEnd, orig, candidate, divergent, 5.0).is_none());
     }
 
     #[test]
@@ -5230,6 +5273,106 @@ mod project_tests {
         std::fs::write(&file, b"x").unwrap();
         assert!(browser_empty_hint(&file, 0, false).unwrap().contains("не папка"));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn linked_drag_move_shifts_partner_in_time_but_keeps_its_track() {
+        let orig = DragSnapshot { start: 0.0, source_in: 0.0, duration: 4.0, speed: 1.0, track: 0, source_duration: 12.0 };
+        let partner = DragSnapshot { start: 0.0, source_in: 0.0, duration: 4.0, speed: 1.0, track: 1, source_duration: 12.0 };
+        // Основное видео тянут по времени на +5 и на другую дорожку:
+        // аудио следует только по времени, его дорожка A1 не меняется.
+        let (start, source_in, duration, track) = linked_drag_candidate(DragMode::Move, orig, (5.0, 0.0, 4.0), partner, 5.0).unwrap();
+        assert_eq!((start, source_in, duration, track), (5.0, 0.0, 4.0, 1));
+    }
+
+    #[test]
+    fn clip_drag_side_falls_back_to_current_track_without_media() {
+        assert!(clip_drag_is_video(Some(true), 3, 2));
+        assert!(!clip_drag_is_video(Some(false), 0, 2));
+        assert!(clip_drag_is_video(None, 0, 2));
+        assert!(!clip_drag_is_video(None, 2, 2));
+    }
+
+    #[test]
+    fn remove_audio_keeps_video_mutes_unlinks_and_undo_restores_pair() {
+        let mut app = linked_pair_app();
+        app.clips[0].volume = 0.7; // встроенный звук специально включён — действие должно заглушить
+        app.remove_clip_audio(10);
+        assert_eq!(app.clips.len(), 1);
+        assert_eq!((app.clips[0].id, app.clips[0].volume, app.clips[0].link_group), (10, 0.0, None));
+        assert_eq!(app.media.len(), 1); // исходник в библиотеке на месте
+        app.undo();
+        assert_eq!(app.clips.len(), 2);
+        let video = app.clips.iter().find(|clip| clip.id == 10).unwrap();
+        assert_eq!((video.volume, video.link_group), (0.7, Some(10)));
+        app.redo();
+        assert_eq!(app.clips.len(), 1);
+        assert_eq!(app.clips[0].volume, 0.0);
+    }
+
+    #[test]
+    fn remove_audio_from_audio_side_acts_on_the_pair() {
+        let mut app = linked_pair_app();
+        app.selected_clip = Some(11);
+        app.remove_clip_audio(11);
+        assert_eq!(app.clips.len(), 1);
+        assert_eq!(app.clips[0].id, 10);
+        assert_eq!(app.selected_clip, Some(10));
+    }
+
+    #[test]
+    fn remove_audio_unlinked_video_mutes_embedded_and_repeat_is_noop() {
+        let mut app = KadrixApp::default();
+        let asset = import_test_asset(true, true);
+        app.media = vec![asset.clone()];
+        app.clips = added_media_clips(&asset, 0, 0.0, 0.0, 4.0, 1, 0, 10);
+        app.next_id = 11;
+        app.selected_clip = Some(10);
+        app.remove_clip_audio(10);
+        assert_eq!(app.clips.len(), 1);
+        assert_eq!(app.clips[0].volume, 0.0);
+        let snapshot_count = app.undo_stack.len();
+        app.remove_clip_audio(10);
+        assert_eq!(app.undo_stack.len(), snapshot_count);
+        assert!(app.status.contains("уже убрано"));
+        app.undo();
+        assert_eq!(app.clips[0].volume, 1.0);
+    }
+
+    #[test]
+    fn remove_audio_leaves_unrelated_clips_and_survives_reopen() {
+        let mut app = linked_pair_app();
+        let mut unrelated = app.clips[1].clone();
+        unrelated.id = 20;
+        unrelated.media_id = 99;
+        unrelated.link_group = None;
+        unrelated.start = 8.0;
+        app.clips.push(unrelated);
+        app.remove_clip_audio(10);
+        assert!(app.clips.iter().any(|clip| clip.id == 20));
+        assert_eq!(app.clips.len(), 2);
+        // Save/reopen: собираем документ как сохранение и читаем обратно.
+        let project = ProjectDocument {
+            version: 4, name: "NoAudio".into(), media: app.media.clone(), clips: app.clips.clone(), markers: Vec::new(),
+            video_tracks: app.video_tracks, audio_tracks: app.audio_tracks, width: 1920, height: 1080, fps: 24, playhead: 0.0,
+        };
+        let json = serde_json::to_vec(&project).unwrap();
+        let reloaded: ProjectDocument = serde_json::from_slice(&json).unwrap();
+        assert!(reloaded.clips.iter().all(|clip| clip.id != 11));
+        let video = reloaded.clips.iter().find(|clip| clip.id == 10).unwrap();
+        assert_eq!((video.volume, video.link_group), (0.0, None));
+    }
+
+    #[test]
+    fn remove_audio_refused_for_ambiguous_group() {
+        let mut app = linked_pair_app();
+        let mut extra = app.clips[1].clone();
+        extra.id = 12;
+        app.clips.push(extra);
+        app.remove_clip_audio(10);
+        assert_eq!(app.clips.len(), 3);
+        assert!(app.status.contains("несколько клипов претендуют"));
+        assert!(app.undo_stack.is_empty());
     }
 
     #[test]
