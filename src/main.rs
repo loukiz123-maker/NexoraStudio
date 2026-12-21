@@ -15,7 +15,7 @@ use eframe::egui::{self, Align, Align2, Color32, FontId, Layout, Pos2, Rect, Sen
 use egui_phosphor::regular as icons;
 use media::{Clip, ColorGrade, Frame, FrameRequest, FrameRequestQueue, Media, PreviewLayer, PreviewTarget, FRAME_HEIGHT, FRAME_WIDTH, WAVEFORM_HEIGHT, WAVEFORM_WIDTH};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Workspace { Media, Cut, Edit, Fusion, Color, Fairlight, Deliver, Photo }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1187,11 +1187,11 @@ impl KadrixApp {
                 egui::ScrollArea::vertical().max_height(330.0).show(ui, |ui| {
                     for command in user_settings::SHORTCUT_COMMANDS {
                         if !self.shortcut_query.trim().is_empty() && !command.label.to_lowercase().contains(&self.shortcut_query.to_lowercase()) && !command.category.to_lowercase().contains(&self.shortcut_query.to_lowercase()) { continue; }
-                        let binding = self.editor_settings.shortcuts.iter().enumerate().find(|(_, b)| b.command == command.id);
+                        let binding = self.editor_settings.shortcuts.iter().enumerate().find(|(_, b)| b.command == command.id).map(|(index, binding)| (index, binding.label()));
                         ui.horizontal(|ui| {
                             ui.label(format!("{} · {} · {}", command.category, command.label, command.context));
-                            if let Some((index, binding)) = binding {
-                                ui.label(egui::RichText::new(binding.label()).monospace());
+                            if let Some((index, binding_label)) = binding {
+                                ui.label(egui::RichText::new(binding_label).monospace());
                                 if ui.small_button("Изменить").clicked() { self.shortcut_capture = Some((command.id.into(), Some(index))); self.shortcut_message = "Нажмите комбинацию клавиш; Esc отменяет.".into(); }
                                 if ui.small_button("Сбросить").clicked() {
                                     let defaults = user_settings::nexora_shortcuts();
