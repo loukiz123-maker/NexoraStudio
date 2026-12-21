@@ -2291,7 +2291,7 @@ impl KadrixApp {
                     self.mark_editor_settings_changed();
                     ui.close_menu();
                 }
-            }).on_hover_text("Высота дорожек таймлайна");
+            }).response.on_hover_text("Высота дорожек таймлайна");
         });
         ui.horizontal(|ui| {
             ui.label("Правка:");
