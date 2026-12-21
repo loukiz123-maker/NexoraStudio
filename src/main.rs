@@ -11632,16 +11632,17 @@ mod project_tests {
     #[test]
     fn bundled_noto_sans_loads_and_is_first_proportional_font() {
         use eframe::egui;
-        let data = egui::FontData::from_static(super::NOTO_SANS);
-        assert!(data.load().is_ok(), "bundled Noto Sans must parse");
-        let fonts = super::bundled_font_definitions();
-        assert!(fonts.font_data.contains_key("NotoSans"));
-        let proportional = &fonts.families[&egui::FontFamily::Proportional];
+        let definitions = super::bundled_font_definitions();
+        assert!(definitions.font_data.contains_key("NotoSans"));
+        let proportional = &definitions.families[&egui::FontFamily::Proportional];
         assert_eq!(
             proportional[0], "NotoSans",
             "Noto Sans must be the first proportional font"
         );
-        let monospace = &fonts.families[&egui::FontFamily::Monospace];
+        let monospace = &definitions.families[&egui::FontFamily::Monospace];
         assert!(monospace.iter().any(|f| f == "NotoSans"));
+        // Constructing Fonts parses every bundled font face; a corrupt or
+        // unsupported font file panics here instead of at application startup.
+        let _fonts = egui::epaint::text::Fonts::new(1.0, 1024, definitions);
     }
 }
