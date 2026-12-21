@@ -3750,6 +3750,14 @@ fn remove_recent_project(path: &Path) {
 }
 
 fn read_project_document(path: &Path) -> Result<ProjectDocument, String> {
+    // Проектные JSON маленькие (медиа подключаются по ссылкам); огромный файл —
+    // почти наверняка не проект, не читаем его целиком в память.
+    const MAX_PROJECT_BYTES: u64 = 128 * 1024 * 1024;
+    if let Ok(metadata) = std::fs::metadata(path) {
+        if metadata.len() > MAX_PROJECT_BYTES {
+            return Err(format!("файл проекта слишком большой: {} МБ (медиа должны подключаться по ссылкам, а не встраиваться)", metadata.len() / 1024 / 1024));
+        }
+    }
     let bytes = std::fs::read(path).map_err(|error| format!("не удалось прочитать проект: {error}"))?;
     serde_json::from_slice(&bytes).map_err(|error| format!("неверный файл проекта: {error}"))
 }
@@ -3765,11 +3773,14 @@ fn write_project_files(path: &Path, document: &ProjectDocument, thumbnail: Optio
         let asset = document.media.iter().find(|asset| asset.id == clip.media_id)?;
         media::decode_frame(&asset.path, clip.source_in).ok()
     });
+    // Обложка — дополнение к уже сохранённому проекту: её сбой не должен
+    // превращать успешное сохранение в ошибку и пропускать запись в недавние.
     if let Some(rgba) = rgba {
         let expected = FRAME_WIDTH * FRAME_HEIGHT * 4;
         if rgba.len() == expected {
-            let image = image::RgbaImage::from_raw(FRAME_WIDTH as u32, FRAME_HEIGHT as u32, rgba).ok_or("неверный размер кадра обложки")?;
-            if let Some(thumb_path) = project_thumbnail_path(path) { image.save(&thumb_path).map_err(|error| format!("не удалось сохранить обложку: {error}"))?; }
+            if let Some(image) = image::RgbaImage::from_raw(FRAME_WIDTH as u32, FRAME_HEIGHT as u32, rgba) {
+                if let Some(thumb_path) = project_thumbnail_path(path) { let _ = image.save(&thumb_path); }
+            }
         }
     }
     record_recent_project(path);
