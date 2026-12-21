@@ -1,0 +1,14 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=NexoraStudio
+GenericName=Видеоредактор
+Comment=Нативный видеоредактор для Linux
+Exec=kadrix-studio
+TryExec=kadrix-studio
+Icon=kadrix-studio
+Terminal=false
+Categories=AudioVideo;Video;AudioVideoEditing;
+StartupNotify=true
+StartupWMClass=kadrix-studio
+DBusActivatable=false
