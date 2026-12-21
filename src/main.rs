@@ -247,7 +247,7 @@ fn added_media_clips(asset: &Media, track: usize, start: f64, source_in: f64, du
         transition_in: false, transition_duration: 0.5, link_group: None,
     };
     let link_audio = asset.has_video && asset.has_audio && track < video_tracks && audio_tracks > 0;
-    if link_audio { video.volume = 0.0; }
+    if link_audio { video.volume = 0.0; video.link_group = Some(first_id); }
     let mut clips = vec![video];
     if link_audio {
         let mut audio = clips[0].clone();
@@ -259,12 +259,193 @@ fn added_media_clips(asset: &Media, track: usize, start: f64, source_in: f64, du
     clips
 }
 
-/// Связанный аудиоклип исходного видео (автоматический или от detach_audio):
-/// тот же источник, позиция и диапазон на аудиодорожке.
-fn linked_audio_clip<'a>(clips: &'a [Clip], clip: &Clip, video_tracks: usize) -> Option<&'a Clip> {
-    clips.iter().find(|candidate| candidate.id != clip.id && candidate.track >= video_tracks
-        && candidate.media_id == clip.media_id && candidate.start == clip.start
-        && candidate.source_in == clip.source_in && candidate.duration == clip.duration)
+/// Связанный партнёр клипа: единственный клип с тем же link_group на
+/// противоположной стороне (видео↔аудио). Связь определяется только явным
+/// полем link_group — без него (старые проекты) партнёра нет, ничего не
+/// угадываем. Неоднозначная группа (ручная правка JSON: два кандидата на
+/// противоположной стороне) — тоже None: пару вслепую не трогаем.
+fn linked_counterpart<'a>(clips: &'a [Clip], clip: &Clip, video_tracks: usize) -> Option<&'a Clip> {
+    let group = clip.link_group?;
+    let clip_is_video = clip.track < video_tracks;
+    let mut found: Option<&Clip> = None;
+    for candidate in clips {
+        if candidate.id == clip.id || candidate.link_group != Some(group) { continue; }
+        if (candidate.track < video_tracks) == clip_is_video { continue; }
+        if found.is_some() { return None; }
+        found = Some(candidate);
+    }
+    found
+}
+
+/// Q: новые (source_in, duration) партнёра при обрезке начала в момент at.
+/// Применимо, только если at внутри обоих клипов и получившиеся длительности
+/// совпадают — иначе пара разошлась бы по таймлайну.
+fn counterpart_trimmed_start_values(clip: &Clip, counterpart: &Clip, at: f64) -> Option<(f64, f64)> {
+    let (_, _, duration) = trimmed_start_at(clip, at)?;
+    let (_, source_in, counterpart_duration) = trimmed_start_at(counterpart, at)?;
+    if (counterpart_duration - duration).abs() > 1e-9 { return None; }
+    Some((source_in, counterpart_duration))
+}
+
+/// W: допустимая удерживаемая длина партнёра при обрезке конца в момент at.
+fn counterpart_trim_end_keep(clip: &Clip, counterpart: &Clip, at: f64) -> Option<f64> {
+    let keep = at - clip.start;
+    let counterpart_keep = at - counterpart.start;
+    if counterpart_keep < 0.05 || counterpart_keep >= counterpart.duration - 0.05 { return None; }
+    if (counterpart_keep - keep).abs() > 1e-9 { return None; }
+    Some(counterpart_keep)
+}
+
+/// Слайдер «Начало источника»: конец исходного диапазона фиксирован.
+/// Партнёр применим, только если его новая длительность совпала с клипом.
+fn counterpart_source_start_values(new_duration: f64, counterpart: &Clip, target_source_in: f64) -> Option<(f64, f64)> {
+    let (source_in, duration) = source_start_trim(counterpart.source_in, counterpart.duration, counterpart.speed, target_source_in);
+    if (duration - new_duration).abs() > 1e-9 { return None; }
+    Some((source_in, duration))
+}
+
+/// Смена скорости пары: длительности обеих сторон после ретайма.
+/// None, если стороны разошлись бы по длине (разные старые скорости/span).
+fn retimed_pair_durations(clip: &Clip, counterpart: Option<&Clip>, new_speed: f64, clip_max_span: f64, counterpart_max_span: f64) -> Option<(f64, Option<f64>)> {
+    let duration = retimed_duration(clip.duration, clip.speed, new_speed, clip_max_span);
+    match counterpart {
+        None => Some((duration, None)),
+        Some(partner) => {
+            let partner_duration = retimed_duration(partner.duration, partner.speed, new_speed, counterpart_max_span);
+            if (partner_duration - duration).abs() > 1e-9 { return None; }
+            Some((duration, Some(partner_duration)))
+        }
+    }
+}
+
+struct SplitLinkedOutcome {
+    clips: Vec<Clip>,
+    right_id: u64,
+    consumed_ids: u64,
+}
+
+/// Разрезание клипа и его связанного партнёра в один таймлайн-момент.
+/// Чистая функция: при неприменимости возвращает None и ничего не меняет
+/// (вызывающий код в этом случае клипы не трогает — операция отказывается
+/// целиком, половинчатого разрезания не бывает). Левая пара сохраняет
+/// общую группу, правые половины получают новую — id правой видео-стороны.
+fn split_clip_with_linked(clips: &[Clip], clip_id: u64, at: f64, next_id: u64, video_tracks: usize) -> Option<SplitLinkedOutcome> {
+    let index = clips.iter().position(|clip| clip.id == clip_id)?;
+    let clip = &clips[index];
+    let (left, mut right) = split_clip_at(clip, at, next_id)?;
+    let right_id = right.id;
+    let counterpart = linked_counterpart(clips, clip, video_tracks).cloned();
+    let mut result = clips.to_vec();
+    result[index] = left;
+    let mut consumed_ids = 1u64;
+    match counterpart {
+        Some(partner) => {
+            let partner_index = clips.iter().position(|candidate| candidate.id == partner.id)?;
+            let (partner_left, mut partner_right) = split_clip_at(&partner, at, next_id.saturating_add(1))?;
+            let group = if right.track < video_tracks { right.id } else { partner_right.id };
+            right.link_group = Some(group);
+            partner_right.link_group = Some(group);
+            result[partner_index] = partner_left;
+            result.push(right);
+            result.push(partner_right);
+            consumed_ids = 2;
+        }
+        None => result.push(right),
+    }
+    Some(SplitLinkedOutcome { clips: result, right_id, consumed_ids })
+}
+
+/// Id клипов, удаляемых вместе с выбранным: сам клип и его связанный партнёр.
+fn linked_delete_ids(clips: &[Clip], clip: &Clip, video_tracks: usize) -> Vec<u64> {
+    let mut ids = vec![clip.id];
+    if let Some(partner) = linked_counterpart(clips, clip, video_tracks) { ids.push(partner.id); }
+    ids
+}
+
+/// Миграция проектов прежнего формата (без link_group), где редактор сам
+/// создавал пары «видео+аудио»: восстанавливаем связь ТОЛЬКО для точного
+/// взаимно-однозначного совпадения параметров с отпечатком нашей пары
+/// (видео-сторона приглушена: volume == 0). Неоднозначные совпадения и
+/// клипы без этого отпечатка не трогаем. Возвращает число восстановленных пар.
+fn migrate_legacy_links(clips: &mut [Clip], video_tracks: usize) -> usize {
+    fn same_range(a: &Clip, b: &Clip) -> bool {
+        a.media_id == b.media_id && a.start == b.start && a.source_in == b.source_in && a.duration == b.duration && a.speed == b.speed
+    }
+    let mut restored = 0usize;
+    for i in 0..clips.len() {
+        if clips[i].link_group.is_some() || clips[i].track >= video_tracks || clips[i].volume != 0.0 { continue; }
+        let mut candidate: Option<usize> = None;
+        let mut ambiguous = false;
+        for j in 0..clips.len() {
+            if clips[j].link_group.is_some() || clips[j].track < video_tracks { continue; }
+            if same_range(&clips[i], &clips[j]) {
+                if candidate.is_some() { ambiguous = true; break; }
+                candidate = Some(j);
+            }
+        }
+        let Some(j) = candidate.filter(|_| !ambiguous) else { continue; };
+        let video_matches = clips.iter().filter(|clip| {
+            clip.link_group.is_none() && clip.track < video_tracks && clip.volume == 0.0 && same_range(clip, &clips[j])
+        }).count();
+        if video_matches != 1 { continue; }
+        let group = clips[i].id;
+        clips[i].link_group = Some(group);
+        clips[j].link_group = Some(group);
+        restored += 1;
+    }
+    restored
+}
+
+/// Снапшот клипа в начале drag: партнёр пересчитывается абсолютно от него
+/// на каждом движении мыши, без накопления дрейфа.
+#[derive(Clone, Copy)]
+struct DragSnapshot {
+    start: f64,
+    source_in: f64,
+    duration: f64,
+    speed: f64,
+    track: usize,
+    source_duration: f64,
+}
+
+/// Кандидат для связанного партнёра при drag-операции над основным клипом.
+/// Move: та же дельта позиции (включая snap), сдвиг дорожки клампится в
+/// диапазон стороны партнёра. TrimStart/TrimEnd: те же drag-правила от
+/// снапшота партнёра; если кламп партнёра дал другую дельту — None, и
+/// вызывающий код отказывает паре целиком (применять половину нельзя).
+fn linked_drag_candidate(
+    mode: DragMode,
+    orig: DragSnapshot,
+    candidate: (f64, f64, f64),
+    target_track: usize,
+    partner_orig: DragSnapshot,
+    delta: f64,
+    video_tracks: usize,
+    audio_tracks: usize,
+) -> Option<(f64, f64, f64, usize)> {
+    match mode {
+        DragMode::Move => {
+            let start = partner_orig.start + (candidate.0 - orig.start);
+            let (min_track, max_track) = if partner_orig.track >= video_tracks {
+                (video_tracks, video_tracks + audio_tracks)
+            } else { (0, video_tracks) };
+            let track_delta = target_track as isize - orig.track as isize;
+            let track = if max_track > min_track {
+                (partner_orig.track as isize + track_delta).clamp(min_track as isize, max_track as isize - 1).max(0) as usize
+            } else { partner_orig.track };
+            Some((start, partner_orig.source_in, partner_orig.duration, track))
+        }
+        DragMode::TrimStart => {
+            let (start, source_in, duration) = drag_trim_start_values(partner_orig.start, partner_orig.source_in, partner_orig.duration, partner_orig.speed, delta);
+            if ((start - partner_orig.start) - (candidate.0 - orig.start)).abs() > 1e-9 { return None; }
+            Some((start, source_in, duration, partner_orig.track))
+        }
+        DragMode::TrimEnd => {
+            let (start, source_in, duration) = drag_trim_end_values(partner_orig.start, partner_orig.source_in, partner_orig.duration, partner_orig.speed, partner_orig.source_duration, delta);
+            if ((duration - partner_orig.duration) - (candidate.2 - orig.duration)).abs() > 1e-9 { return None; }
+            Some((start, source_in, duration, partner_orig.track))
+        }
+    }
 }
 
 /// Диапазон волны источника, видимый в клипе: source_in..source_in+duration×speed.
@@ -361,7 +542,7 @@ const MAX_THUMBNAILS: usize = 180;
 enum DragMode { Move, TrimStart, TrimEnd }
 
 #[derive(Clone, Copy)]
-struct DragState { clip_id: u64, mode: DragMode, pointer_x: f32, start: f64, source_in: f64, duration: f64 }
+struct DragState { clip_id: u64, mode: DragMode, pointer_x: f32, start: f64, source_in: f64, duration: f64, track: usize, linked: Option<(u64, DragSnapshot)> }
 
 fn draw_external_drop_overlay(ctx: &egui::Context, editor: bool) {
     let screen = ctx.input(|input| input.screen_rect());
@@ -907,6 +1088,8 @@ impl KadrixApp {
                             let thumbnails: Vec<(u64, PathBuf, f64)> = self.media.iter().filter(|asset| asset.has_video && asset.path.exists()).map(|asset| (asset.id, asset.path.clone(), asset.duration)).collect();
                             for (id, path, duration) in thumbnails.into_iter().take(MAX_THUMBNAILS) { self.request_thumbnail(id, path, duration); }
                             self.next_id = self.media.iter().map(|asset| asset.id).chain(self.clips.iter().map(|clip| clip.id)).max().unwrap_or(0).saturating_add(1);
+                            let restored_links = migrate_legacy_links(&mut self.clips, self.video_tracks);
+                            if restored_links > 0 { self.project_dirty = true; }
                             self.playhead = project.playhead.max(0.0);
                             self.selected_media = self.media.iter().find(|asset| asset.path.exists()).map(|asset| asset.id);
                             self.selected_clip = self.clips.iter().find(|clip| clip.track == 0).map(|clip| clip.id);
@@ -917,6 +1100,7 @@ impl KadrixApp {
                             }
                             self.seek_timeline();
                             self.status = if self.missing_media.is_empty() { "Проект загружен.".into() } else { format!("Проект открыт. Не найдены исходники: {}. Выберите их заново.", self.missing_media.len()) };
+                            if restored_links > 0 { self.status = format!("{} Восстановлено связанных пар видео/аудио из формата прежних версий: {}. Проект помечен изменённым — сохраните его, чтобы закрепить связи.", self.status, restored_links); }
                             if !self.pending_import_after_open.is_empty() {
                                 let imports = std::mem::take(&mut self.pending_import_after_open);
                                 self.probe_paths(imports);
@@ -1856,29 +2040,46 @@ impl KadrixApp {
     }
 
     fn duplicate_clip(&mut self, id: u64) {
-        let Some(mut duplicate) = self.clips.iter().find(|clip| clip.id == id).cloned() else { return; };
-        let linked_audio = if duplicate.track < self.video_tracks {
-            linked_audio_clip(&self.clips, &duplicate, self.video_tracks).cloned()
-        } else { None };
+        let Some(original) = self.clips.iter().find(|clip| clip.id == id).cloned() else { return; };
+        let partner = linked_counterpart(&self.clips, &original, self.video_tracks).cloned();
+        let mut duplicate = original.clone();
         duplicate.id = self.next_id;
         duplicate.start += duplicate.duration;
+        let mut partner_duplicate = partner.map(|partner| {
+            let mut copy = partner.clone();
+            copy.id = self.next_id.saturating_add(1);
+            copy.start += copy.duration;
+            copy
+        });
+        if partner_duplicate.is_some() {
+            // Дублированная пара получает новую общую группу — id её видео-стороны.
+            let group = if duplicate.track < self.video_tracks { duplicate.id } else { partner_duplicate.as_ref().map(|copy| copy.id).unwrap_or(duplicate.id) };
+            duplicate.link_group = Some(group);
+            if let Some(copy) = partner_duplicate.as_mut() { copy.link_group = Some(group); }
+        } else {
+            duplicate.link_group = None;
+        }
         if duplicate.track == 0 && v1_clip_conflicts(&self.clips, duplicate.id, duplicate.start, duplicate.duration) {
             self.status = "Нельзя продублировать клип на V1: место после оригинала занято.".into();
             return;
         }
+        if let Some(copy) = &partner_duplicate {
+            if copy.track == 0 && v1_clip_conflicts(&self.clips, copy.id, copy.start, copy.duration) {
+                self.status = "Нельзя продублировать связанный видеоклип на V1: место после оригинала занято.".into();
+                return;
+            }
+        }
+        let has_partner = partner_duplicate.is_some();
         self.remember_edit();
-        self.next_id = self.next_id.saturating_add(1);
+        self.next_id = self.next_id.saturating_add(if has_partner { 2 } else { 1 });
         self.selected_clip = Some(duplicate.id);
         self.clips.push(duplicate);
-        if let Some(mut audio) = linked_audio {
-            audio.id = self.next_id;
-            audio.start += audio.duration;
-            self.next_id = self.next_id.saturating_add(1);
-            self.clips.push(audio);
-            self.status = "Клип вместе со связанным аудио продублирован сразу после оригинала.".into();
+        if let Some(copy) = partner_duplicate { self.clips.push(copy); }
+        self.status = if has_partner {
+            "Клип вместе со связанным партнёром продублирован сразу после оригинала.".into()
         } else {
-            self.status = "Клип продублирован сразу после оригинала.".into();
-        }
+            "Клип продублирован сразу после оригинала.".into()
+        };
     }
 
     fn detach_audio(&mut self, id: u64) {
@@ -1894,8 +2095,8 @@ impl KadrixApp {
             self.status = "Нет аудиодорожки: добавьте дорожку A перед отсоединением звука.".into();
             return;
         }
-        if linked_audio_clip(&self.clips, &clip, self.video_tracks).is_some() {
-            self.status = "Аудио этого клипа уже находится на аудиодорожке.".into();
+        if linked_counterpart(&self.clips, &clip, self.video_tracks).is_some() {
+            self.status = "У этого видеоклипа уже есть связанный аудиоклип: отдельное дублирующее аудио не создаётся. Разорвать пару можно пунктом «Разорвать связь» в меню клипа.".into();
             return;
         }
         self.remember_edit();
@@ -1903,12 +2104,87 @@ impl KadrixApp {
         audio_clip.id = self.next_id;
         self.next_id = self.next_id.saturating_add(1);
         audio_clip.track = self.video_tracks;
+        audio_clip.link_group = Some(clip.id);
+        self.clips[index].link_group = Some(clip.id);
         // Встроенный звук видео отключаем, иначе звук играл бы дважды:
         // из видеоклипа и с отдельной дорожки.
         self.clips[index].volume = 0.0;
         self.selected_clip = Some(audio_clip.id);
         self.clips.push(audio_clip);
-        self.status = "Аудио отсоединено на дорожку A1; встроенный звук видео отключён. Отменить можно через Undo.".into();
+        self.status = "Аудио отсоединено на дорожку A1 и связано с видео: перемещение, триммы, разрезание и скорость применяются к паре. Встроенный звук видео отключён; отменить можно через Undo.".into();
+    }
+
+    /// Смена скорости клипа и его связанного партнёра одним действием:
+    /// либо оба меняются под одной записью undo, либо отказ с причиной.
+    fn apply_clip_speed(&mut self, id: u64, new_speed: f64, coalesce: bool) -> Result<(), String> {
+        let Some(index) = self.clips.iter().position(|clip| clip.id == id) else { return Err("Клип не найден.".into()); };
+        let clip = self.clips[index].clone();
+        let partner = linked_counterpart(&self.clips, &clip, self.video_tracks).cloned();
+        let media_duration = |media_id: u64| self.media.iter().find(|asset| asset.id == media_id).map(|asset| asset.duration).unwrap_or(f64::MAX);
+        let clip_span = (media_duration(clip.media_id) - clip.source_in).max(0.05);
+        let partner_span = partner.as_ref().map(|partner| (media_duration(partner.media_id) - partner.source_in).max(0.05)).unwrap_or(0.0);
+        let (new_duration, partner_duration) = retimed_pair_durations(&clip, partner.as_ref(), new_speed, clip_span, partner_span)
+            .ok_or_else(|| "Новая скорость изменит длительности связанной пары по-разному и нарушит синхронизацию. Операция отменена: разорвите связь, если скорости сторон должны отличаться.".to_string())?;
+        if clip.track == 0 && v1_clip_conflicts(&self.clips, clip.id, clip.start, new_duration) {
+            return Err("Новая скорость изменит длину клипа и создаст перекрытие на V1. Сначала сдвиньте соседние клипы.".into());
+        }
+        if let (Some(partner), Some(partner_duration)) = (&partner, partner_duration) {
+            if partner.track == 0 && v1_clip_conflicts(&self.clips, partner.id, partner.start, partner_duration) {
+                return Err("Новая скорость изменит длину связанного видеоклипа и создаст перекрытие на V1. Сначала сдвиньте соседние клипы.".into());
+            }
+        }
+        if coalesce { self.remember_edit_coalesced(); } else { self.remember_edit(); }
+        self.clips[index].speed = new_speed;
+        self.clips[index].duration = new_duration;
+        if let (Some(partner), Some(partner_duration)) = (&partner, partner_duration) {
+            if let Some(partner_index) = self.clips.iter().position(|clip| clip.id == partner.id) {
+                self.clips[partner_index].speed = new_speed;
+                self.clips[partner_index].duration = partner_duration;
+            }
+        }
+        Ok(())
+    }
+
+    /// Слайдер «Начало источника» для клипа и его партнёра: конец исходного
+    /// диапазона у каждого свой, новые длительности обязаны совпасть.
+    fn apply_clip_source_start(&mut self, id: u64, target_source_in: f64) -> Result<(), String> {
+        let Some(index) = self.clips.iter().position(|clip| clip.id == id) else { return Err("Клип не найден.".into()); };
+        let clip = self.clips[index].clone();
+        let (new_source_in, new_duration) = source_start_trim(clip.source_in, clip.duration, clip.speed, target_source_in);
+        let partner = linked_counterpart(&self.clips, &clip, self.video_tracks).cloned();
+        let mut partner_values: Option<(f64, f64)> = None;
+        if let Some(partner) = &partner {
+            match counterpart_source_start_values(new_duration, partner, target_source_in) {
+                Some(values) => partner_values = Some(values),
+                None => return Err("Новое начало источника изменит длительность связанного клипа иначе, чем основного, и нарушит синхронизацию. Операция отменена: разорвите связь, если границы сторон должны отличаться.".into()),
+            }
+        }
+        self.remember_edit_coalesced();
+        self.clips[index].source_in = new_source_in;
+        self.clips[index].duration = new_duration;
+        if let (Some(partner), Some((partner_source_in, partner_duration))) = (&partner, partner_values) {
+            if let Some(partner_index) = self.clips.iter().position(|clip| clip.id == partner.id) {
+                self.clips[partner_index].source_in = partner_source_in;
+                self.clips[partner_index].duration = partner_duration;
+            }
+        }
+        Ok(())
+    }
+
+    /// Разорвать связь пары: оба клипа остаются на таймлайне как есть и
+    /// дальше редактируются по отдельности. Undo возвращает связь.
+    fn unlink_clip(&mut self, id: u64) {
+        let Some(index) = self.clips.iter().position(|clip| clip.id == id) else { return; };
+        let Some(group) = self.clips[index].link_group else {
+            self.status = "Этот клип не связан с другим клипом.".into();
+            return;
+        };
+        self.remember_edit();
+        self.clips[index].link_group = None;
+        for clip in self.clips.iter_mut().filter(|clip| clip.id != id && clip.link_group == Some(group)) {
+            clip.link_group = None;
+        }
+        self.status = "Связь видео/аудио разорвана: клипы теперь редактируются по отдельности. Undo вернёт связь.".into();
     }
 
     fn open_browser_folder(&mut self, path: PathBuf) {
@@ -2185,30 +2461,20 @@ impl KadrixApp {
                 .unwrap_or_else(|| { let clip = &self.clips[index]; clip.source_in + clip.duration.max(0.0) * clip_speed_or_one(clip.speed) });
             let mut start = self.clips[index].source_in as f32;
             if ui.add(egui::Slider::new(&mut start, 0.0..=(source_duration - 0.05).max(0.0) as f32).text("Начало источника")).changed() {
-                let (source_in, duration, speed) = (self.clips[index].source_in, self.clips[index].duration, self.clips[index].speed);
-                let (new_source_in, new_duration) = source_start_trim(source_in, duration, speed, start as f64);
-                self.remember_edit_coalesced();
-                self.clips[index].source_in = new_source_in;
-                self.clips[index].duration = new_duration;
-                self.seek_timeline();
+                let clip_id = self.clips[index].id;
+                match self.apply_clip_source_start(clip_id, start as f64) {
+                    Ok(()) => self.seek_timeline(),
+                    Err(error) => self.status = error,
+                }
             }
             ui.label(format!("Позиция: {:.2} сек", self.clips[index].start));
             ui.label(format!("Длина: {:.2} сек", self.clips[index].duration));
             let mut speed = self.clips[index].speed as f32;
             if ui.add(egui::Slider::new(&mut speed, 0.25..=4.0).text("Скорость")).changed() {
-                let (clip_start, source_in, duration, old_speed, track, clip_id) = (
-                    self.clips[index].start, self.clips[index].source_in, self.clips[index].duration,
-                    self.clips[index].speed, self.clips[index].track, self.clips[index].id,
-                );
-                let max_span = (source_duration - source_in).max(0.05);
-                let new_duration = retimed_duration(duration, old_speed, speed as f64, max_span);
-                if track == 0 && v1_clip_conflicts(&self.clips, clip_id, clip_start, new_duration) {
-                    self.status = "Новая скорость изменит длину клипа и создаст перекрытие на V1. Сначала сдвиньте соседние клипы.".into();
-                } else {
-                    self.remember_edit_coalesced();
-                    self.clips[index].speed = speed as f64;
-                    self.clips[index].duration = new_duration;
-                    self.seek_timeline();
+                let clip_id = self.clips[index].id;
+                match self.apply_clip_speed(clip_id, speed as f64, true) {
+                    Ok(()) => self.seek_timeline(),
+                    Err(error) => self.status = error,
                 }
             }
             ui.separator();
@@ -2225,6 +2491,11 @@ impl KadrixApp {
                 self.clips[index].title_size = title_size as u32;
                 self.seek_timeline();
             }
+        }
+        if linked_counterpart(&self.clips, &self.clips[index], self.video_tracks).is_some() {
+            ui.separator();
+            ui.label(format!("{} Связанная пара видео/аудио: перемещение, триммы, разрезание, удаление и скорость применяются к обоим клипам.", icons::LINK));
+            if ui.button(format!("{} Разорвать связь", icons::LINK_BREAK)).clicked() { self.unlink_clip(clip_id); }
         }
         ui.add_space(12.0);
         ui.label(egui::RichText::new(&self.status).size(10.0).color(Color32::from_gray(150)));
@@ -2683,11 +2954,20 @@ impl KadrixApp {
                     painter.rect_filled(handle, 1.0, Color32::WHITE);
                 }
             }
+            if clip_rect.width() >= 24.0 && linked_counterpart(&self.clips, clip, self.video_tracks).is_some() {
+                let link_center = Pos2::new(clip_rect.right() - 11.0, clip_rect.top() + 9.0);
+                let link_color = Color32::from_rgb(125, 211, 252);
+                painter.rect_stroke(Rect::from_center_size(link_center + Vec2::new(-2.5, 0.0), Vec2::new(8.0, 6.0)), 2.0, Stroke::new(1.2, link_color), egui::StrokeKind::Inside);
+                painter.rect_stroke(Rect::from_center_size(link_center + Vec2::new(2.5, 0.0), Vec2::new(8.0, 6.0)), 2.0, Stroke::new(1.2, link_color), egui::StrokeKind::Inside);
+            }
             let clip_response = ui.interact(clip_rect, ui.id().with(("clip-menu", clip.id)), Sense::click_and_drag());
             hit_rects.push((clip.id, clip_rect, clip_response.clone()));
             if let Some(pointer) = ui.ctx().input(|input| input.pointer.hover_pos()).filter(|pointer| clip_rect.contains(*pointer)) {
                 if pointer.x <= clip_rect.left() + 8.0 || pointer.x >= clip_rect.right() - 8.0 { ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal); }
             }
+            let clip_linked = linked_counterpart(&self.clips, clip, self.video_tracks).is_some();
+            let clip_media_has_audio = self.media.iter().find(|asset| asset.id == clip.media_id).map(|asset| asset.has_audio).unwrap_or(false);
+            let clip_is_video_side = clip.track < self.video_tracks;
             clip_response.context_menu(|ui| {
                 let muted = clip.volume <= 0.0;
                 if ui.button(format!("{} Разрезать здесь", icons::SCISSORS)).clicked() { clip_action = Some((clip.id, 4)); ui.close_menu(); }
@@ -2696,6 +2976,12 @@ impl KadrixApp {
                 if ui.button(format!("{} {}", if muted { icons::SPEAKER_HIGH } else { icons::SPEAKER_X }, if muted { "Включить звук" } else { "Отключить звук" })).clicked() { clip_action = Some((clip.id, 8)); ui.close_menu(); }
                 if ui.button(format!("{} Изменить скорость", icons::GAUGE)).clicked() { clip_action = Some((clip.id, 9)); ui.close_menu(); }
                 if ui.button(format!("{} Удалить", icons::TRASH)).clicked() { clip_action = Some((clip.id, 6)); ui.close_menu(); }
+                if clip_is_video_side && clip_media_has_audio && !clip_linked {
+                    if ui.button(format!("{} Отсоединить аудио", icons::LINK)).clicked() { clip_action = Some((clip.id, 2)); ui.close_menu(); }
+                }
+                if clip_linked {
+                    if ui.button(format!("{} Разорвать связь", icons::LINK_BREAK)).clicked() { clip_action = Some((clip.id, 10)); ui.close_menu(); }
+                }
             });
         }
         for (media_id, path, duration, source_at) in timeline_thumbnail_requests {
@@ -2733,22 +3019,14 @@ impl KadrixApp {
                 9 => {
                     if let Some(clip) = self.clips.iter().find(|clip| clip.id == id).cloned() {
                         let new_speed = match (clip.speed * 100.0).round() as i32 { 100 => 125, 125 => 150, 150 => 50, _ => 100 } as f64 / 100.0;
-                        let source_duration = self.media.iter().find(|asset| asset.id == clip.media_id).map(|asset| asset.duration).unwrap_or(f64::MAX);
-                        let max_span = (source_duration - clip.source_in).max(0.05);
-                        let new_duration = retimed_duration(clip.duration, clip.speed, new_speed, max_span);
-                        if clip.track == 0 && v1_clip_conflicts(&self.clips, clip.id, clip.start, new_duration) {
-                            self.status = "Новая скорость изменит длину клипа и создаст перекрытие на V1. Сначала сдвиньте соседние клипы.".into();
-                        } else {
-                            self.remember_edit();
-                            if let Some(current) = self.clips.iter_mut().find(|current| current.id == id) {
-                                current.speed = new_speed;
-                                current.duration = new_duration;
-                            }
-                            self.status = format!("Скорость клипа: {:.2}×", new_speed);
+                        match self.apply_clip_speed(id, new_speed, false) {
+                            Ok(()) => self.status = format!("Скорость клипа: {:.2}×", new_speed),
+                            Err(error) => self.status = error,
                         }
                         self.seek_timeline();
                     }
                 },
+                10 => self.unlink_clip(id),
                 _ => {}
             }
         }
@@ -2776,14 +3054,24 @@ impl KadrixApp {
         if let Some((clip_id, clip_rect, _)) = hit_rects.iter().find(|(_, _, clip_response)| clip_response.drag_started()) {
             if let Some(pointer) = ui.ctx().input(|input| input.pointer.interact_pos()) {
                 if clip_rect.contains(pointer) {
-                    let clip_data = self.clips.iter().find(|clip| clip.id == *clip_id).map(|clip| (clip.start, clip.source_in, clip.duration));
-                    if let Some((start, source_in, duration)) = clip_data {
+                    let dragged = self.clips.iter().find(|clip| clip.id == *clip_id).cloned();
+                    if let Some(dragged) = dragged {
                         self.stop_playback();
                         self.remember_edit();
                         self.selected_clip = Some(*clip_id);
                         let edge = 8.0;
                         let mode = if pointer.x < clip_rect.left() + edge { DragMode::TrimStart } else if pointer.x > clip_rect.right() - edge { DragMode::TrimEnd } else { DragMode::Move };
-                        self.drag = Some(DragState { clip_id: *clip_id, mode, pointer_x: pointer.x, start, source_in, duration });
+                        let media_duration = |media_id: u64| self.media.iter().find(|asset| asset.id == media_id).map(|asset| asset.duration).unwrap_or(f64::MAX);
+                        let linked = linked_counterpart(&self.clips, &dragged, self.video_tracks).map(|partner| {
+                            (partner.id, DragSnapshot {
+                                start: partner.start, source_in: partner.source_in, duration: partner.duration,
+                                speed: partner.speed, track: partner.track, source_duration: media_duration(partner.media_id),
+                            })
+                        });
+                        self.drag = Some(DragState {
+                            clip_id: *clip_id, mode, pointer_x: pointer.x,
+                            start: dragged.start, source_in: dragged.source_in, duration: dragged.duration, track: dragged.track, linked,
+                        });
                     }
                 }
             }
@@ -2817,11 +3105,40 @@ impl KadrixApp {
                     };
                     if target_track == 0 && v1_clip_conflicts(&self.clips, drag.clip_id, candidate_start, candidate_duration) {
                         self.status = "Эта позиция недоступна: клипы V1 не могут перекрываться. Переместите указатель в свободное место или на V2/V3.".into();
-                    } else if let Some(clip) = self.clips.iter_mut().find(|clip| clip.id == drag.clip_id) {
-                        clip.track = target_track;
-                        clip.start = candidate_start;
-                        clip.source_in = candidate_source_in;
-                        clip.duration = candidate_duration;
+                    } else {
+                        let drag_orig = DragSnapshot { start: drag.start, source_in: drag.source_in, duration: drag.duration, speed: current.speed, track: drag.track, source_duration };
+                        let mut linked_candidate: Option<(u64, f64, f64, f64, usize)> = None;
+                        let mut linked_error: Option<String> = None;
+                        if let Some((partner_id, partner_orig)) = drag.linked {
+                            match linked_drag_candidate(drag.mode, drag_orig, (candidate_start, candidate_source_in, candidate_duration), target_track, partner_orig, delta, self.video_tracks, self.audio_tracks) {
+                                Some((partner_start, partner_source_in, partner_duration, partner_track)) => {
+                                    if partner_track == 0 && v1_clip_conflicts(&self.clips, partner_id, partner_start, partner_duration) {
+                                        linked_error = Some("Связанный видеоклип не помещается на V1 в этой позиции — пара не изменена.".into());
+                                    } else {
+                                        linked_candidate = Some((partner_id, partner_start, partner_source_in, partner_duration, partner_track));
+                                    }
+                                }
+                                None => linked_error = Some("Операция изменит связанную пару по-разному и нарушит синхронизацию — пара не изменена. Разорвите связь, если нужно редактировать клипы по отдельности.".into()),
+                            }
+                        }
+                        if let Some(error) = linked_error {
+                            self.status = error;
+                        } else {
+                            if let Some(clip) = self.clips.iter_mut().find(|clip| clip.id == drag.clip_id) {
+                                clip.track = target_track;
+                                clip.start = candidate_start;
+                                clip.source_in = candidate_source_in;
+                                clip.duration = candidate_duration;
+                            }
+                            if let Some((partner_id, partner_start, partner_source_in, partner_duration, partner_track)) = linked_candidate {
+                                if let Some(partner) = self.clips.iter_mut().find(|clip| clip.id == partner_id) {
+                                    partner.track = partner_track;
+                                    partner.start = partner_start;
+                                    partner.source_in = partner_source_in;
+                                    partner.duration = partner_duration;
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -3341,38 +3658,55 @@ impl KadrixApp {
 
     fn split_selected(&mut self) {
         let Some(id) = self.selected_clip else { return; };
-        let Some(index) = self.clips.iter().position(|clip| clip.id == id) else { return; };
-        let clip = self.clips[index].clone();
-        let Some((left, right)) = split_clip_at(&clip, self.playhead, self.next_id) else {
-            self.status = "Курсор должен находиться внутри выбранного клипа.".into();
+        let Some(clip) = self.clips.iter().find(|clip| clip.id == id).cloned() else { return; };
+        let has_partner = linked_counterpart(&self.clips, &clip, self.video_tracks).is_some();
+        let Some(outcome) = split_clip_with_linked(&self.clips, id, self.playhead, self.next_id, self.video_tracks) else {
+            self.status = if has_partner {
+                "Курсор должен находиться внутри обоих связанных клипов.".into()
+            } else {
+                "Курсор должен находиться внутри выбранного клипа.".into()
+            };
             return;
         };
         self.remember_edit();
-        self.next_id = self.next_id.saturating_add(1);
-        self.clips[index] = left;
-        self.selected_clip = Some(right.id);
-        self.clips.push(right);
-        self.status = "Клип разделён.".into();
+        self.next_id = self.next_id.saturating_add(outcome.consumed_ids);
+        self.clips = outcome.clips;
+        self.selected_clip = Some(outcome.right_id);
+        self.status = if outcome.consumed_ids > 1 { "Связанная пара разрезана в позиции курсора.".into() } else { "Клип разделён.".into() };
         self.seek_timeline();
     }
 
     fn delete_selected(&mut self) {
         let Some(id) = self.selected_clip else { return; };
-        if let Some(index) = self.clips.iter().position(|clip| clip.id == id) {
-            self.remember_edit();
-            self.clips.remove(index);
-            self.selected_clip = None;
-            self.status = "Клип удалён.".into();
-            self.seek_timeline();
-        }
+        let Some(clip) = self.clips.iter().find(|clip| clip.id == id).cloned() else { return; };
+        let ids = linked_delete_ids(&self.clips, &clip, self.video_tracks);
+        let has_partner = ids.len() > 1;
+        self.remember_edit();
+        self.clips.retain(|clip| !ids.contains(&clip.id));
+        self.selected_clip = None;
+        self.status = if has_partner {
+            "Клип и его связанный партнёр удалены с таймлайна (исходники в медиатеке сохранены). Undo вернёт пару.".into()
+        } else {
+            "Клип удалён.".into()
+        };
+        self.seek_timeline();
     }
 
     fn ripple_delete_selected(&mut self) {
         let Some(id) = self.selected_clip else { return; };
-        let Some(index) = self.clips.iter().position(|clip| clip.id == id) else { return; };
-        let removed = self.clips[index].clone();
+        let Some(removed) = self.clips.iter().find(|clip| clip.id == id).cloned() else { return; };
+        let partner = linked_counterpart(&self.clips, &removed, self.video_tracks).cloned();
+        if let Some(partner) = &partner {
+            if (partner.start - removed.start).abs() > 1e-9 || (partner.end() - removed.end()).abs() > 1e-9 {
+                self.status = "У связанной пары разные границы — ripple-удаление со сдвигом невозможно без рассинхронизации. Разорвите связь и удалите клипы по отдельности.".into();
+                return;
+            }
+        }
+        let mut ids = vec![id];
+        if let Some(partner) = &partner { ids.push(partner.id); }
+        let has_partner = ids.len() > 1;
         self.remember_edit();
-        self.clips.remove(index);
+        self.clips.retain(|clip| !ids.contains(&clip.id));
         for clip in self.clips.iter_mut().filter(|clip| clip.start >= removed.end() - 0.001) {
             clip.start = (clip.start - removed.duration).max(0.0);
         }
@@ -3381,7 +3715,7 @@ impl KadrixApp {
         if self.playhead >= removed.end() { self.playhead -= removed.duration; }
         else if self.playhead >= removed.start { self.playhead = removed.start; }
         self.selected_clip = None;
-        self.status = "Клип удалён, дорожка схлопнута.".into();
+        self.status = if has_partner { "Связанная пара удалена, таймлайн схлопнут.".into() } else { "Клип удалён, дорожка схлопнута.".into() };
         self.seek_timeline();
     }
 
@@ -3393,9 +3727,26 @@ impl KadrixApp {
             self.status = "Курсор должен находиться внутри клипа для Q.".into();
             return;
         };
+        let partner = linked_counterpart(&self.clips, &clip, self.video_tracks).cloned();
+        let mut partner_values: Option<(f64, f64)> = None;
+        if let Some(partner) = &partner {
+            match counterpart_trimmed_start_values(&clip, partner, self.playhead) {
+                Some(values) => partner_values = Some(values),
+                None => {
+                    self.status = "Курсор должен находиться внутри обоих связанных клипов (Q).".into();
+                    return;
+                }
+            }
+        }
         self.remember_edit();
         self.clips[index].source_in = new_source_in;
         self.clips[index].duration = new_duration;
+        if let (Some(partner), Some((partner_source_in, partner_duration))) = (&partner, partner_values) {
+            if let Some(partner_index) = self.clips.iter().position(|clip| clip.id == partner.id) {
+                self.clips[partner_index].source_in = partner_source_in;
+                self.clips[partner_index].duration = partner_duration;
+            }
+        }
         for later in self.clips.iter_mut().filter(|other| other.id != id && other.start >= clip.end() - 0.001) {
             later.start = (later.start - cut).max(0.0);
         }
@@ -3417,8 +3768,24 @@ impl KadrixApp {
             return;
         }
         let removed_tail = clip.duration - keep;
+        let partner = linked_counterpart(&self.clips, &clip, self.video_tracks).cloned();
+        let mut partner_keep: Option<f64> = None;
+        if let Some(partner) = &partner {
+            match counterpart_trim_end_keep(&clip, partner, self.playhead) {
+                Some(partner_keep_value) => partner_keep = Some(partner_keep_value),
+                None => {
+                    self.status = "Курсор должен находиться внутри обоих связанных клипов (W).".into();
+                    return;
+                }
+            }
+        }
         self.remember_edit();
         self.clips[index].duration = keep;
+        if let (Some(partner), Some(partner_keep)) = (&partner, partner_keep) {
+            if let Some(partner_index) = self.clips.iter().position(|clip| clip.id == partner.id) {
+                self.clips[partner_index].duration = partner_keep;
+            }
+        }
         for later in self.clips.iter_mut().filter(|other| other.id != id && other.start >= clip.end() - 0.001) {
             later.start = (later.start - removed_tail).max(0.0);
         }
@@ -4035,7 +4402,7 @@ fn main() -> eframe::Result<()> {
 
 #[cfg(test)]
 mod project_tests {
-    use super::{added_media_clips, collect_media_files, destination_must_be_confirmed, drag_trim_end_values, drag_trim_start_values, format_timecode, linked_audio_clip, looks_like_project_file, next_marker_number, read_project_document, retimed_duration, shift_audio_tracks_for_video_insertion, source_start_trim, split_clip_at, timeline_lane_height, timeline_time_at_x, timeline_x_at_time, timeline_thumbnail_bucket, timeline_thumbnail_index, trimmed_start_at, v1_clip_conflicts, waveform_clip_uv, Clip, Media, ProjectDocument, TimelineMarker, Workspace};
+    use super::{added_media_clips, collect_media_files, counterpart_source_start_values, counterpart_trim_end_keep, counterpart_trimmed_start_values, destination_must_be_confirmed, drag_trim_end_values, drag_trim_start_values, format_timecode, linked_counterpart, linked_delete_ids, linked_drag_candidate, looks_like_project_file, migrate_legacy_links, next_marker_number, read_project_document, retimed_duration, retimed_pair_durations, shift_audio_tracks_for_video_insertion, source_start_trim, split_clip_at, split_clip_with_linked, timeline_lane_height, timeline_time_at_x, timeline_x_at_time, timeline_thumbnail_bucket, timeline_thumbnail_index, trimmed_start_at, v1_clip_conflicts, waveform_clip_uv, Clip, DragMode, DragSnapshot, KadrixApp, Media, ProjectDocument, TimelineMarker, Workspace};
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -4301,7 +4668,9 @@ mod project_tests {
         assert_eq!((clips[0].id, clips[0].track, clips[0].volume), (10, 0, 0.0));
         assert_eq!((clips[1].id, clips[1].track, clips[1].volume), (11, 1, 1.0));
         assert_eq!((clips[1].start, clips[1].source_in, clips[1].duration), (3.0, 1.0, 4.0));
-        assert!(linked_audio_clip(&clips, &clips[0], 1).is_some());
+        assert_eq!(clips[0].link_group, Some(10));
+        assert_eq!(clips[1].link_group, Some(10));
+        assert!(linked_counterpart(&clips, &clips[0], 1).is_some());
     }
 
     #[test]
@@ -4318,16 +4687,363 @@ mod project_tests {
         let clips = added_media_clips(&audio_only, 1, 0.0, 0.0, 5.0, 1, 1, 10);
         assert_eq!(clips.len(), 1);
         assert_eq!(clips[0].track, 1);
+        assert_eq!(clips[0].link_group, None);
     }
 
     #[test]
-    fn linked_audio_clip_ignores_self_and_unrelated_clips() {
+    fn linked_counterpart_matches_by_group_only() {
         let asset = import_test_asset(true, true);
-        let clips = added_media_clips(&asset, 0, 3.0, 1.0, 4.0, 1, 1, 10);
-        assert!(linked_audio_clip(&clips, &clips[1], 1).is_none());
-        let mut other = clips.clone();
-        other[1].duration = 2.0;
-        assert!(linked_audio_clip(&other, &other[0], 1).is_none());
+        let mut clips = added_media_clips(&asset, 0, 3.0, 1.0, 4.0, 1, 1, 10);
+        assert_eq!(linked_counterpart(&clips, &clips[0], 1).map(|clip| clip.id), Some(11));
+        assert_eq!(linked_counterpart(&clips, &clips[1], 1).map(|clip| clip.id), Some(10));
+        // Группа — единственный критерий: расхождение параметров не отменяет связь.
+        clips[1].duration = 2.0;
+        assert!(linked_counterpart(&clips, &clips[0], 1).is_some());
+        // Без link_group связи нет, даже при одинаковых параметрах (не угадываем).
+        let mut unlinked = clips.clone();
+        unlinked[0].link_group = None;
+        unlinked[1].link_group = None;
+        unlinked[1].duration = 4.0;
+        assert!(linked_counterpart(&unlinked, &unlinked[0], 1).is_none());
+        // Группа есть, партнёра нет (осиротевшая связь) — None, без паники.
+        unlinked[1].link_group = Some(10);
+        assert!(linked_counterpart(&unlinked, &unlinked[0], 1).is_none());
+        assert!(linked_counterpart(&unlinked, &unlinked[1], 1).is_none());
+        // Два кандидата с той же группой — неоднозначно, None.
+        let mut extra = clips.clone();
+        let mut third = clips[1].clone();
+        third.id = 12;
+        extra.push(third);
+        assert!(linked_counterpart(&extra, &extra[0], 1).is_none());
+    }
+
+    fn linked_pair_fixture() -> Vec<Clip> {
+        let asset = import_test_asset(true, true);
+        added_media_clips(&asset, 0, 0.0, 0.0, 4.0, 1, 1, 10)
+    }
+
+    #[test]
+    fn split_clip_with_linked_splits_both_sides_and_regroups_right_halves() {
+        let clips = linked_pair_fixture();
+        let outcome = split_clip_with_linked(&clips, 10, 2.0, 12, 1).unwrap();
+        assert_eq!(outcome.consumed_ids, 2);
+        assert_eq!(outcome.right_id, 12);
+        assert_eq!(outcome.clips.len(), 4);
+        let by_id = |id: u64| outcome.clips.iter().find(|clip| clip.id == id).unwrap().clone();
+        assert_eq!((by_id(10).duration, by_id(10).link_group), (2.0, Some(10)));
+        assert_eq!((by_id(11).duration, by_id(11).link_group), (2.0, Some(10)));
+        assert_eq!((by_id(12).start, by_id(12).duration, by_id(12).link_group), (2.0, 2.0, Some(12)));
+        assert_eq!((by_id(13).start, by_id(13).duration, by_id(13).link_group), (2.0, 2.0, Some(12)));
+        // Входной вектор не тронут: отказ/успех чистой функции не мутирует вход.
+        assert_eq!(clips.len(), 2);
+        assert_eq!(clips[0].duration, 4.0);
+    }
+
+    #[test]
+    fn split_clip_with_linked_refuses_when_point_is_outside_counterpart() {
+        let mut clips = linked_pair_fixture();
+        clips[1].start = 10.0; // партнёр вручную сдвинут — пара рассинхронизирована
+        assert!(split_clip_with_linked(&clips, 10, 2.0, 12, 1).is_none());
+        assert_eq!(clips.len(), 2);
+        assert_eq!(clips[0].duration, 4.0);
+    }
+
+    #[test]
+    fn split_clip_with_linked_splits_single_clip_without_partner() {
+        let mut clips = linked_pair_fixture();
+        clips.retain(|clip| clip.id != 11);
+        clips[0].link_group = None;
+        let outcome = split_clip_with_linked(&clips, 10, 2.0, 12, 1).unwrap();
+        assert_eq!(outcome.consumed_ids, 1);
+        assert_eq!(outcome.clips.len(), 2);
+        assert_eq!(outcome.clips[1].link_group, None);
+    }
+
+    #[test]
+    fn linked_drag_move_shifts_partner_and_clamps_its_track() {
+        let orig = DragSnapshot { start: 0.0, source_in: 0.0, duration: 4.0, speed: 1.0, track: 0, source_duration: 12.0 };
+        let partner = DragSnapshot { start: 0.0, source_in: 0.0, duration: 4.0, speed: 1.0, track: 3, source_duration: 12.0 };
+        // Видео V1->V3 при 3 видео- и 2 аудио-дорожках: аудио A1->A3 клампится в A2.
+        let (start, source_in, duration, track) = linked_drag_candidate(DragMode::Move, orig, (5.0, 0.0, 4.0), 2, partner, 5.0, 3, 2).unwrap();
+        assert_eq!((start, source_in, duration, track), (5.0, 0.0, 4.0, 4));
+        // Одна аудиодорожка: партнёр остаётся на ней.
+        let (_, _, _, track) = linked_drag_candidate(DragMode::Move, orig, (5.0, 0.0, 4.0), 2, partner, 5.0, 3, 1).unwrap();
+        assert_eq!(track, 3);
+    }
+
+    #[test]
+    fn linked_drag_trim_start_refuses_when_partner_clamp_diverges() {
+        let orig = DragSnapshot { start: 5.0, source_in: 5.0, duration: 4.0, speed: 1.0, track: 0, source_duration: 12.0 };
+        let same = DragSnapshot { start: 5.0, source_in: 5.0, duration: 4.0, speed: 1.0, track: 1, source_duration: 12.0 };
+        let candidate = drag_trim_start_values(orig.start, orig.source_in, orig.duration, orig.speed, -2.0);
+        assert!(linked_drag_candidate(DragMode::TrimStart, orig, candidate, 0, same, -2.0, 1, 1).is_some());
+        // Партнёр у начала исходника: его кламп не даст тот же сдвиг.
+        let divergent = DragSnapshot { source_in: 0.5, ..same };
+        assert!(linked_drag_candidate(DragMode::TrimStart, orig, candidate, 0, divergent, -2.0, 1, 1).is_none());
+    }
+
+    #[test]
+    fn linked_drag_trim_end_refuses_when_partner_media_is_shorter() {
+        let orig = DragSnapshot { start: 0.0, source_in: 6.0, duration: 2.0, speed: 1.0, track: 0, source_duration: 10.0 };
+        let same = DragSnapshot { track: 1, ..orig };
+        let candidate = drag_trim_end_values(orig.start, orig.source_in, orig.duration, orig.speed, orig.source_duration, 5.0);
+        assert!(linked_drag_candidate(DragMode::TrimEnd, orig, candidate, 0, same, 5.0, 1, 1).is_some());
+        let divergent = DragSnapshot { source_duration: 7.0, ..same };
+        assert!(linked_drag_candidate(DragMode::TrimEnd, orig, candidate, 0, divergent, 5.0, 1, 1).is_none());
+    }
+
+    #[test]
+    fn counterpart_ripple_trim_helpers_require_matching_timeline_ranges() {
+        let clips = linked_pair_fixture();
+        let (video, audio) = (&clips[0], &clips[1]);
+        assert_eq!(counterpart_trimmed_start_values(video, audio, 1.0), Some((1.0, 3.0)));
+        assert_eq!(counterpart_trim_end_keep(video, audio, 3.0), Some(3.0));
+        assert!(counterpart_trimmed_start_values(video, audio, 0.01).is_none());
+        assert!(counterpart_trim_end_keep(video, audio, 3.99).is_none());
+        let mut shifted = clips.clone();
+        shifted[1].start = 5.0;
+        assert!(counterpart_trimmed_start_values(&shifted[0], &shifted[1], 2.0).is_none());
+        assert!(counterpart_trim_end_keep(&shifted[0], &shifted[1], 2.0).is_none());
+    }
+
+    #[test]
+    fn retimed_pair_durations_refuses_divergent_sides() {
+        let clips = linked_pair_fixture();
+        let (video, audio) = (&clips[0], &clips[1]);
+        assert_eq!(retimed_pair_durations(video, Some(audio), 2.0, 12.0, 12.0), Some((2.0, Some(2.0))));
+        assert_eq!(retimed_pair_durations(video, None, 2.0, 12.0, 0.0), Some((2.0, None)));
+        let mut divergent = clips.clone();
+        divergent[1].duration = 2.0; // span пары разный — длительности разойдутся
+        assert!(retimed_pair_durations(&divergent[0], Some(&divergent[1]), 0.5, 12.0, 12.0).is_none());
+    }
+
+    #[test]
+    fn counterpart_source_start_values_requires_equal_new_duration() {
+        let clips = linked_pair_fixture();
+        assert_eq!(counterpart_source_start_values(3.0, &clips[1], 1.0), Some((1.0, 3.0)));
+        assert!(counterpart_source_start_values(2.5, &clips[1], 1.0).is_none());
+    }
+
+    #[test]
+    fn migrate_legacy_links_restores_only_unambiguous_editor_pairs() {
+        let mut clips = linked_pair_fixture();
+        for clip in clips.iter_mut() { clip.link_group = None; }
+        assert_eq!(migrate_legacy_links(&mut clips, 1), 1);
+        assert_eq!(clips[0].link_group, Some(10));
+        assert_eq!(clips[1].link_group, Some(10));
+        // Неприглушённое видео — не отпечаток нашей пары: не связываем.
+        let mut unmuted = linked_pair_fixture();
+        for clip in unmuted.iter_mut() { clip.link_group = None; }
+        unmuted[0].volume = 1.0;
+        assert_eq!(migrate_legacy_links(&mut unmuted, 1), 0);
+        // Два одинаковых аудиоклипа-кандидата — неоднозначно.
+        let mut ambiguous = linked_pair_fixture();
+        for clip in ambiguous.iter_mut() { clip.link_group = None; }
+        let mut extra_audio = ambiguous[1].clone();
+        extra_audio.id = 12;
+        ambiguous.push(extra_audio);
+        assert_eq!(migrate_legacy_links(&mut ambiguous, 1), 0);
+        // Другой источник — не пара.
+        let mut foreign = linked_pair_fixture();
+        for clip in foreign.iter_mut() { clip.link_group = None; }
+        foreign[1].media_id = 99;
+        assert_eq!(migrate_legacy_links(&mut foreign, 1), 0);
+    }
+
+    #[test]
+    fn linked_delete_ids_includes_partner_only_when_linked() {
+        let clips = linked_pair_fixture();
+        assert_eq!(linked_delete_ids(&clips, &clips[0], 1), vec![10, 11]);
+        let mut unlinked = clips.clone();
+        unlinked[0].link_group = None;
+        unlinked[1].link_group = None;
+        assert_eq!(linked_delete_ids(&unlinked, &unlinked[0], 1), vec![10]);
+    }
+
+    #[test]
+    fn project_round_trip_preserves_link_groups() {
+        let asset = import_test_asset(true, true);
+        let clips = added_media_clips(&asset, 0, 0.0, 0.0, 4.0, 1, 1, 10);
+        let project = ProjectDocument {
+            version: 4, name: "Linked".into(), media: vec![asset], clips, markers: Vec::new(),
+            video_tracks: 1, audio_tracks: 1, width: 1920, height: 1080, fps: 24, playhead: 0.0,
+        };
+        let json = serde_json::to_vec(&project).unwrap();
+        let reloaded: ProjectDocument = serde_json::from_slice(&json).unwrap();
+        assert_eq!(reloaded.clips[0].link_group, Some(10));
+        assert_eq!(reloaded.clips[1].link_group, Some(10));
+    }
+
+    #[test]
+    fn legacy_project_clips_without_link_group_load_unlinked() {
+        let path = temp_project_path();
+        std::fs::write(&path, r#"{"version":2,"name":"Old","media":[{"id":7,"path":"/tmp/old.mp4","duration":12.0,"width":1920,"height":1080,"fps":24.0,"has_video":true,"has_audio":true}],"clips":[{"id":10,"media_id":7,"track":0,"start":0.0,"source_in":0.0,"duration":4.0,"speed":1.0,"volume":0.0,"scale":1.0,"brightness":0.0,"contrast":1.0,"saturation":1.0,"lift":[0.0,0.0,0.0],"gamma":[0.0,0.0,0.0],"gain":[0.0,0.0,0.0],"title":"","title_size":64},{"id":11,"media_id":7,"track":1,"start":0.0,"source_in":0.0,"duration":4.0,"volume":1.0,"scale":1.0,"brightness":0.0,"contrast":1.0,"saturation":1.0,"lift":[0.0,0.0,0.0],"gamma":[0.0,0.0,0.0],"gain":[0.0,0.0,0.0],"title":"","title_size":64}],"markers":[],"video_tracks":1,"audio_tracks":1,"width":1920,"height":1080,"fps":24,"playhead":0.0}"#).unwrap();
+        let project = read_project_document(&path).unwrap();
+        let _ = std::fs::remove_file(path);
+        assert_eq!(project.clips.len(), 2);
+        assert_eq!(project.clips[0].link_group, None);
+        assert_eq!(project.clips[1].link_group, None);
+        // Миграция на загруженном старом проекте восстанавливает именно эту пару.
+        let mut clips = project.clips;
+        assert_eq!(migrate_legacy_links(&mut clips, project.video_tracks), 1);
+        assert_eq!(clips[1].link_group, Some(10));
+    }
+
+    fn linked_pair_app() -> KadrixApp {
+        let mut app = KadrixApp::default();
+        let asset = import_test_asset(true, true);
+        app.media = vec![asset.clone()];
+        app.clips = added_media_clips(&asset, 0, 0.0, 0.0, 4.0, app.video_tracks, app.audio_tracks, 10);
+        app.next_id = 12;
+        app.selected_clip = Some(10);
+        app
+    }
+
+    #[test]
+    fn linked_split_undo_redo_together() {
+        let mut app = linked_pair_app();
+        app.playhead = 2.0;
+        app.split_selected();
+        assert_eq!(app.clips.len(), 4);
+        assert!(app.clips.iter().any(|clip| clip.id == 12 && clip.track == 0 && clip.link_group == Some(12)));
+        assert!(app.clips.iter().any(|clip| clip.id == 13 && clip.track == 1 && clip.link_group == Some(12)));
+        app.undo();
+        assert_eq!(app.clips.len(), 2);
+        assert!(app.clips.iter().all(|clip| clip.duration == 4.0 && clip.link_group == Some(10)));
+        app.redo();
+        assert_eq!(app.clips.len(), 4);
+    }
+
+    #[test]
+    fn linked_delete_removes_both_sides_and_undo_restores() {
+        let mut app = linked_pair_app();
+        app.delete_selected();
+        assert!(app.clips.is_empty());
+        app.undo();
+        assert_eq!(app.clips.len(), 2);
+        assert!(app.clips.iter().any(|clip| clip.id == 10));
+        assert!(app.clips.iter().any(|clip| clip.id == 11));
+    }
+
+    #[test]
+    fn linked_ripple_trims_apply_to_both_sides() {
+        let mut app = linked_pair_app();
+        app.playhead = 1.0;
+        app.ripple_trim_start();
+        assert!(app.clips.iter().all(|clip| clip.source_in == 1.0 && clip.duration == 3.0));
+        app.undo();
+        assert!(app.clips.iter().all(|clip| clip.source_in == 0.0 && clip.duration == 4.0));
+        app.playhead = 3.0;
+        app.ripple_trim_end();
+        assert!(app.clips.iter().all(|clip| clip.duration == 3.0));
+        app.undo();
+        assert!(app.clips.iter().all(|clip| clip.duration == 4.0));
+    }
+
+    #[test]
+    fn linked_ripple_delete_removes_pair_and_shifts_following() {
+        let mut app = linked_pair_app();
+        let mut follower = app.clips[0].clone();
+        follower.id = 20;
+        follower.start = 4.0;
+        follower.duration = 2.0;
+        follower.link_group = None;
+        follower.volume = 1.0;
+        app.clips.push(follower);
+        app.selected_clip = Some(10);
+        app.ripple_delete_selected();
+        assert_eq!(app.clips.len(), 1);
+        assert_eq!((app.clips[0].id, app.clips[0].start), (20, 0.0));
+        app.undo();
+        assert_eq!(app.clips.len(), 3);
+        assert!(app.clips.iter().any(|clip| clip.id == 20 && clip.start == 4.0));
+    }
+
+    #[test]
+    fn linked_speed_change_applies_to_both_and_blocks_overlap_atomically() {
+        let mut app = linked_pair_app();
+        app.apply_clip_speed(10, 2.0, false).unwrap();
+        assert!(app.clips.iter().all(|clip| clip.speed == 2.0 && clip.duration == 2.0));
+        app.undo();
+        assert!(app.clips.iter().all(|clip| clip.speed == 1.0 && clip.duration == 4.0));
+        // Сосед на V1 сразу после пары: замедление заблокировано целиком.
+        let mut neighbor = app.clips[0].clone();
+        neighbor.id = 20;
+        neighbor.start = 4.0;
+        neighbor.duration = 4.0;
+        neighbor.link_group = None;
+        app.clips.push(neighbor);
+        assert!(app.apply_clip_speed(10, 0.5, false).is_err());
+        let video = app.clips.iter().find(|clip| clip.id == 10).unwrap();
+        let audio = app.clips.iter().find(|clip| clip.id == 11).unwrap();
+        assert_eq!((video.speed, video.duration), (1.0, 4.0));
+        assert_eq!((audio.speed, audio.duration), (1.0, 4.0));
+    }
+
+    #[test]
+    fn linked_source_start_applies_to_both() {
+        let mut app = linked_pair_app();
+        app.apply_clip_source_start(10, 1.0).unwrap();
+        assert!(app.clips.iter().all(|clip| clip.source_in == 1.0 && clip.duration == 3.0));
+        app.undo();
+        assert!(app.clips.iter().all(|clip| clip.source_in == 0.0 && clip.duration == 4.0));
+    }
+
+    #[test]
+    fn detach_creates_linked_pair_and_second_detach_is_refused() {
+        let mut app = KadrixApp::default();
+        let asset = import_test_asset(true, true);
+        app.media = vec![asset.clone()];
+        app.clips = added_media_clips(&asset, 0, 0.0, 0.0, 4.0, 1, 0, 10); // без аудиодорожки — один клип
+        app.next_id = 11;
+        app.selected_clip = Some(10);
+        app.audio_tracks = 1;
+        app.detach_audio(10);
+        assert_eq!(app.clips.len(), 2);
+        let video = app.clips.iter().find(|clip| clip.id == 10).unwrap();
+        let audio = app.clips.iter().find(|clip| clip.id == 11).unwrap();
+        assert_eq!((video.volume, video.link_group), (0.0, Some(10)));
+        assert_eq!((audio.track, audio.link_group), (1, Some(10)));
+        app.detach_audio(10);
+        assert_eq!(app.clips.len(), 2);
+        assert!(app.status.contains("уже есть связанный"));
+        app.undo();
+        assert_eq!(app.clips.len(), 1);
+        assert_eq!(app.clips[0].volume, 1.0);
+    }
+
+    #[test]
+    fn unlink_breaks_pair_and_undo_restores_link() {
+        let mut app = linked_pair_app();
+        app.unlink_clip(10);
+        assert!(app.clips.iter().all(|clip| clip.link_group.is_none()));
+        app.undo();
+        assert!(app.clips.iter().all(|clip| clip.link_group == Some(10)));
+    }
+
+    #[test]
+    fn duplicate_linked_pair_gets_fresh_group() {
+        let mut app = linked_pair_app();
+        app.duplicate_clip(10);
+        assert_eq!(app.clips.len(), 4);
+        let new_video = app.clips.iter().find(|clip| clip.id == 12).unwrap();
+        let new_audio = app.clips.iter().find(|clip| clip.id == 13).unwrap();
+        assert_eq!((new_video.start, new_video.link_group), (4.0, Some(12)));
+        assert_eq!((new_audio.start, new_audio.link_group), (4.0, Some(12)));
+        assert_eq!(app.clips.iter().filter(|clip| clip.link_group == Some(10)).count(), 2);
+        app.undo();
+        assert_eq!(app.clips.len(), 2);
+    }
+
+    #[test]
+    fn linked_split_refused_when_playhead_outside_counterpart() {
+        let mut app = linked_pair_app();
+        app.clips[1].start = 10.0;
+        app.playhead = 2.0;
+        app.split_selected();
+        assert_eq!(app.clips.len(), 2);
+        assert!(app.undo_stack.is_empty());
+        assert!(app.status.contains("обоих связанных"));
     }
 
     #[test]
