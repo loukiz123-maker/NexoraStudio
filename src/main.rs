@@ -1573,6 +1573,8 @@ struct KadrixApp {
     missing_media: Vec<(u64, PathBuf)>,
     relinking_media: Option<u64>,
     source_playhead: f64,
+    loop_source: bool,
+    source_timecode_text: String,
     source_in: f64,
     source_out: f64,
     source_playing: bool,
@@ -1884,6 +1886,8 @@ impl Default for KadrixApp {
             missing_media: Vec::new(),
             relinking_media: None,
             source_playhead: 0.0,
+            loop_source: false,
+            source_timecode_text: String::new(),
             source_in: 0.0,
             source_out: 0.0,
             source_playing: false,
@@ -5043,7 +5047,29 @@ impl KadrixApp {
         let delta = self.source_tick.elapsed().as_secs_f64();
         self.source_tick = Instant::now();
         self.source_playhead += delta;
-        if self.source_playhead >= self.source_out || self.source_playhead < self.source_in {
+        if self.source_playhead >= self.source_out {
+            if self.loop_source && self.source_out > self.source_in {
+                let overshoot = self.source_playhead - self.source_out;
+                self.source_playhead = self.source_in + overshoot;
+                self.source_tick = Instant::now();
+                if let Some(asset) = self
+                    .selected_media
+                    .and_then(|id| {
+                        self.media
+                            .iter()
+                            .find(|asset| asset.id == id && (asset.has_audio || asset.has_video))
+                    })
+                    .cloned()
+                {
+                    let at = self.source_playhead;
+                    let span = self.source_out - at;
+                    self.play_source_media(asset, at, span.max(0.1));
+                }
+            } else {
+                self.source_playhead = self.source_out.max(self.source_in);
+                self.stop_source_playback();
+            }
+        } else if self.source_playhead < self.source_in {
             self.source_playhead = self.source_out.max(self.source_in);
             self.stop_source_playback();
         }
@@ -5802,6 +5828,19 @@ impl KadrixApp {
                             );
                         }
                     }
+                    let source_loop_button = ui
+                        .add_sized(
+                            [34.0, 28.0],
+                            egui::Button::new(icons::REPEAT).fill(if self.loop_source {
+                                theme::ACCENT
+                            } else {
+                                Color32::TRANSPARENT
+                            }),
+                        )
+                        .on_hover_text("Зацикленное воспроизведение источника (In–Out)");
+                    if source_loop_button.clicked() {
+                        self.loop_source = !self.loop_source;
+                    }
                     let mut at = self.source_playhead.clamp(0.0, asset.duration);
                     let slider_width = (ui.available_width() - 310.0).max(80.0);
                     if ui
@@ -5817,11 +5856,45 @@ impl KadrixApp {
                             self.request_frame(PreviewTarget::Source, asset.path.clone(), at, None);
                         }
                     }
-                    ui.label(format!(
-                        "{} / {}",
-                        format_duration(self.source_playhead),
-                        format_duration(asset.duration)
-                    ));
+                    let source_timecode_response = ui.add(
+                        egui::TextEdit::singleline(&mut self.source_timecode_text)
+                            .desired_width(86.0)
+                            .font(egui::FontId::monospace(13.0)),
+                    );
+                    if !source_timecode_response.has_focus() {
+                        self.source_timecode_text = format_duration(self.source_playhead);
+                    } else if source_timecode_response.lost_focus()
+                        && ui.input(|input| input.key_pressed(egui::Key::Enter))
+                    {
+                        match parse_timecode_input(
+                            &self.source_timecode_text,
+                            self.fps,
+                            self.source_playhead,
+                            asset.duration,
+                        ) {
+                            Some(target) => {
+                                let was_playing = self.source_playing;
+                                self.stop_source_playback();
+                                self.source_playhead = target;
+                                if was_playing {
+                                    let asset = asset.clone();
+                                    let span = self.source_out - target;
+                                    self.play_source_media(asset, target, span.max(0.1));
+                                } else if asset.has_video {
+                                    self.request_frame(
+                                        PreviewTarget::Source,
+                                        asset.path.clone(),
+                                        target,
+                                        None,
+                                    );
+                                }
+                            }
+                            None => {
+                                self.status = "Неверный формат времени источника.".into();
+                            }
+                        }
+                    }
+                    ui.label(format!("/ {}", format_duration(asset.duration)));
                     if ui
                         .small_button("In")
                         .on_hover_text("Установить начало выделения на текущем кадре")
