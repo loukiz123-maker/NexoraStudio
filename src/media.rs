@@ -288,37 +288,55 @@ pub fn probe(id: u64, path: PathBuf) -> Result<Media, String> {
     }
     let data: serde_json::Value = serde_json::from_slice(&output.stdout)
         .map_err(|error| format!("не удалось разобрать метаданные: {error}"))?;
+    parse_probe_json(id, &path, &data)
+}
+
+fn parse_f64_value(value: Option<&serde_json::Value>) -> Option<f64> {
+    value.and_then(|value| value.as_f64().or_else(|| value.as_str().and_then(|text| text.parse::<f64>().ok())))
+        .filter(|value| value.is_finite() && *value > 0.0)
+}
+
+/// Разбор JSON ffprobe. Вложенные картинки (обложки mp3/M4A) не считаются
+/// видеопотоком, размеры/FPS берутся из первого настоящего видео,
+/// длительность при отсутствии format.duration — из потоков.
+fn parse_probe_json(id: u64, path: &Path, data: &serde_json::Value) -> Result<Media, String> {
     let streams = data.get("streams").and_then(|value| value.as_array()).ok_or("ffprobe не вернул потоки")?;
     let mut has_video = false;
     let mut has_audio = false;
     let mut width = 0;
     let mut height = 0;
     let mut fps = 0.0;
+    let mut stream_duration = 0.0_f64;
     for stream in streams {
+        if let Some(duration) = parse_f64_value(stream.get("duration")) { stream_duration = stream_duration.max(duration); }
+        let attached_pic = stream.get("disposition").and_then(|disposition| disposition.get("attached_pic"))
+            .and_then(|value| value.as_i64()).unwrap_or(0) != 0;
+        if attached_pic { continue; }
         match stream.get("codec_type").and_then(|value| value.as_str()) {
             Some("video") => {
                 has_video = true;
-                width = stream.get("width").and_then(|value| value.as_u64()).unwrap_or(0) as u32;
-                height = stream.get("height").and_then(|value| value.as_u64()).unwrap_or(0) as u32;
-                fps = stream.get("r_frame_rate").and_then(|value| value.as_str()).map(parse_rate).unwrap_or(0.0);
+                if width == 0 {
+                    width = stream.get("width").and_then(|value| value.as_u64()).unwrap_or(0) as u32;
+                    height = stream.get("height").and_then(|value| value.as_u64()).unwrap_or(0) as u32;
+                    fps = stream.get("r_frame_rate").and_then(|value| value.as_str()).map(parse_rate).unwrap_or(0.0);
+                    if fps <= 0.0 {
+                        fps = stream.get("avg_frame_rate").and_then(|value| value.as_str()).map(parse_rate).unwrap_or(0.0);
+                    }
+                }
             }
             Some("audio") => has_audio = true,
             _ => {}
         }
     }
-    let duration = data.get("format")
-        .and_then(|value| value.get("duration"))
-        .and_then(|value| value.as_str())
-        .and_then(|value| value.parse::<f64>().ok())
-        .filter(|value| value.is_finite() && *value > 0.0)
-        .unwrap_or(0.0);
+    let duration = parse_f64_value(data.get("format").and_then(|format| format.get("duration")))
+        .unwrap_or(stream_duration);
     if duration <= 0.0 {
         return Err("не удалось определить длительность медиафайла".to_owned());
     }
     if !has_video && !has_audio {
         return Err("файл не содержит видео- или аудиопотока".to_owned());
     }
-    Ok(Media { id, path, duration, width, height, fps, has_video, has_audio, favorite: false })
+    Ok(Media { id, path: path.to_path_buf(), duration, width, height, fps, has_video, has_audio, favorite: false })
 }
 
 fn parse_rate(value: &str) -> f64 {
@@ -800,6 +818,40 @@ mod tests {
     }
 
     #[test]
+    fn probe_ignores_attached_picture_cover_art() {
+        let data: serde_json::Value = serde_json::from_str(r#"{"format":{"duration":"184.2"},"streams":[{"codec_type":"audio","duration":"184.2"},{"codec_type":"video","width":500,"height":500,"r_frame_rate":"0/0","disposition":{"attached_pic":1}}]}"#).unwrap();
+        let media = super::parse_probe_json(7, &PathBuf::from("song.mp3"), &data).unwrap();
+        assert!(media.has_audio);
+        assert!(!media.has_video);
+        assert_eq!(media.width, 0);
+        assert_eq!(media.height, 0);
+        assert_eq!(media.duration, 184.2);
+    }
+
+    #[test]
+    fn probe_falls_back_to_stream_duration_and_first_video_stream() {
+        let data: serde_json::Value = serde_json::from_str(r#"{"streams":[{"codec_type":"video","width":1280,"height":720,"r_frame_rate":"0/0","avg_frame_rate":"25/1","duration":"12.5"},{"codec_type":"video","width":640,"height":360,"r_frame_rate":"30/1","duration":"12.5"},{"codec_type":"audio","duration":"12.4"}]}"#).unwrap();
+        let media = super::parse_probe_json(3, &PathBuf::from("clip.mkv"), &data).unwrap();
+        assert!(media.has_video && media.has_audio);
+        assert_eq!((media.width, media.height), (1280, 720));
+        assert_eq!(media.fps, 25.0);
+        assert_eq!(media.duration, 12.5);
+    }
+
+    #[test]
+    fn probe_rejects_missing_streams_and_zero_duration() {
+        let no_streams: serde_json::Value = serde_json::from_str(r#"{"format":{"duration":"3.0"}}"#).unwrap();
+        assert!(super::parse_probe_json(1, &PathBuf::from("x.mp4"), &no_streams).is_err());
+        let zero_duration: serde_json::Value = serde_json::from_str(r#"{"streams":[{"codec_type":"audio","duration":"0"}]}"#).unwrap();
+        assert!(super::parse_probe_json(1, &PathBuf::from("x.mp3"), &zero_duration).is_err());
+    }
+
+    #[test]
+    fn export_audio_format_forces_stereo_48000() {
+        assert_eq!(super::EXPORT_STEREO_AUDIO, "aformat=sample_rates=48000:channel_layouts=stereo");
+    }
+
+    #[test]
     fn overlay_clips_are_sorted_by_track_then_time_and_invalid_tracks_are_skipped() {
         let clips = [test_clip(1, 2, 4.0, 1), test_clip(2, 1, 5.0, 1), test_clip(3, 1, 1.0, 1), test_clip(4, 3, 0.0, 1), test_clip(5, 1, 0.0, 2)];
         let media = [test_media(1, true), test_media(2, false)];
@@ -836,6 +888,11 @@ fn reserve_export_staging_file(destination: &Path) -> std::io::Result<PathBuf> {
 fn publish_export_file(staged: &Path, destination: &Path) -> std::io::Result<()> {
     std::fs::rename(staged, destination)
 }
+
+/// Все аудиосегменты экспорта приводятся к одной раскладке: concat и amix
+/// требуют совпадающих формата и channel layout у всех входов, иначе
+/// mono-клип рядом со stereo-клипом ломает рендер.
+const EXPORT_STEREO_AUDIO: &str = "aformat=sample_rates=48000:channel_layouts=stereo";
 
 pub fn render_mp4(clips: &[Clip], media: &[Media], width: u32, height: u32, fps: u32, video_tracks: usize, audio_tracks: usize, profile: RenderProfile, destination: &Path, process_slot: Arc<Mutex<Option<Child>>>, cancel: Arc<AtomicBool>) -> Result<String, String> {
     let width = width.clamp(320, 7680);
@@ -922,7 +979,7 @@ pub fn render_mp4(clips: &[Clip], media: &[Media], width: u32, height: u32, fps:
         ));
         if asset.has_audio {
             let audio_transition = if clip.track == 0 { audio_transition_gain_filter(clip.duration, 0.0, fade_in, fade_out) } else { String::new() };
-            graph.push_str(&format!("[{input_id}:a:0]atrim=start={:.4}:duration={:.4},asetpts=PTS-STARTPTS,atempo={:.4},aresample=48000,apad,atrim=duration={:.4},volume={:.4}{audio_transition}[{audio_label}];", clip.source_in, clip.duration * clip.speed, clip.speed.clamp(0.5, 2.0), clip.duration, clip.volume));
+            graph.push_str(&format!("[{input_id}:a:0]atrim=start={:.4}:duration={:.4},asetpts=PTS-STARTPTS,atempo={:.4},aresample=48000,{EXPORT_STEREO_AUDIO},apad,atrim=duration={:.4},volume={:.4}{audio_transition}[{audio_label}];", clip.source_in, clip.duration * clip.speed, clip.speed.clamp(0.5, 2.0), clip.duration, clip.volume));
         } else {
             graph.push_str(&format!("anullsrc=r=48000:cl=stereo,atrim=duration={:.4}[{audio_label}];", clip.duration));
         }
@@ -1008,7 +1065,7 @@ pub fn render_mp4(clips: &[Clip], media: &[Media], width: u32, height: u32, fps:
         let label = format!("mix{n}");
         let delay = (clip.start.max(0.0) * 1000.0) as u64;
         let speed = clip.speed.clamp(0.5, 2.0);
-        graph.push_str(&format!("[{input_id}:a:0]atrim=start={:.4}:duration={:.4},asetpts=PTS-STARTPTS,atempo={speed:.4},aresample=48000,volume={:.4},adelay={delay}|{delay},apad,atrim=duration={duration:.4}[{label}];", clip.source_in, clip.duration * clip.speed, clip.volume));
+        graph.push_str(&format!("[{input_id}:a:0]atrim=start={:.4}:duration={:.4},asetpts=PTS-STARTPTS,atempo={speed:.4},aresample=48000,{EXPORT_STEREO_AUDIO},volume={:.4},adelay={delay}|{delay},apad,atrim=duration={duration:.4}[{label}];", clip.source_in, clip.duration * clip.speed, clip.volume));
         overlay_labels.push(format!("[{label}]"));
     }
 
