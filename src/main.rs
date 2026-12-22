@@ -5867,54 +5867,47 @@ impl KadrixApp {
                         ui.label(
                             egui::RichText::new(track_label(track, self.video_tracks)).strong(),
                         );
-                        ui.with_layout(
-                            egui::Layout::right_to_left(egui::Align::Center),
-                            |ui| {
-                                let lock_fill = if control.locked {
-                                    Color32::from_rgb(170, 100, 40)
-                                } else {
-                                    theme::BG_RAISED
-                                };
-                                if ui
-                                    .add(egui::Button::new("L").fill(lock_fill))
-                                    .on_hover_text(
-                                        "Заблокировать/разблокировать правки клипов дорожки",
-                                    )
-                                    .clicked()
-                                {
-                                    self.remember_edit();
-                                    self.tracks[track].locked = !self.tracks[track].locked;
-                                }
-                                let solo_fill = if control.solo {
-                                    Color32::from_rgb(170, 60, 50)
-                                } else {
-                                    theme::BG_RAISED
-                                };
-                                if ui
-                                    .add(egui::Button::new("S").fill(solo_fill))
-                                    .on_hover_text("Соло дорожки")
-                                    .clicked()
-                                {
-                                    self.remember_edit();
-                                    self.tracks[track].solo = !self.tracks[track].solo;
-                                }
-                                let mute_fill = if control.muted {
-                                    Color32::from_rgb(170, 60, 50)
-                                } else {
-                                    theme::BG_RAISED
-                                };
-                                if ui
-                                    .add(egui::Button::new("M").fill(mute_fill))
-                                    .on_hover_text(
-                                        "Звук дорожки вкл/выкл (предпросмотр и экспорт)",
-                                    )
-                                    .clicked()
-                                {
-                                    self.remember_edit();
-                                    self.tracks[track].muted = !self.tracks[track].muted;
-                                }
-                            },
-                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let lock_fill = if control.locked {
+                                Color32::from_rgb(170, 100, 40)
+                            } else {
+                                theme::BG_RAISED
+                            };
+                            if ui
+                                .add(egui::Button::new("L").fill(lock_fill))
+                                .on_hover_text("Заблокировать/разблокировать правки клипов дорожки")
+                                .clicked()
+                            {
+                                self.remember_edit();
+                                self.tracks[track].locked = !self.tracks[track].locked;
+                            }
+                            let solo_fill = if control.solo {
+                                Color32::from_rgb(170, 60, 50)
+                            } else {
+                                theme::BG_RAISED
+                            };
+                            if ui
+                                .add(egui::Button::new("S").fill(solo_fill))
+                                .on_hover_text("Соло дорожки")
+                                .clicked()
+                            {
+                                self.remember_edit();
+                                self.tracks[track].solo = !self.tracks[track].solo;
+                            }
+                            let mute_fill = if control.muted {
+                                Color32::from_rgb(170, 60, 50)
+                            } else {
+                                theme::BG_RAISED
+                            };
+                            if ui
+                                .add(egui::Button::new("M").fill(mute_fill))
+                                .on_hover_text("Звук дорожки вкл/выкл (предпросмотр и экспорт)")
+                                .clicked()
+                            {
+                                self.remember_edit();
+                                self.tracks[track].muted = !self.tracks[track].muted;
+                            }
+                        });
                     });
                     let mut volume = control.volume as f32;
                     if ui
