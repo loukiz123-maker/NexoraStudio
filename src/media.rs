@@ -70,11 +70,16 @@ impl Media {
     }
 }
 
+/// Нейтральный множитель громкости по умолчанию (дорожка или мастер).
+pub fn default_track_volume() -> f64 {
+    1.0
+}
+
 /// Настройки дорожки таймлайна, сохраняемые в проекте (формат v5; поля
 /// с serde-default, поэтому проекты v1–v4 загружаются с нейтральными
 /// значениями). Индексация — по абсолютному номеру дорожки: сначала все
 /// видеодорожки, затем аудиодорожки.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TrackControl {
     /// Запрет любых правок клипов этой дорожки (модель и UI).
     #[serde(default)]
@@ -90,6 +95,23 @@ pub struct TrackControl {
     /// сохраняется (если дорожка не muted). Для аудиодорожек игнорируется.
     #[serde(default)]
     pub hidden: bool,
+    /// Громкость дорожки (формат v7): множитель к громкости клипов
+    /// дорожки в предпросмотре и экспорте. В проектах v1–v6 поля нет —
+    /// нейтральная единица.
+    #[serde(default = "default_track_volume")]
+    pub volume: f64,
+}
+
+impl Default for TrackControl {
+    fn default() -> Self {
+        Self {
+            locked: false,
+            muted: false,
+            solo: false,
+            hidden: false,
+            volume: default_track_volume(),
+        }
+    }
 }
 
 /// Приводит список настроек дорожек к ровно `total` записям: недостающие
@@ -140,6 +162,13 @@ pub fn track_audio_audible(tracks: &[TrackControl], track: usize, video_tracks: 
     } else {
         !any_audio_solo || control.solo
     }
+}
+
+/// Итоговая громкость клипа: громкость клипа × громкость его дорожки ×
+/// мастер-громкость проекта. Слышимость (mute/solo) определяет отдельно
+/// `track_audio_audible`; здесь только линейный множитель для фильтров.
+pub fn audible_volume(clip: &Clip, tracks: &[TrackControl], master_volume: f64) -> f64 {
+    clip.volume * control_for(tracks, clip.track).volume * master_volume
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1559,6 +1588,7 @@ mod tests {
                 1,
                 0,
                 &[],
+                1.0,
                 RenderProfile::Fast,
                 &destination,
                 Arc::new(Mutex::new(None)),
@@ -1772,6 +1802,24 @@ mod tests {
     }
 
     #[test]
+    fn audible_volume_multiplies_clip_track_and_master() {
+        let mut clip = test_clip(1, 1, 0.0, 7);
+        clip.volume = 0.5;
+        let tracks = vec![
+            TrackControl::default(),
+            TrackControl {
+                volume: 0.8,
+                ..Default::default()
+            },
+        ];
+        assert!((audible_volume(&clip, &tracks, 1.5) - 0.6).abs() < 1e-12);
+        assert_eq!(audible_volume(&clip, &[], 1.0), 0.5);
+        assert_eq!(TrackControl::default().volume, 1.0);
+        let decoded: TrackControl = serde_json::from_str("{}").unwrap();
+        assert_eq!(decoded.volume, 1.0);
+    }
+
+    #[test]
     fn proxy_path_is_deterministic_in_cache_root_and_falls_back_to_original() {
         let base = temp_export_test_dir();
         let root = base.join("proxies");
@@ -1950,6 +1998,7 @@ pub fn render_mp4(
     video_tracks: usize,
     audio_tracks: usize,
     tracks: &[TrackControl],
+    master_volume: f64,
     profile: RenderProfile,
     destination: &Path,
     process_slot: Arc<Mutex<Option<Child>>>,
@@ -2027,7 +2076,7 @@ pub fn render_mp4(
                 input_count += 1;
                 let audio_trim_start = push_export_input(&mut args, &asset.path, clip.source_in);
                 let effective_volume = if track_audio_audible(tracks, clip.track, video_tracks) {
-                    clip.volume
+                    audible_volume(clip, tracks, master_volume)
                 } else {
                     0.0
                 };
@@ -2124,7 +2173,7 @@ pub fn render_mp4(
                 String::new()
             };
             let effective_volume = if track_audio_audible(tracks, clip.track, video_tracks) {
-                clip.volume
+                audible_volume(clip, tracks, master_volume)
             } else {
                 0.0
             };
@@ -2254,7 +2303,8 @@ pub fn render_mp4(
         let label = format!("mix{n}");
         let delay = (clip.start.max(0.0) * 1000.0) as u64;
         let speed = clip.speed.clamp(0.5, 2.0);
-        graph.push_str(&format!("[{input_id}:a:0]atrim=start={:.4}:duration={:.4},asetpts=PTS-STARTPTS,atempo={speed:.4},aresample=48000,{EXPORT_STEREO_AUDIO},volume={:.4},adelay={delay}|{delay},apad,atrim=duration={duration:.4}[{label}];", trim_start, clip.duration * clip.speed, clip.volume));
+        let overlay_volume = audible_volume(clip, tracks, master_volume);
+        graph.push_str(&format!("[{input_id}:a:0]atrim=start={:.4}:duration={:.4},asetpts=PTS-STARTPTS,atempo={speed:.4},aresample=48000,{EXPORT_STEREO_AUDIO},volume={:.4},adelay={delay}|{delay},apad,atrim=duration={duration:.4}[{label}];", trim_start, clip.duration * clip.speed, overlay_volume));
         overlay_labels.push(format!("[{label}]"));
     }
 

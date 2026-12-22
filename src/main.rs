@@ -1491,6 +1491,9 @@ struct ProjectDocument {
     /// Бины медиатеки (формат v6). В v1–v5 поля нет — загружается пусто.
     #[serde(default)]
     bins: Vec<MediaBin>,
+    /// Мастер-громкость микса (формат v7). В v1–v6 поля нет — единица.
+    #[serde(default = "default_master_volume")]
+    master_volume: f64,
     #[serde(default = "default_width")]
     width: u32,
     #[serde(default = "default_height")]
@@ -1613,6 +1616,10 @@ fn default_video_tracks() -> usize {
 fn default_audio_tracks() -> usize {
     1
 }
+fn default_master_volume() -> f64 {
+    1.0
+}
+
 fn default_width() -> u32 {
     1920
 }
@@ -1705,6 +1712,7 @@ struct KadrixApp {
     viewer_timecode_text: String,
     playback_clip_ids: Vec<u64>,
     playback_audio_clip_ids: Vec<u64>,
+    playback_audio_volumes: Vec<(u64, u32)>,
     playback_stop: Option<Arc<AtomicBool>>,
     playback_decoder: Arc<Mutex<Option<Child>>>,
     audio_players: HashMap<u64, Child>,
@@ -1739,6 +1747,7 @@ struct KadrixApp {
         usize,
         usize,
         Vec<TrackControl>,
+        f64,
     )>,
     redo_stack: Vec<(
         Vec<Clip>,
@@ -1747,7 +1756,9 @@ struct KadrixApp {
         usize,
         usize,
         Vec<TrackControl>,
+        f64,
     )>,
+    master_volume: f64,
     last_coalesced_edit: Option<Instant>,
     project_name: String,
     screen: AppScreen,
@@ -2031,6 +2042,7 @@ impl Default for KadrixApp {
             viewer_timecode_text: String::new(),
             playback_clip_ids: Vec::new(),
             playback_audio_clip_ids: Vec::new(),
+            playback_audio_volumes: Vec::new(),
             playback_stop: None,
             playback_decoder: Arc::new(Mutex::new(None)),
             audio_players: HashMap::new(),
@@ -2051,6 +2063,7 @@ impl Default for KadrixApp {
             edit_mode: EditMode::Overwrite,
             trim_tool: TrimTool::Selection,
             use_proxies: false,
+            master_volume: 1.0,
             proxy_worker: None,
             proxy_cancel: Arc::new(AtomicBool::new(false)),
             proxy_progress: Arc::new(Mutex::new(0.0)),
@@ -2620,7 +2633,7 @@ impl KadrixApp {
                     self.project_open_in_flight = false;
                     match result {
                         Ok((project, path)) => {
-                            if !(1..=6).contains(&project.version) {
+                            if !(1..=7).contains(&project.version) {
                                 self.project_load_error = Some("Версия файла проекта не поддерживается. Выберите другой файл проекта.".into());
                             } else {
                                 let missing_media: Vec<(u64, PathBuf)> = project
@@ -2659,6 +2672,7 @@ impl KadrixApp {
                                     self.video_tracks + self.audio_tracks,
                                 );
                                 self.use_proxies = project.use_proxies;
+                                self.master_volume = project.master_volume.clamp(0.0, 2.0);
                                 self.bins = project.bins;
                                 self.active_bin = None;
                                 self.renaming_bin = false;
@@ -5808,6 +5822,142 @@ impl KadrixApp {
         );
     }
 
+    /// Рабочая область Fairlight: настоящий микшер дорожек. Громкость
+    /// дорожки и мастер умножаются на громкость клипа в предпросмотре
+    /// (ffplay) и экспорте; mute/solo/lock — те же TrackControl, что у
+    /// заголовков дорожек таймлайна. Живых метров нет: ffplay не отдаёт
+    /// сигнал приложению, фиктивные индикаторы не добавляем.
+    fn draw_fairlight_workspace_ui(&mut self, ui: &mut egui::Ui, index: usize) {
+        ui.label(egui::RichText::new("Микшер дорожек").strong());
+        ui.label(
+            egui::RichText::new(
+                "Громкость дорожек и мастер действуют в предпросмотре и экспорте, сохраняются в проекте и участвуют в отмене.",
+            )
+            .size(11.0)
+            .color(theme::TEXT_SECONDARY),
+        );
+        ui.add_space(6.0);
+        egui::CollapsingHeader::new(egui::RichText::new("Мастер").strong())
+            .default_open(true)
+            .show(ui, |ui| {
+                let mut master = self.master_volume as f32;
+                if ui
+                    .add(egui::Slider::new(&mut master, 0.0..=2.0).text("Уровень мастера"))
+                    .changed()
+                {
+                    self.remember_edit_coalesced();
+                    self.master_volume = master as f64;
+                }
+                if (self.master_volume - 1.0).abs() > f64::EPSILON
+                    && ui.button("Мастер в единицу").clicked()
+                {
+                    self.remember_edit();
+                    self.master_volume = 1.0;
+                }
+            });
+        let total_tracks = self.video_tracks + self.audio_tracks;
+        self.tracks =
+            media::normalize_track_controls(std::mem::take(&mut self.tracks), total_tracks);
+        egui::CollapsingHeader::new(egui::RichText::new("Дорожки").strong())
+            .default_open(true)
+            .show(ui, |ui| {
+                for track in 0..total_tracks {
+                    let control = self.tracks[track];
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(track_label(track, self.video_tracks)).strong(),
+                        );
+                        ui.with_layout(
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                let lock_fill = if control.locked {
+                                    Color32::from_rgb(170, 100, 40)
+                                } else {
+                                    theme::BG_RAISED
+                                };
+                                if ui
+                                    .add(egui::Button::new("L").fill(lock_fill))
+                                    .on_hover_text(
+                                        "Заблокировать/разблокировать правки клипов дорожки",
+                                    )
+                                    .clicked()
+                                {
+                                    self.remember_edit();
+                                    self.tracks[track].locked = !self.tracks[track].locked;
+                                }
+                                let solo_fill = if control.solo {
+                                    Color32::from_rgb(170, 60, 50)
+                                } else {
+                                    theme::BG_RAISED
+                                };
+                                if ui
+                                    .add(egui::Button::new("S").fill(solo_fill))
+                                    .on_hover_text("Соло дорожки")
+                                    .clicked()
+                                {
+                                    self.remember_edit();
+                                    self.tracks[track].solo = !self.tracks[track].solo;
+                                }
+                                let mute_fill = if control.muted {
+                                    Color32::from_rgb(170, 60, 50)
+                                } else {
+                                    theme::BG_RAISED
+                                };
+                                if ui
+                                    .add(egui::Button::new("M").fill(mute_fill))
+                                    .on_hover_text(
+                                        "Звук дорожки вкл/выкл (предпросмотр и экспорт)",
+                                    )
+                                    .clicked()
+                                {
+                                    self.remember_edit();
+                                    self.tracks[track].muted = !self.tracks[track].muted;
+                                }
+                            },
+                        );
+                    });
+                    let mut volume = control.volume as f32;
+                    if ui
+                        .add(egui::Slider::new(&mut volume, 0.0..=2.0).text("Громкость"))
+                        .changed()
+                    {
+                        self.remember_edit_coalesced();
+                        self.tracks[track].volume = volume as f64;
+                    }
+                    ui.separator();
+                }
+            });
+        egui::CollapsingHeader::new(egui::RichText::new("Выбранный клип").strong())
+            .default_open(true)
+            .show(ui, |ui| {
+                self.clip_slider(
+                    index,
+                    ui,
+                    "Громкость клипа",
+                    0.0..=2.0,
+                    |clip| clip.volume,
+                    |clip, v| clip.volume = v,
+                );
+                let clip = &self.clips[index];
+                let track_volume = media::control_for(&self.tracks, clip.track).volume;
+                let effective = media::audible_volume(clip, &self.tracks, self.master_volume);
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Итог: клип {:.2} × дорожка {:.2} × мастер {:.2} = {:.2}",
+                        clip.volume, track_volume, self.master_volume, effective
+                    ))
+                    .size(10.0)
+                    .color(theme::TEXT_SECONDARY),
+                );
+            });
+        ui.add_space(12.0);
+        ui.label(
+            egui::RichText::new(&self.status)
+                .size(10.0)
+                .color(Color32::from_gray(150)),
+        );
+    }
+
     fn draw_inspector_ui(&mut self, ui: &mut egui::Ui) {
         let title = match self.workspace {
             Workspace::Fusion => "Fusion · Узлы",
@@ -5985,6 +6135,10 @@ impl KadrixApp {
             self.draw_color_workspace_ui(ui, index, clip_id, clip_locked);
             return;
         }
+        if self.workspace == Workspace::Fairlight {
+            self.draw_fairlight_workspace_ui(ui, index);
+            return;
+        }
         ui.separator();
         ui.label("Преобразование");
         let mut scale = self.clips[index].scale as f32;
@@ -6084,82 +6238,6 @@ impl KadrixApp {
                 .size(10.0)
                 .color(Color32::from_gray(145)),
         );
-        if self.workspace == Workspace::Fairlight {
-            ui.separator();
-            self.clip_slider(
-                index,
-                ui,
-                "Громкость",
-                0.0..=2.0,
-                |clip| clip.volume,
-                |clip, v| clip.volume = v,
-            );
-        } else {
-            ui.separator();
-            let source_duration = self
-                .media
-                .iter()
-                .find(|asset| asset.id == self.clips[index].media_id)
-                .map(|asset| asset.duration)
-                .unwrap_or_else(|| {
-                    let clip = &self.clips[index];
-                    clip.source_in + clip.duration.max(0.0) * clip_speed_or_one(clip.speed)
-                });
-            let mut start = self.clips[index].source_in as f32;
-            if ui
-                .add_enabled(
-                    !clip_locked,
-                    egui::Slider::new(&mut start, 0.0..=(source_duration - 0.05).max(0.0) as f32)
-                        .text("Начало источника"),
-                )
-                .changed()
-            {
-                let clip_id = self.clips[index].id;
-                match self.apply_clip_source_start(clip_id, start as f64) {
-                    Ok(()) => self.seek_timeline(),
-                    Err(error) => self.status = error,
-                }
-            }
-            ui.label(format!("Позиция: {:.2} сек", self.clips[index].start));
-            ui.label(format!("Длина: {:.2} сек", self.clips[index].duration));
-            let mut speed = self.clips[index].speed as f32;
-            if ui
-                .add_enabled(
-                    !clip_locked,
-                    egui::Slider::new(&mut speed, 0.25..=4.0).text("Скорость"),
-                )
-                .changed()
-            {
-                let clip_id = self.clips[index].id;
-                match self.apply_clip_speed(clip_id, speed as f64, true) {
-                    Ok(()) => self.seek_timeline(),
-                    Err(error) => self.status = error,
-                }
-            }
-            ui.separator();
-            ui.label("Текстовый титр");
-            let mut title = self.clips[index].title.clone();
-            if ui
-                .add_enabled(!clip_locked, egui::TextEdit::singleline(&mut title))
-                .changed()
-            {
-                self.remember_edit_coalesced();
-                self.clips[index].title = title;
-                self.seek_timeline();
-            }
-            let mut title_size = self.clips[index].title_size as f32;
-            if ui
-                .add_enabled(
-                    !clip_locked,
-                    egui::Slider::new(&mut title_size, 16.0..=120.0).text("Размер титра"),
-                )
-                .changed()
-            {
-                self.remember_edit_coalesced();
-                self.clips[index].title_size = title_size as u32;
-                self.seek_timeline();
-            }
-        }
         if linked_counterpart(&self.clips, &self.clips[index], self.video_tracks).is_some() {
             ui.separator();
             ui.label(format!("{} Связанная пара видео/аудио: перемещение, триммы, разрезание, удаление и скорость применяются к обоим клипам.", icons::LINK));
@@ -8874,7 +8952,7 @@ impl KadrixApp {
 
     fn project_document(&self) -> ProjectDocument {
         ProjectDocument {
-            version: 6,
+            version: 7,
             name: self.project_name.clone(),
             media: self.media.clone(),
             clips: self.clips.clone(),
@@ -8884,6 +8962,7 @@ impl KadrixApp {
             tracks: self.tracks.clone(),
             use_proxies: self.use_proxies,
             bins: self.bins.clone(),
+            master_volume: self.master_volume,
             width: self.width,
             height: self.height,
             fps: self.fps,
@@ -9131,6 +9210,7 @@ impl KadrixApp {
         let video_tracks = self.video_tracks;
         let audio_tracks = self.audio_tracks;
         let tracks = self.tracks.clone();
+        let master_volume = self.master_volume;
         let tx = self.events_tx.clone();
         let repaint = self.repaint_context.clone();
         let process_slot = self.export_process.clone();
@@ -9155,6 +9235,7 @@ impl KadrixApp {
                 video_tracks,
                 audio_tracks,
                 &tracks,
+                master_volume,
                 render_profile,
                 &path,
                 process_slot,
@@ -9370,6 +9451,7 @@ impl KadrixApp {
         usize,
         usize,
         Vec<TrackControl>,
+        f64,
     ) {
         (
             self.clips.clone(),
@@ -9378,6 +9460,7 @@ impl KadrixApp {
             self.video_tracks,
             self.audio_tracks,
             self.tracks.clone(),
+            self.master_volume,
         )
     }
 
@@ -9697,6 +9780,7 @@ impl KadrixApp {
                 self.video_tracks,
                 self.audio_tracks,
                 self.tracks,
+                self.master_volume,
             ) = previous;
             self.trim_history();
             self.seek_timeline();
@@ -9714,6 +9798,7 @@ impl KadrixApp {
                 self.video_tracks,
                 self.audio_tracks,
                 self.tracks,
+                self.master_volume,
             ) = next;
             self.trim_history();
             self.seek_timeline();
@@ -9754,6 +9839,7 @@ impl KadrixApp {
             self.last_tick = Instant::now();
             self.playback_clip_ids.clear();
             self.playback_audio_clip_ids.clear();
+            self.playback_audio_volumes.clear();
             self.start_playback_for_cursor();
             self.last_tick = Instant::now();
         }
@@ -9772,14 +9858,19 @@ impl KadrixApp {
                 self.timeline_offset = 0.0;
                 self.playback_clip_ids.clear();
                 self.playback_audio_clip_ids.clear();
+                self.playback_audio_volumes.clear();
                 self.start_playback_for_cursor();
             }
             self.project_dirty = true;
             if self.playhead > self.timeline_offset + 35.0 {
                 self.timeline_offset = self.playhead - 30.0;
             }
-            let (video_ids, audio_ids) = self.playback_clip_signatures(self.playhead);
-            if video_ids != self.playback_clip_ids || audio_ids != self.playback_audio_clip_ids {
+            let (video_ids, audio_ids, audio_volumes) =
+                self.playback_clip_signatures(self.playhead);
+            if video_ids != self.playback_clip_ids
+                || audio_ids != self.playback_audio_clip_ids
+                || audio_volumes != self.playback_audio_volumes
+            {
                 self.start_playback_for_cursor();
             }
             if self.playback_clip_ids.is_empty()
@@ -9831,7 +9922,7 @@ impl KadrixApp {
         active
     }
 
-    fn playback_clip_signatures(&self, at: f64) -> (Vec<u64>, Vec<u64>) {
+    fn playback_clip_signatures(&self, at: f64) -> (Vec<u64>, Vec<u64>, Vec<(u64, u32)>) {
         let active = self.active_playback_clips(at);
         let video_ids = active
             .iter()
@@ -9845,19 +9936,31 @@ impl KadrixApp {
             })
             .map(|clip| clip.id)
             .collect();
+        let audible = |clip: &Clip| {
+            media::audible_volume(clip, &self.tracks, self.master_volume) > 0.0001
+                && media::track_audio_audible(&self.tracks, clip.track, self.video_tracks)
+                && self
+                    .media
+                    .iter()
+                    .any(|asset| asset.id == clip.media_id && asset.has_audio)
+        };
         let audio_ids = active
             .iter()
-            .filter(|clip| {
-                clip.volume > 0.0001
-                    && media::track_audio_audible(&self.tracks, clip.track, self.video_tracks)
-                    && self
-                        .media
-                        .iter()
-                        .any(|asset| asset.id == clip.media_id && asset.has_audio)
-            })
+            .filter(|clip| audible(clip))
             .map(|clip| clip.id)
             .collect();
-        (video_ids, audio_ids)
+        let audio_volumes = active
+            .iter()
+            .filter(|clip| audible(clip))
+            .map(|clip| {
+                let millis =
+                    (media::audible_volume(clip, &self.tracks, self.master_volume) * 1000.0)
+                        .round()
+                        .clamp(0.0, 8000.0) as u32;
+                (clip.id, millis)
+            })
+            .collect();
+        (video_ids, audio_ids, audio_volumes)
     }
 
     fn active_video_layers(&self, at: f64) -> Vec<PreviewLayer> {
@@ -9893,14 +9996,17 @@ impl KadrixApp {
 
     fn start_playback_for_cursor(&mut self) {
         let active_clips = self.active_playback_clips(self.playhead);
-        let (video_ids, audio_ids) = self.playback_clip_signatures(self.playhead);
+        let (video_ids, audio_ids, audio_volumes) =
+            self.playback_clip_signatures(self.playhead);
         let video_changed = video_ids != self.playback_clip_ids;
-        let audio_changed = audio_ids != self.playback_audio_clip_ids;
+        let volumes_changed = audio_volumes != self.playback_audio_volumes;
+        let audio_changed = audio_ids != self.playback_audio_clip_ids || volumes_changed;
         if !video_changed && !audio_changed {
             return;
         }
         self.playback_clip_ids = video_ids;
         self.playback_audio_clip_ids = audio_ids;
+        self.playback_audio_volumes = audio_volumes;
 
         if video_changed {
             self.stop_video_playback_stream();
@@ -9945,10 +10051,18 @@ impl KadrixApp {
                     let _ = player.wait();
                 }
             }
+            if volumes_changed {
+                // Громкость изменилась посреди воспроизведения: перезапустить
+                // потоки, иначе ffplay продолжит со старым значением.
+                for (_, mut player) in self.audio_players.drain() {
+                    let _ = player.kill();
+                    let _ = player.wait();
+                }
+            }
             let audible_clips: Vec<Clip> = active_clips
                 .into_iter()
                 .filter(|clip| {
-                    clip.volume > 0.0001
+                    media::audible_volume(clip, &self.tracks, self.master_volume) > 0.0001
                         && media::track_audio_audible(&self.tracks, clip.track, self.video_tracks)
                 })
                 .collect();
@@ -9977,7 +10091,8 @@ impl KadrixApp {
                 let audio_filter = format!(
                     "atempo={:.3},volume={:.3}{audio_transition}",
                     clip.speed.clamp(0.5, 2.0),
-                    clip.volume.clamp(0.0, 2.0)
+                    media::audible_volume(&clip, &self.tracks, self.master_volume)
+                        .clamp(0.0, 8.0)
                 );
                 match Command::new("ffplay")
                     .args([
@@ -10048,6 +10163,7 @@ impl KadrixApp {
         self.playing = false;
         self.playback_clip_ids.clear();
         self.playback_audio_clip_ids.clear();
+        self.playback_audio_volumes.clear();
         self.stop_playback_streams();
     }
 }
@@ -11227,16 +11343,19 @@ mod project_tests {
                     muted: false,
                     solo: false,
                     hidden: true,
+                    volume: 1.0,
                 },
                 TrackControl {
                     locked: false,
                     muted: true,
                     solo: true,
                     hidden: false,
+                    volume: 0.5,
                 },
             ],
             use_proxies: true,
             bins: Vec::new(),
+            master_volume: 1.0,
             width: 1920,
             height: 1080,
             fps: 24,
@@ -11608,6 +11727,27 @@ mod project_tests {
         assert!(!fade_boundary_black(0.5, 0.5));
         assert!(!fade_boundary_black(0.0, 0.0));
         assert!(!fade_boundary_black(1.0, 0.5));
+    }
+
+    #[test]
+    fn master_volume_participates_in_undo_redo() {
+        let mut app = linked_pair_app();
+        app.master_volume = 0.5;
+        app.remember_edit();
+        app.master_volume = 0.8;
+        app.undo();
+        assert_eq!(app.master_volume, 0.5);
+        app.redo();
+        assert_eq!(app.master_volume, 0.8);
+    }
+
+    #[test]
+    fn v6_project_loads_with_neutral_master_volume() {
+        let document: ProjectDocument = serde_json::from_str(
+            r#"{"version":6,"name":"V6","media":[],"clips":[],"playhead":0.5}"#,
+        )
+        .unwrap();
+        assert_eq!(document.master_volume, 1.0);
     }
 
     #[test]
@@ -12024,6 +12164,7 @@ mod project_tests {
             tracks: Vec::new(),
             use_proxies: false,
             bins: Vec::new(),
+            master_volume: 1.0,
             width: 1920,
             height: 1080,
             fps: 24,
@@ -12494,6 +12635,7 @@ mod project_tests {
             tracks: Vec::new(),
             use_proxies: false,
             bins: Vec::new(),
+            master_volume: 1.0,
             width: 1920,
             height: 1080,
             fps: 24,
