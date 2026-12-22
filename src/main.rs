@@ -14714,7 +14714,7 @@ mod project_tests {
                 &out,
                 std::sync::Arc::new(std::sync::Mutex::new(None)),
                 std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-                Arc::new(|_| {}),
+                std::sync::Arc::new(|_| {}),
             );
             assert!(rendered.is_ok(), "{rendered:?}");
             out
