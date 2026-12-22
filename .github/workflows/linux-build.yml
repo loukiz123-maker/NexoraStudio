@@ -21,6 +21,11 @@ jobs:
         run: rustup component add rustfmt
       - name: Check formatting
         run: cargo fmt --all -- --check
+      - name: Format diff (diagnostic)
+        if: always()
+        run: |
+          cargo fmt --all -- --check > /tmp/fmt-diff.txt 2>&1 || true
+          python3 -c "import pathlib; t=pathlib.Path('/tmp/fmt-diff.txt').read_text(errors='replace'); print('::warning title=FMTDIFF::'+t[:12000].replace('%','%25').replace(chr(10),'%0A'))"
       - name: Install native GUI build dependencies
         run: |
           sudo apt-get update
