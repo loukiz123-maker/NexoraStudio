@@ -1676,6 +1676,8 @@ struct KadrixApp {
     rename_bin_text: String,
     pending_delete_bin: bool,
     view_drag: Option<ViewDrag>,
+    viewer_zoom: [f32; 2],
+    viewer_pan: [Vec2; 2],
     pending_browser_insert: HashMap<PathBuf, f64>,
     pending_drag_path: Option<PathBuf>,
     pending_drop_positions: HashMap<PathBuf, (usize, f64)>,
@@ -1998,6 +2000,8 @@ impl Default for KadrixApp {
             rename_bin_text: String::new(),
             pending_delete_bin: false,
             view_drag: None,
+            viewer_zoom: [1.0, 1.0],
+            viewer_pan: [Vec2::ZERO, Vec2::ZERO],
             pending_browser_insert: HashMap::new(),
             pending_drag_path: None,
             pending_drop_positions: HashMap::new(),
@@ -6498,6 +6502,7 @@ impl KadrixApp {
                     ui.columns(2, |columns| {
                         self.preview_panel(
                             &mut columns[0],
+                            PreviewTarget::Source,
                             &source_title,
                             self.source_texture.as_ref(),
                             source_hint,
@@ -6506,6 +6511,7 @@ impl KadrixApp {
                         );
                         self.preview_panel(
                             &mut columns[1],
+                            PreviewTarget::Timeline,
                             &program_title,
                             self.timeline_texture.as_ref(),
                             timeline_hint,
@@ -6517,6 +6523,7 @@ impl KadrixApp {
                     match self.active_preview {
                         PreviewTarget::Source => self.preview_panel(
                             ui,
+                            PreviewTarget::Source,
                             &source_title,
                             self.source_texture.as_ref(),
                             source_hint,
@@ -6525,6 +6532,7 @@ impl KadrixApp {
                         ),
                         PreviewTarget::Timeline => self.preview_panel(
                             ui,
+                            PreviewTarget::Timeline,
                             &program_title,
                             self.timeline_texture.as_ref(),
                             timeline_hint,
@@ -6543,14 +6551,19 @@ impl KadrixApp {
     }
 
     fn preview_panel(
-        &self,
+        &mut self,
         ui: &mut egui::Ui,
+        target: PreviewTarget,
         title: &str,
         texture: Option<&egui::TextureHandle>,
         hint: &str,
         overlay: Option<(&str, u32)>,
         transform: Option<(f32, f32, f32, f32)>,
     ) {
+        let slot = match target {
+            PreviewTarget::Source => 0,
+            PreviewTarget::Timeline => 1,
+        };
         ui.horizontal(|ui| {
             ui.label(
                 egui::RichText::new(title)
@@ -6560,16 +6573,53 @@ impl KadrixApp {
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label("Просмотр FFmpeg");
+                if self.viewer_zoom[slot] > 1.0 {
+                    let reset = ui
+                        .small_button("100%")
+                        .on_hover_text("Сбросить масштаб вьювера");
+                    if reset.clicked() {
+                        self.viewer_zoom[slot] = 1.0;
+                        self.viewer_pan[slot] = Vec2::ZERO;
+                    }
+                }
             });
         });
         let height = (ui.available_height() - 20.0).max(100.0);
-        let (rect, _) =
-            ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
+        let (rect, response) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::click_and_drag());
         ui.painter()
             .rect_filled(rect, 2.0, Color32::from_rgb(13, 15, 18));
+        let mut zoom = self.viewer_zoom[slot];
+        let mut pan = self.viewer_pan[slot];
+        if response.double_clicked() {
+            zoom = 1.0;
+            pan = Vec2::ZERO;
+        }
+        if response.hovered() && ui.ctx().input(|input| input.modifiers.ctrl) {
+            let scroll = ui.ctx().input(|input| input.raw.scroll_delta.y);
+            if scroll != 0.0 {
+                if let Some(cursor) = response.hover_pos() {
+                    let factor = (scroll * 0.002).exp();
+                    let (next_zoom, next_pan) = zoom_at_cursor(rect, zoom, pan, cursor, factor);
+                    zoom = next_zoom;
+                    pan = next_pan;
+                }
+            }
+        }
+        if response.dragged_by(egui::PointerButton::Middle) {
+            pan += response.drag_delta();
+        }
+        if zoom <= 1.0 {
+            pan = Vec2::ZERO;
+        } else {
+            pan.x = pan.x.clamp(-rect.width(), rect.width());
+            pan.y = pan.y.clamp(-rect.height(), rect.height());
+        }
+        self.viewer_zoom[slot] = zoom;
+        self.viewer_pan[slot] = pan;
         if let Some(texture) = texture {
-            let image_rect = contain_rect(rect, FRAME_WIDTH as f32 / FRAME_HEIGHT as f32);
-            let painter = ui.painter();
+            let image_rect = viewer_image_rect(rect, zoom, pan);
+            let painter = ui.painter().with_clip_rect(rect);
             let (scale, offset_x, offset_y, rotation) = transform.unwrap_or((1.0, 0.0, 0.0, 0.0));
             let center = image_rect.center()
                 + Vec2::new(
@@ -9886,6 +9936,30 @@ fn hue_color(hue: f32) -> Color32 {
     Color32::from_rgb((r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8)
 }
 
+/// Прямоугольник картинки вьювера при заданном зуме относительно
+/// вписывания (1.0 = Fit) и панораме в пикселях.
+fn viewer_image_rect(viewer: Rect, zoom: f32, pan: Vec2) -> Rect {
+    let fit = contain_rect(viewer, FRAME_WIDTH as f32 / FRAME_HEIGHT as f32);
+    Rect::from_center_size(fit.center() + pan, fit.size() * zoom.max(0.05))
+}
+
+/// Новый зум и панорама после Ctrl+колеса: точка под курсором остаётся
+/// неподвижной; зум ограничен 25–400% от вписывания.
+fn zoom_at_cursor(
+    viewer: Rect,
+    zoom: f32,
+    pan: Vec2,
+    cursor: Pos2,
+    factor: f32,
+) -> (f32, Vec2) {
+    let new_zoom = (zoom * factor).clamp(0.25, 4.0);
+    let scale = new_zoom / zoom.max(0.0001);
+    let center = viewer.center();
+    let anchored = center + pan;
+    let new_center = cursor - (cursor - anchored) * scale;
+    (new_zoom, new_center - center)
+}
+
 fn contain_rect(bounds: Rect, aspect: f32) -> Rect {
     let mut size = bounds.size();
     if size.x / size.y > aspect {
@@ -11211,6 +11285,30 @@ mod project_tests {
         assert_eq!(zoom_range(5.0, 5.0, 900.0), None);
         assert_eq!(zoom_range(0.0, 10.0, 0.0), None);
         assert_eq!(zoom_range(-5.0, 5.0, 900.0), Some((0.0, 20.0)));
+    }
+
+    #[test]
+    fn viewer_zoom_keeps_cursor_point_and_clamps() {
+        use super::{viewer_image_rect, zoom_at_cursor, Pos2, Rect, Vec2};
+        let viewer = Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(800.0, 600.0));
+        let fit = viewer_image_rect(viewer, 1.0, Vec2::ZERO);
+        assert_eq!(fit.center(), viewer.center());
+        let cursor = Pos2::new(600.0, 150.0);
+        let (zoom, pan) = zoom_at_cursor(viewer, 1.0, Vec2::ZERO, cursor, 2.0);
+        assert_eq!(zoom, 2.0);
+        let after = viewer_image_rect(viewer, zoom, pan);
+        let uv_before = (
+            (cursor.x - fit.left()) / fit.width(),
+            (cursor.y - fit.top()) / fit.height(),
+        );
+        let uv_after = (
+            (cursor.x - after.left()) / after.width(),
+            (cursor.y - after.top()) / after.height(),
+        );
+        assert!((uv_before.0 - uv_after.0).abs() < 0.001);
+        assert!((uv_before.1 - uv_after.1).abs() < 0.001);
+        assert_eq!(zoom_at_cursor(viewer, 2.0, Vec2::ZERO, cursor, 100.0).0, 4.0);
+        assert_eq!(zoom_at_cursor(viewer, 1.0, Vec2::ZERO, cursor, 0.001).0, 0.25);
     }
 
     #[test]
