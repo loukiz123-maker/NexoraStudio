@@ -7483,8 +7483,7 @@ impl KadrixApp {
                     .on_hover_text("Безопасные зоны кадра: действие 95% / текст 90% и центр")
                     .clicked()
                 {
-                    self.editor_settings.show_safe_zones =
-                        !self.editor_settings.show_safe_zones;
+                    self.editor_settings.show_safe_zones = !self.editor_settings.show_safe_zones;
                     self.editor_settings_dirty = true;
                 }
                 if self.viewer_zoom[slot] > 1.0 {
@@ -12063,10 +12062,9 @@ mod project_tests {
         linked_counterpart, linked_delete_ids, linked_drag_candidate, linked_partner_lookup,
         looks_like_project_file, next_marker_number, overwrite_clips_range, parse_xdg_user_dirs,
         quantize_frame_time, read_project_document, restore_missing_audio_partners,
-        retimed_duration, retimed_pair_durations, roll_edit_at,
+        retimed_duration, retimed_pair_durations, roll_edit_at, safe_zone_rect,
         shift_audio_tracks_for_video_insertion, shuttle_step_rate, slide_clip_by, slip_clip_by,
-        safe_zone_rect, source_start_trim, split_clip_at, split_clip_with_linked,
-        timeline_lane_height,
+        source_start_trim, split_clip_at, split_clip_with_linked, timeline_lane_height,
         timeline_thumbnail_bucket, timeline_thumbnail_index, timeline_time_at_x,
         timeline_x_at_time, trimmed_start_at, v1_clip_conflicts, waveform_clip_uv, Clip, DragMode,
         DragSnapshot, EditMode, KadrixApp, Media, PartnerLookup, ProjectDocument, TimelineMarker,
