@@ -12145,8 +12145,7 @@ fn app_cache_dir() -> Option<PathBuf> {
             return Some(PathBuf::from(xdg).join("kadrix-studio"));
         }
     }
-    std::env::var_os("HOME")
-        .map(|home| PathBuf::from(home).join(".cache").join("kadrix-studio"))
+    std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache").join("kadrix-studio"))
 }
 
 fn session_marker_path(dir: &Path, pid: u32) -> PathBuf {
@@ -14558,8 +14557,7 @@ mod project_tests {
 
     #[test]
     fn stale_session_markers_detects_dead_pid_and_ignores_own() {
-        let dir =
-            std::env::temp_dir().join(format!("nexora-session-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("nexora-session-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let own_pid = std::process::id();
