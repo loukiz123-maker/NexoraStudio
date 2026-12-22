@@ -173,7 +173,9 @@ impl KadrixApp {
                     });
                 if self.active_bin.is_some_and(|index| index < self.bins.len()) {
                     if ui
-                        .add(egui::Button::new(icons::PENCIL_SIMPLE).min_size(Vec2::new(28.0, 28.0)))
+                        .add(
+                            egui::Button::new(icons::PENCIL_SIMPLE).min_size(Vec2::new(28.0, 28.0)),
+                        )
                         .on_hover_text("Переименовать бин")
                         .clicked()
                     {
@@ -205,12 +207,11 @@ impl KadrixApp {
                         self.bins[index].name.clone(),
                         self.bins[index].media_ids.len(),
                     );
-                    let response = ui.allocate_response(
-                        Vec2::new(ui.available_width(), 28.0),
-                        Sense::click(),
-                    );
+                    let response =
+                        ui.allocate_response(Vec2::new(ui.available_width(), 28.0), Sense::click());
                     if self.active_bin == Some(index) {
-                        ui.painter().rect_filled(response.rect, 3.0, theme::BG_RAISED);
+                        ui.painter()
+                            .rect_filled(response.rect, 3.0, theme::BG_RAISED);
                     }
                     ui.painter().text(
                         response.rect.left_center() + Vec2::new(6.0, 0.0),
@@ -496,7 +497,9 @@ impl KadrixApp {
                 );
             }
             MaterialCategory::Titles => {
-                ui.label("Текстовые титры создаются в инспекторе выбранного клипа (текст и размер).");
+                ui.label(
+                    "Текстовые титры создаются в инспекторе выбранного клипа (текст и размер).",
+                );
             }
             MaterialCategory::TransitionsEffects => self.draw_material_effects(ui),
             MaterialCategory::ColorLut => {
