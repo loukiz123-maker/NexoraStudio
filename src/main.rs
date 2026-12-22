@@ -2014,7 +2014,6 @@ impl Default for KadrixApp {
             edit_mode: EditMode::Overwrite,
             trim_tool: TrimTool::Selection,
             use_proxies: false,
-            bins: Vec::new(),
             proxy_worker: None,
             proxy_cancel: Arc::new(AtomicBool::new(false)),
             proxy_progress: Arc::new(Mutex::new(0.0)),
@@ -4406,7 +4405,7 @@ impl KadrixApp {
                 });
             }
             egui::ScrollArea::vertical().id_salt("project_media").show(ui, |ui| {
-            let ids: Vec<u64> = self.media.iter().filter(|asset| {
+            let mut ids: Vec<u64> = self.media.iter().filter(|asset| {
                 let matches_category = match category {
                     MaterialCategory::Video => asset.has_video,
                     MaterialCategory::Audio => asset.has_audio,
@@ -10630,10 +10629,12 @@ fn main() -> eframe::Result<()> {
             visuals.widgets.hovered.bg_fill = theme::BORDER;
             visuals.widgets.active.bg_fill = theme::ACCENT;
             cc.egui_ctx.set_visuals(visuals);
-            cc.egui_ctx.style_mut().text_styles.insert(
+            let mut text_style = (*cc.egui_ctx.style()).clone();
+            text_style.text_styles.insert(
                 egui::TextStyle::Heading,
                 egui::FontId::new(26.0, egui::FontFamily::Name("NotoSans-Bold".into())),
             );
+            cc.egui_ctx.set_style(text_style);
             Ok(Box::new(KadrixApp::default()))
         }),
     )
