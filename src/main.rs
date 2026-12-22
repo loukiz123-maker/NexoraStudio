@@ -1845,7 +1845,11 @@ impl TabViewer for EditorDockTabViewer<'_> {
             EditorDockTab::Media => self.app.draw_media_panel_ui(ui),
             EditorDockTab::Viewer => self.app.draw_viewer_panel_ui(ui),
             EditorDockTab::Timeline => self.app.draw_timeline_panel_ui(ui),
-            EditorDockTab::Inspector => self.app.draw_inspector_ui(ui),
+            EditorDockTab::Inspector => {
+                egui::ScrollArea::vertical()
+                    .id_salt("inspector_scroll")
+                    .show(ui, |ui| self.app.draw_inspector_ui(ui));
+            }
         }
     }
 
@@ -3914,8 +3918,8 @@ impl KadrixApp {
                             ui.menu_button("Рабочее пространство", |ui| {
                                 for (workspace, _, _) in Workspace::ALL {
                                     let title = match workspace {
-                                        Workspace::Media => "Media · общий монтажный интерфейс",
-                                        Workspace::Cut => "Cut · общий монтажный интерфейс",
+                                        Workspace::Media => "Media · Материалы и источник",
+                                        Workspace::Cut => "Cut · Быстрая сборка",
                                         Workspace::Edit => "Edit · Монтаж",
                                         Workspace::Fusion => "Fusion · Слои и эффекты",
                                         Workspace::Color => "Color · Цвет",
@@ -3927,7 +3931,7 @@ impl KadrixApp {
                                         .selectable_label(self.workspace == workspace, title)
                                         .clicked()
                                     {
-                                        self.workspace = workspace;
+                                        self.set_workspace(workspace);
                                         ui.close_menu();
                                     }
                                 }
@@ -4764,6 +4768,42 @@ impl KadrixApp {
         );
     }
 
+    /// Переключение рабочей области: страница Media смотрит источник,
+    /// монтажные страницы — таймлайн; Photo/Deliver превью не трогают.
+    fn set_workspace(&mut self, workspace: Workspace) {
+        self.workspace = workspace;
+        match workspace {
+            Workspace::Media => {
+                self.active_preview = PreviewTarget::Source;
+                self.refresh_source_preview();
+            }
+            Workspace::Cut
+            | Workspace::Edit
+            | Workspace::Color
+            | Workspace::Fusion
+            | Workspace::Fairlight => {
+                self.active_preview = PreviewTarget::Timeline;
+            }
+            Workspace::Photo | Workspace::Deliver => {}
+        }
+    }
+
+    /// Перезапросить кадр источника для выбранного материала.
+    fn refresh_source_preview(&mut self) {
+        if let Some(id) = self.selected_media {
+            if let Some(asset) = self.media.iter().find(|asset| asset.id == id).cloned() {
+                if asset.has_video {
+                    self.request_frame(
+                        PreviewTarget::Source,
+                        asset.path,
+                        self.source_playhead,
+                        None,
+                    );
+                }
+            }
+        }
+    }
+
     fn select_source_media(&mut self, id: u64) {
         self.stop_source_playback();
         if self.editor_settings.single_viewer {
@@ -4821,9 +4861,9 @@ impl KadrixApp {
         self.project_dirty = true;
     }
 
-    /// Статичное изображение — в конец видеодорожки V1 клипом
-    /// PHOTO_STILL_DURATION (логика длительности — в add_media_to_timeline).
-    fn add_still_to_timeline(&mut self, id: u64) {
+    /// Материал — в конец видеодорожки V1 (для изображений длительность
+    /// клипа задаёт add_media_to_timeline: PHOTO_STILL_DURATION).
+    fn add_media_to_v1_end(&mut self, id: u64) {
         let end = self
             .clips
             .iter()
@@ -6058,7 +6098,7 @@ impl KadrixApp {
     /// (ffplay) и экспорте; mute/solo/lock — те же TrackControl, что у
     /// заголовков дорожек таймлайна. Живых метров нет: ffplay не отдаёт
     /// сигнал приложению, фиктивные индикаторы не добавляем.
-    fn draw_fairlight_workspace_ui(&mut self, ui: &mut egui::Ui, index: usize) {
+    fn draw_fairlight_workspace_ui(&mut self, ui: &mut egui::Ui, selected: Option<usize>) {
         ui.label(egui::RichText::new("Микшер дорожек").strong());
         ui.label(
             egui::RichText::new(
@@ -6154,6 +6194,16 @@ impl KadrixApp {
         egui::CollapsingHeader::new(egui::RichText::new("Выбранный клип").strong())
             .default_open(true)
             .show(ui, |ui| {
+                let Some(index) = selected else {
+                    ui.label(
+                        egui::RichText::new(
+                            "Выберите клип на таймлайне — здесь появятся его громкость и итоговая слышимость.",
+                        )
+                        .size(10.0)
+                        .color(theme::TEXT_SECONDARY),
+                    );
+                    return;
+                };
                 self.clip_slider(
                     index,
                     ui,
@@ -6420,7 +6470,7 @@ impl KadrixApp {
                                 self.selected_media = Some(*id);
                             }
                             if ui.button("На таймлайн").clicked() {
-                                self.add_still_to_timeline(*id);
+                                self.add_media_to_v1_end(*id);
                             }
                             if ui.button("Убрать из проекта").clicked() {
                                 self.remove_media_from_project(*id);
@@ -6555,6 +6605,13 @@ impl KadrixApp {
             self.draw_deliver_workspace_ui(ui);
             return;
         }
+        if self.workspace == Workspace::Fairlight {
+            let selected_index = self
+                .selected_clip
+                .and_then(|id| self.clips.iter().position(|clip| clip.id == id));
+            self.draw_fairlight_workspace_ui(ui, selected_index);
+            return;
+        }
         let Some(clip_id) = self.selected_clip else {
             ui.label("Выберите клип на таймлайне.");
             return;
@@ -6631,10 +6688,6 @@ impl KadrixApp {
         }
         if self.workspace == Workspace::Color {
             self.draw_color_workspace_ui(ui, index, clip_id, clip_locked);
-            return;
-        }
-        if self.workspace == Workspace::Fairlight {
-            self.draw_fairlight_workspace_ui(ui, index);
             return;
         }
         if self.workspace == Workspace::Fusion {
@@ -6769,11 +6822,35 @@ impl KadrixApp {
             self.draw_photo_viewer_ui(ui);
             return;
         }
-        if matches!(self.workspace, Workspace::Media | Workspace::Cut) {
-            ui.colored_label(Color32::from_rgb(224, 183, 93), if self.workspace == Workspace::Media {
-                "Media: отдельная страница пока не реализована; медиатека доступна слева в общем редакторе."
-            } else {
-                "Cut: отдельный быстрый монтажный режим пока не реализован; используется общий таймлайн Edit."
+        if self.workspace == Workspace::Media {
+            ui.colored_label(
+                Color32::from_rgb(224, 183, 93),
+                "Media: материалы слева, просмотр источника — этот монитор. Двойной клик по карточке добавляет клип на таймлайн.",
+            );
+        }
+        if self.workspace == Workspace::Cut {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Cut · быстрая сборка").strong());
+                let can_assemble = self.selected_media.is_some_and(|id| {
+                    self.media
+                        .iter()
+                        .any(|asset| asset.id == id && asset.has_video && asset.path.is_file())
+                });
+                if ui
+                    .add_enabled(can_assemble, egui::Button::new("Добавить выбранное в конец V1"))
+                    .clicked()
+                {
+                    if let Some(id) = self.selected_media {
+                        self.add_media_to_v1_end(id);
+                    }
+                }
+                ui.label(
+                    egui::RichText::new(
+                        "Вставляется выбранный материал с его диапазоном In–Out источника.",
+                    )
+                    .size(11.0)
+                    .color(theme::TEXT_SECONDARY),
+                );
             });
         }
         ui.horizontal(|ui| {
