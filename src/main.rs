@@ -93,6 +93,65 @@ impl MaterialCategory {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MaterialSort {
+    Name,
+    Date,
+    Duration,
+    Size,
+}
+
+impl MaterialSort {
+    const ALL: [(Self, &'static str); 4] = [
+        (Self::Name, "Имя"),
+        (Self::Date, "Дата изменения"),
+        (Self::Duration, "Длительность"),
+        (Self::Size, "Размер"),
+    ];
+
+    fn label(self) -> &'static str {
+        Self::ALL
+            .iter()
+            .find(|(sort, _)| *sort == self)
+            .map(|(_, label)| *label)
+            .unwrap_or("Имя")
+    }
+}
+
+fn next_bin_name(bins: &[MediaBin]) -> String {
+    let mut number = 1;
+    loop {
+        let candidate = if number == 1 {
+            "Новый бин".to_owned()
+        } else {
+            format!("Новый бин {number}")
+        };
+        if !bins.iter().any(|bin| bin.name == candidate) {
+            return candidate;
+        }
+        number += 1;
+    }
+}
+
+fn bin_toggle_membership(bins: &mut [MediaBin], index: usize, media_id: u64) -> bool {
+    let Some(bin) = bins.get_mut(index) else {
+        return false;
+    };
+    if bin.media_ids.contains(&media_id) {
+        bin.media_ids.retain(|id| *id != media_id);
+        false
+    } else {
+        bin.media_ids.push(media_id);
+        true
+    }
+}
+
+fn prune_media_from_bins(bins: &mut [MediaBin], media_id: u64) {
+    for bin in bins.iter_mut() {
+        bin.media_ids.retain(|id| *id != media_id);
+    }
+}
+
 #[derive(Clone)]
 struct ProjectCard {
     path: PathBuf,
@@ -1370,6 +1429,15 @@ fn timeline_thumbnail_bucket(source_at: f64, duration: f64) -> i64 {
     (at / TIMELINE_THUMBNAIL_INTERVAL_SECS).floor() as i64
 }
 
+/// Виртуальный бин медиатеки (формат v6): только список media id своего
+/// проекта. Файлы на диске при добавлении/удалении из бина не трогаются.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct MediaBin {
+    name: String,
+    #[serde(default)]
+    media_ids: Vec<u64>,
+}
+
 #[derive(Serialize, Deserialize)]
 struct ProjectDocument {
     version: u32,
@@ -1389,6 +1457,9 @@ struct ProjectDocument {
     /// Использовать готовые прокси в предпросмотре, если они есть в кэше.
     #[serde(default)]
     use_proxies: bool,
+    /// Бины медиатеки (формат v6). В v1–v5 поля нет — загружается пусто.
+    #[serde(default)]
+    bins: Vec<MediaBin>,
     #[serde(default = "default_width")]
     width: u32,
     #[serde(default = "default_height")]
@@ -1565,6 +1636,14 @@ struct KadrixApp {
     browser_tab: bool,
     material_category: MaterialCategory,
     material_search: String,
+    material_sort: MaterialSort,
+    material_sort_asc: bool,
+    material_meta_cache: HashMap<u64, (i64, u64)>,
+    bins: Vec<MediaBin>,
+    active_bin: Option<usize>,
+    renaming_bin: bool,
+    rename_bin_text: String,
+    pending_delete_bin: bool,
     pending_browser_insert: HashMap<PathBuf, f64>,
     pending_drag_path: Option<PathBuf>,
     pending_drop_positions: HashMap<PathBuf, (usize, f64)>,
@@ -1878,6 +1957,14 @@ impl Default for KadrixApp {
             browser_tab: false,
             material_category: MaterialCategory::Video,
             material_search: String::new(),
+            material_sort: MaterialSort::Name,
+            material_sort_asc: true,
+            material_meta_cache: HashMap::new(),
+            bins: Vec::new(),
+            active_bin: None,
+            renaming_bin: false,
+            rename_bin_text: String::new(),
+            pending_delete_bin: false,
             pending_browser_insert: HashMap::new(),
             pending_drag_path: None,
             pending_drop_positions: HashMap::new(),
@@ -1927,6 +2014,7 @@ impl Default for KadrixApp {
             edit_mode: EditMode::Overwrite,
             trim_tool: TrimTool::Selection,
             use_proxies: false,
+            bins: Vec::new(),
             proxy_worker: None,
             proxy_cancel: Arc::new(AtomicBool::new(false)),
             proxy_progress: Arc::new(Mutex::new(0.0)),
@@ -2458,7 +2546,7 @@ impl KadrixApp {
                     self.project_open_in_flight = false;
                     match result {
                         Ok((project, path)) => {
-                            if !(1..=5).contains(&project.version) {
+                            if !(1..=6).contains(&project.version) {
                                 self.project_load_error = Some("Версия файла проекта не поддерживается. Выберите другой файл проекта.".into());
                             } else {
                                 let missing_media: Vec<(u64, PathBuf)> = project
@@ -2497,6 +2585,15 @@ impl KadrixApp {
                                     self.video_tracks + self.audio_tracks,
                                 );
                                 self.use_proxies = project.use_proxies;
+                                self.bins = project.bins;
+                                self.active_bin = None;
+                                self.renaming_bin = false;
+                                self.pending_delete_bin = false;
+                                let known_ids: HashSet<u64> =
+                                    self.media.iter().map(|asset| asset.id).collect();
+                                for bin in &mut self.bins {
+                                    bin.media_ids.retain(|id| known_ids.contains(id));
+                                }
                                 self.media_thumbnails.clear();
                                 self.clear_timeline_thumbnail_cache(None);
                                 self.thumbnail_order.clear();
@@ -3800,6 +3897,64 @@ impl KadrixApp {
         }
     }
 
+    /// Метаданные файла для сортировки (mtime unix, размер). Успешные
+    /// результаты кэшируются по media id на сессию; ошибки не кэшируются.
+    fn material_meta(&mut self, id: u64, path: &Path) -> (i64, u64) {
+        if let Some(value) = self.material_meta_cache.get(&id) {
+            return *value;
+        }
+        let value = match std::fs::metadata(path) {
+            Ok(metadata) => {
+                let modified = metadata
+                    .modified()
+                    .ok()
+                    .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|duration| duration.as_secs() as i64)
+                    .unwrap_or(0);
+                (modified, metadata.len())
+            }
+            Err(_) => return (0, 0),
+        };
+        self.material_meta_cache.insert(id, value);
+        value
+    }
+
+    /// Стабильная сортировка id материалов: первичный ключ по выбранной
+    /// сортировке и направлению, тай-брейк — всегда по возрастанию id.
+    fn sort_material_ids(&mut self, ids: &mut Vec<u64>) {
+        let mut decorated: Vec<(u64, String, f64, PathBuf)> = Vec::with_capacity(ids.len());
+        for asset in self.media.iter().filter(|asset| ids.contains(&asset.id)) {
+            decorated.push((
+                asset.id,
+                asset.name().to_lowercase(),
+                asset.duration,
+                asset.path.clone(),
+            ));
+        }
+        let mut keyed: Vec<(u64, String, i64, f64, u64)> = Vec::with_capacity(decorated.len());
+        for (id, name, duration, path) in decorated {
+            let (modified, size) = self.material_meta(id, &path);
+            keyed.push((id, name, modified, duration, size));
+        }
+        let sort = self.material_sort;
+        let ascending = self.material_sort_asc;
+        keyed.sort_by(|left, right| {
+            let ordering = match sort {
+                MaterialSort::Name => left.1.cmp(&right.1),
+                MaterialSort::Date => left.2.cmp(&right.2),
+                MaterialSort::Duration => left.3.total_cmp(&right.3),
+                MaterialSort::Size => left.4.cmp(&right.4),
+            };
+            let ordering = if ascending {
+                ordering
+            } else {
+                ordering.reverse()
+            };
+            ordering.then_with(|| left.0.cmp(&right.0))
+        });
+        *ids = keyed.into_iter().map(|item| item.0).collect();
+    }
+
     fn draw_media_panel_ui(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.heading("Материалы");
@@ -3841,6 +3996,170 @@ impl KadrixApp {
                     .size(9.0)
                     .color(Color32::from_gray(135)),
             );
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new("Сортировка:")
+                        .size(10.0)
+                        .color(Color32::from_gray(145)),
+                );
+                egui::ComboBox::from_id_salt("material-sort")
+                    .selected_text(self.material_sort.label())
+                    .show_ui(ui, |ui| {
+                        for (sort, label) in MaterialSort::ALL {
+                            ui.selectable_value(&mut self.material_sort, sort, label);
+                        }
+                    });
+                let direction_icon = if self.material_sort_asc {
+                    icons::ARROW_UP
+                } else {
+                    icons::ARROW_DOWN
+                };
+                if ui
+                    .small_button(direction_icon)
+                    .on_hover_text(if self.material_sort_asc {
+                        "Сортировка по возрастанию"
+                    } else {
+                        "Сортировка по убыванию"
+                    })
+                    .clicked()
+                {
+                    self.material_sort_asc = !self.material_sort_asc;
+                }
+            });
+            let bin_choices: Vec<(usize, String, usize)> = self
+                .bins
+                .iter()
+                .enumerate()
+                .map(|(index, bin)| (index, bin.name.clone(), bin.media_ids.len()))
+                .collect();
+            ui.horizontal(|ui| {
+                let bin_label = match self.active_bin {
+                    Some(index) => bin_choices
+                        .iter()
+                        .find(|(i, _, _)| *i == index)
+                        .map(|(_, name, _)| name.clone())
+                        .unwrap_or_else(|| "Все материалы".to_owned()),
+                    None => "Все материалы".to_owned(),
+                };
+                egui::ComboBox::from_id_salt("material-bin")
+                    .selected_text(bin_label)
+                    .width((ui.available_width() - 58.0).max(60.0))
+                    .show_ui(ui, |ui| {
+                        if ui
+                            .selectable_label(self.active_bin.is_none(), "Все материалы")
+                            .clicked()
+                        {
+                            self.active_bin = None;
+                            ui.close_menu();
+                        }
+                        for (index, name, count) in &bin_choices {
+                            let label = format!("{name} · {count}");
+                            if ui
+                                .selectable_label(self.active_bin == Some(*index), label)
+                                .clicked()
+                            {
+                                self.active_bin = Some(*index);
+                                ui.close_menu();
+                            }
+                        }
+                        ui.separator();
+                        if ui.button("Новый бин из текущего фильтра").clicked() {
+                            let query = self.material_search.trim().to_lowercase();
+                            let category = self.material_category;
+                            let media_ids: Vec<u64> = self
+                                .media
+                                .iter()
+                                .filter(|asset| {
+                                    let matches_category = match category {
+                                        MaterialCategory::Video => asset.has_video,
+                                        MaterialCategory::Audio => asset.has_audio,
+                                        MaterialCategory::Favorites => asset.favorite,
+                                        _ => false,
+                                    };
+                                    matches_category
+                                        && (query.is_empty()
+                                            || asset.name().to_lowercase().contains(&query))
+                                })
+                                .map(|asset| asset.id)
+                                .collect();
+                            self.bins.push(MediaBin {
+                                name: next_bin_name(&self.bins),
+                                media_ids,
+                            });
+                            self.active_bin = Some(self.bins.len() - 1);
+                            self.project_dirty = true;
+                            ui.close_menu();
+                        }
+                    });
+                if self.active_bin.is_some_and(|index| index < self.bins.len()) {
+                    if ui
+                        .small_button(icons::PENCIL_SIMPLE)
+                        .on_hover_text("Переименовать бин")
+                        .clicked()
+                    {
+                        if let Some(index) = self.active_bin {
+                            self.rename_bin_text = self.bins[index].name.clone();
+                        }
+                        self.renaming_bin = true;
+                        self.pending_delete_bin = false;
+                    }
+                    if ui
+                        .small_button(icons::TRASH)
+                        .on_hover_text("Удалить бин (файлы не удаляются)")
+                        .clicked()
+                    {
+                        self.pending_delete_bin = true;
+                        self.renaming_bin = false;
+                    }
+                }
+            });
+            if self.active_bin.is_some_and(|index| index < self.bins.len()) {
+                if self.renaming_bin {
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.rename_bin_text)
+                                .desired_width(ui.available_width() - 130.0),
+                        );
+                        if ui.button("Сохранить").clicked() {
+                            let name = self.rename_bin_text.trim().to_owned();
+                            if name.is_empty() {
+                                self.status = "Имя бина не может быть пустым.".into();
+                            } else if let Some(index) =
+                                self.active_bin.filter(|i| *i < self.bins.len())
+                            {
+                                self.bins[index].name = name;
+                                self.renaming_bin = false;
+                                self.project_dirty = true;
+                            }
+                        }
+                        if ui.button("Отмена").clicked() {
+                            self.renaming_bin = false;
+                        }
+                    });
+                } else if self.pending_delete_bin {
+                    let name = self
+                        .active_bin
+                        .and_then(|index| self.bins.get(index))
+                        .map(|bin| bin.name.clone())
+                        .unwrap_or_default();
+                    ui.horizontal(|ui| {
+                        ui.label(format!("Удалить бин «{name}»? Файлы не пострадают."));
+                        if ui.button("Удалить").clicked() {
+                            if let Some(index) =
+                                self.active_bin.filter(|i| *i < self.bins.len())
+                            {
+                                self.bins.remove(index);
+                            }
+                            self.active_bin = None;
+                            self.pending_delete_bin = false;
+                            self.project_dirty = true;
+                        }
+                        if ui.button("Отмена").clicked() {
+                            self.pending_delete_bin = false;
+                        }
+                    });
+                }
+            }
         }
         if self.browser_tab {
             ui.horizontal_wrapped(|ui| {
@@ -4048,6 +4367,10 @@ impl KadrixApp {
         ) {
             let query = self.material_search.trim().to_lowercase();
             let category = self.material_category;
+            let bin_ids: Option<Vec<u64>> = self
+                .active_bin
+                .and_then(|index| self.bins.get(index))
+                .map(|bin| bin.media_ids.clone());
             let visible_count = self
                 .media
                 .iter()
@@ -4059,6 +4382,7 @@ impl KadrixApp {
                         _ => false,
                     };
                     matches_category
+                        && bin_ids.as_ref().map_or(true, |bin| bin.contains(&asset.id))
                         && (query.is_empty() || asset.name().to_lowercase().contains(&query))
                 })
                 .count();
@@ -4090,8 +4414,11 @@ impl KadrixApp {
                     MaterialCategory::Favorites => asset.favorite,
                     _ => false,
                 };
-                matches_category && (query.is_empty() || asset.name().to_lowercase().contains(&query))
+                matches_category
+                    && bin_ids.as_ref().map_or(true, |bin| bin.contains(&asset.id))
+                    && (query.is_empty() || asset.name().to_lowercase().contains(&query))
             }).map(|asset| asset.id).collect();
+            self.sort_material_ids(&mut ids);
             for id in ids {
                 let Some(asset) = self.media.iter().find(|asset| asset.id == id).cloned() else { continue; };
                 let selected = self.selected_media == Some(id);
@@ -4134,9 +4461,45 @@ impl KadrixApp {
                         ui.close_menu();
                     }
                     if asset.has_video && ui.button("Создать прокси в кэш").clicked() { self.start_proxy_generation(id, false); ui.close_menu(); }
+                    ui.menu_button("Бины", |ui| {
+                        let bin_states: Vec<(usize, String, bool)> = self
+                            .bins
+                            .iter()
+                            .enumerate()
+                            .map(|(index, bin)| {
+                                (index, bin.name.clone(), bin.media_ids.contains(&id))
+                            })
+                            .collect();
+                        if bin_states.is_empty() {
+                            ui.label("Бинов пока нет");
+                        }
+                        for (index, name, member) in bin_states {
+                            let label = if member {
+                                format!("{} {} — убрать из бина", icons::CHECK, name)
+                            } else {
+                                format!("{} — добавить в бин", name)
+                            };
+                            if ui.button(label).clicked() {
+                                bin_toggle_membership(&mut self.bins, index, id);
+                                self.project_dirty = true;
+                                ui.close_menu();
+                            }
+                        }
+                        ui.separator();
+                        if ui.button("Новый бин с этим материалом").clicked() {
+                            self.bins.push(MediaBin {
+                                name: next_bin_name(&self.bins),
+                                media_ids: vec![id],
+                            });
+                            self.project_dirty = true;
+                            ui.close_menu();
+                        }
+                    });
                     if ui.button("Показать файл в папке").clicked() { reveal_in_file_manager(&asset.path); ui.close_menu(); }
                     if ui.button("Удалить из проекта").clicked() {
                         self.media.retain(|item| item.id != id);
+                        prune_media_from_bins(&mut self.bins, id);
+                        self.material_meta_cache.remove(&id);
                         self.project_dirty = true;
                         self.clips.retain(|clip| clip.media_id != id);
                         self.media_thumbnails.remove(&id);
@@ -8109,7 +8472,7 @@ impl KadrixApp {
 
     fn project_document(&self) -> ProjectDocument {
         ProjectDocument {
-            version: 5,
+            version: 6,
             name: self.project_name.clone(),
             media: self.media.clone(),
             clips: self.clips.clone(),
@@ -8118,6 +8481,7 @@ impl KadrixApp {
             audio_tracks: self.audio_tracks,
             tracks: self.tracks.clone(),
             use_proxies: self.use_proxies,
+            bins: self.bins.clone(),
             width: self.width,
             height: self.height,
             fps: self.fps,
@@ -8174,6 +8538,10 @@ impl KadrixApp {
         self.project_name = "Новый проект".into();
         self.active_project_path = Some(unique_project_path(&self.project_name));
         self.media.clear();
+        self.bins.clear();
+        self.active_bin = None;
+        self.renaming_bin = false;
+        self.pending_delete_bin = false;
         self.clips.clear();
         self.markers.clear();
         self.next_id = 1;
@@ -8224,6 +8592,10 @@ impl KadrixApp {
         self.height = height;
         self.fps = self.create_fps;
         self.media.clear();
+        self.bins.clear();
+        self.active_bin = None;
+        self.renaming_bin = false;
+        self.pending_delete_bin = false;
         self.clips.clear();
         self.markers.clear();
         self.next_id = 1;
@@ -10188,6 +10560,7 @@ fn parse_timecode_input(input: &str, fps: u32, current: f64, duration: f64) -> O
 }
 
 const NOTO_SANS: &[u8] = include_bytes!("../assets/fonts/NotoSans-Regular.ttf");
+const NOTO_SANS_BOLD: &[u8] = include_bytes!("../assets/fonts/NotoSans-Bold.ttf");
 
 /// Шрифты приложения: Noto Sans (OFL, кириллица) первым в пропорциональном
 /// семействе и фолбэком в моноширинном; иконки Phosphor остаются в списке
@@ -10198,11 +10571,25 @@ fn bundled_font_definitions() -> egui::FontDefinitions {
         "NotoSans".to_owned(),
         egui::FontData::from_static(NOTO_SANS).into(),
     );
+    fonts.font_data.insert(
+        "NotoSans-Bold".to_owned(),
+        egui::FontData::from_static(NOTO_SANS_BOLD).into(),
+    );
     fonts
         .families
         .entry(egui::FontFamily::Proportional)
         .or_default()
         .insert(0, "NotoSans".to_owned());
+    fonts
+        .families
+        .entry(egui::FontFamily::Proportional)
+        .or_default()
+        .push("NotoSans-Bold".to_owned());
+    fonts
+        .families
+        .entry(egui::FontFamily::Name("NotoSans-Bold".into()))
+        .or_default()
+        .push("NotoSans-Bold".to_owned());
     fonts
         .families
         .entry(egui::FontFamily::Monospace)
@@ -10244,6 +10631,10 @@ fn main() -> eframe::Result<()> {
             visuals.widgets.hovered.bg_fill = theme::BORDER;
             visuals.widgets.active.bg_fill = theme::ACCENT;
             cc.egui_ctx.set_visuals(visuals);
+            cc.egui_ctx.style_mut().text_styles.insert(
+                egui::TextStyle::Heading,
+                egui::FontId::new(26.0, egui::FontFamily::Name("NotoSans-Bold".into())),
+            );
             Ok(Box::new(KadrixApp::default()))
         }),
     )
@@ -10393,7 +10784,7 @@ mod project_tests {
             link_group: None,
         };
         let project = ProjectDocument {
-            version: 5,
+            version: 6,
             name: "Material round trip".into(),
             media: vec![asset],
             clips: vec![clip],
@@ -10415,6 +10806,7 @@ mod project_tests {
                 },
             ],
             use_proxies: true,
+            bins: Vec::new(),
             width: 1920,
             height: 1080,
             fps: 24,
@@ -10428,11 +10820,104 @@ mod project_tests {
             reloaded.clips[0].effect,
             super::media::EffectPreset::Vintage
         );
-        assert_eq!(reloaded.version, 5);
+        assert_eq!(reloaded.version, 6);
+        assert!(reloaded.bins.is_empty());
         assert!(reloaded.tracks[0].locked && reloaded.tracks[0].hidden);
         assert!(reloaded.tracks[1].muted && reloaded.tracks[1].solo);
         assert!(reloaded.use_proxies);
         assert_eq!(reloaded.clips[0].transition_duration, 0.75);
+    }
+
+    #[test]
+    fn material_sorting_orders_by_name_duration_size_and_direction() {
+        use super::MaterialSort;
+        let dir = std::env::temp_dir().join(format!("nexora-sort-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let make = |id: u64, name: &str, duration: f64, bytes: usize| {
+            let path = dir.join(name);
+            std::fs::write(&path, vec![0u8; bytes]).unwrap();
+            Media {
+                id,
+                path,
+                duration,
+                width: 0,
+                height: 0,
+                fps: 0.0,
+                has_video: true,
+                has_audio: false,
+                favorite: false,
+            }
+        };
+        let mut app = KadrixApp::default();
+        app.media = vec![
+            make(3, "bravo.mp4", 10.0, 30),
+            make(1, "Alpha.mp4", 30.0, 10),
+            make(2, "charlie.mp4", 20.0, 20),
+        ];
+        let mut ids = vec![3, 1, 2];
+        app.material_sort = MaterialSort::Name;
+        app.material_sort_asc = true;
+        app.sort_material_ids(&mut ids);
+        assert_eq!(ids, vec![1, 3, 2]);
+        app.material_sort = MaterialSort::Duration;
+        app.sort_material_ids(&mut ids);
+        assert_eq!(ids, vec![3, 2, 1]);
+        app.material_sort_asc = false;
+        app.sort_material_ids(&mut ids);
+        assert_eq!(ids, vec![1, 2, 3]);
+        app.material_sort = MaterialSort::Size;
+        app.material_sort_asc = true;
+        app.sort_material_ids(&mut ids);
+        assert_eq!(ids, vec![1, 2, 3]);
+        app.material_sort = MaterialSort::Date;
+        app.sort_material_ids(&mut ids);
+        assert_eq!(ids, vec![1, 2, 3]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bins_toggle_prune_and_unique_names() {
+        use super::{bin_toggle_membership, next_bin_name, prune_media_from_bins, MediaBin};
+        let mut bins = vec![MediaBin {
+            name: "Отбор".into(),
+            media_ids: vec![1],
+        }];
+        assert!(bin_toggle_membership(&mut bins, 0, 2));
+        assert_eq!(bins[0].media_ids, vec![1, 2]);
+        assert!(!bin_toggle_membership(&mut bins, 0, 1));
+        assert_eq!(bins[0].media_ids, vec![2]);
+        assert!(!bin_toggle_membership(&mut bins, 9, 2));
+        prune_media_from_bins(&mut bins, 2);
+        assert!(bins[0].media_ids.is_empty());
+        assert_eq!(next_bin_name(&bins), "Новый бин");
+        bins.push(MediaBin {
+            name: "Новый бин".into(),
+            media_ids: Vec::new(),
+        });
+        assert_eq!(next_bin_name(&bins), "Новый бин 2");
+    }
+
+    #[test]
+    fn project_v6_round_trips_bins_and_v5_defaults_to_empty() {
+        let path = temp_project_path();
+        std::fs::write(
+            &path,
+            r#"{"version":6,"name":"Bins","media":[],"clips":[],"playhead":0.0,"bins":[{"name":"Отбор","media_ids":[5,9]}]}"#,
+        )
+        .unwrap();
+        let document = read_project_document(&path).unwrap();
+        assert_eq!(document.version, 6);
+        assert_eq!(document.bins.len(), 1);
+        assert_eq!(document.bins[0].name, "Отбор");
+        assert_eq!(document.bins[0].media_ids, vec![5, 9]);
+        std::fs::write(
+            &path,
+            r#"{"version":5,"name":"OldBins","media":[],"clips":[],"playhead":0.0}"#,
+        )
+        .unwrap();
+        let document = read_project_document(&path).unwrap();
+        assert!(document.bins.is_empty());
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
@@ -10957,6 +11442,7 @@ mod project_tests {
             audio_tracks: 1,
             tracks: Vec::new(),
             use_proxies: false,
+            bins: Vec::new(),
             width: 1920,
             height: 1080,
             fps: 24,
@@ -11426,6 +11912,7 @@ mod project_tests {
             audio_tracks: app.audio_tracks,
             tracks: Vec::new(),
             use_proxies: false,
+            bins: Vec::new(),
             width: 1920,
             height: 1080,
             fps: 24,
@@ -11846,6 +12333,10 @@ mod project_tests {
         );
         let monospace = &definitions.families[&egui::FontFamily::Monospace];
         assert!(monospace.iter().any(|f| f == "NotoSans"));
+        assert!(definitions.font_data.contains_key("NotoSans-Bold"));
+        assert!(definitions
+            .families
+            .contains_key(&egui::FontFamily::Name("NotoSans-Bold".into())));
         // Constructing Fonts parses every bundled font face; a corrupt or
         // unsupported font file panics here instead of at application startup.
         let _fonts = egui::epaint::text::Fonts::new(1.0, 1024, definitions);
