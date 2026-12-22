@@ -1,7 +1,11 @@
 //! Верхняя панель редактора: главное меню и видимые вкладки страниц
 //! «Монтаж / Цвет / Звук / Экспорт». Методы — на `KadrixApp` из корня.
 
-use super::*;
+use crate::*;
+use eframe::egui::{self, Align, Align2, Color32, FontId, Layout, Pos2, Rect, Sense, Stroke, Vec2};
+use crate::media::PreviewTarget;
+use egui_phosphor::regular as icons;
+use std::sync::atomic::Ordering;
 
 impl KadrixApp {
     pub(crate) fn draw_menu_bar(&mut self, ctx: &egui::Context) {
@@ -216,7 +220,7 @@ impl KadrixApp {
                                 let state = self.dock_state.get_or_insert_with(|| {
                                     default_editor_dock_state(
                                         &self.editor_settings,
-                                        ui.ctx().content_rect().size(),
+                                        ui.ctx().screen_rect().size(),
                                     )
                                 });
                                 set_dock_tab_visible(state, EditorDockTab::Media, media_visible);
@@ -231,7 +235,7 @@ impl KadrixApp {
                                 let state = self.dock_state.get_or_insert_with(|| {
                                     default_editor_dock_state(
                                         &self.editor_settings,
-                                        ui.ctx().content_rect().size(),
+                                        ui.ctx().screen_rect().size(),
                                     )
                                 });
                                 set_dock_tab_visible(
@@ -257,7 +261,7 @@ impl KadrixApp {
                                 .on_hover_text("Вернуть медиатеку, монитор, таймлайн и инспектор к исходным размерам")
                                 .clicked()
                             {
-                                self.reset_editor_layout(ui.ctx().content_rect().size());
+                                self.reset_editor_layout(ui.ctx().screen_rect().size());
                                 ui.close_menu();
                             }
                         },
@@ -279,7 +283,7 @@ impl KadrixApp {
                             }
                             if ui.button("Сбросить компоновку NexoraStudio").clicked()
                             {
-                                self.reset_editor_layout(ui.ctx().content_rect().size());
+                                self.reset_editor_layout(ui.ctx().screen_rect().size());
                                 ui.close_menu();
                             }
                         },
