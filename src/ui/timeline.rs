@@ -175,8 +175,9 @@ impl KadrixApp {
             video_lane_h,
             audio_lane_h,
         );
+        let video_track_count = self.video_tracks;
         let lane_h_at = |track: usize| {
-            if track < self.video_tracks {
+            if track < video_track_count {
                 video_lane_h
             } else {
                 audio_lane_h
