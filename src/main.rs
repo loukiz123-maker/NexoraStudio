@@ -1620,6 +1620,21 @@ fn default_master_volume() -> f64 {
     1.0
 }
 
+/// Разрешение рендера: пресет пользователя или проектное.
+fn export_dimensions(preset: Option<(u32, u32)>, project: (u32, u32)) -> (u32, u32) {
+    preset.unwrap_or(project)
+}
+
+/// Прошедшее время рендера текстом (без выдуманных ETA).
+fn format_export_elapsed(seconds: f64) -> String {
+    let total = seconds.max(0.0) as u64;
+    if total < 60 {
+        format!("{total} с")
+    } else {
+        format!("{} мин {:02} с", total / 60, total % 60)
+    }
+}
+
 fn default_width() -> u32 {
     1920
 }
@@ -1720,6 +1735,8 @@ struct KadrixApp {
     export_worker: Option<thread::JoinHandle<()>>,
     export_cancel: Arc<AtomicBool>,
     export_progress: Arc<Mutex<f64>>,
+    export_preset: Option<(u32, u32)>,
+    export_started_at: Option<Instant>,
     exporting: bool,
     export_choosing: bool,
     pending_export_path: Option<PathBuf>,
@@ -2050,6 +2067,8 @@ impl Default for KadrixApp {
             export_worker: None,
             export_cancel: Arc::new(AtomicBool::new(false)),
             export_progress: Arc::new(Mutex::new(0.0)),
+            export_preset: None,
+            export_started_at: None,
             exporting: false,
             export_choosing: false,
             pending_export_path: None,
@@ -2892,6 +2911,7 @@ impl KadrixApp {
                         *progress = 0.0;
                     }
                     self.exporting = false;
+                    self.export_started_at = None;
                     self.export_cancel.store(false, Ordering::Release);
                     self.last_export_path = output_path;
                     self.status = match result {
@@ -5951,6 +5971,179 @@ impl KadrixApp {
         );
     }
 
+    /// Рабочая область Deliver: страница экспорта поверх существующего
+    /// FFmpeg-пути. Пресеты задают реальные параметры render_mp4 (профиль
+    /// кодирования и разрешение); временный файл публикуется только при
+    /// успешном рендере. Очередь рендера не имитируется — рендер один.
+    fn draw_deliver_workspace_ui(&mut self, ui: &mut egui::Ui) {
+        let has_video = self.has_exportable_video();
+        ui.label(egui::RichText::new("Экспорт MP4").strong());
+        ui.label(
+            egui::RichText::new(
+                "Рендер выполняет системный FFmpeg в фоне; готовый файл появляется только после успешного завершения.",
+            )
+            .size(11.0)
+            .color(theme::TEXT_SECONDARY),
+        );
+        ui.add_space(6.0);
+        egui::CollapsingHeader::new(egui::RichText::new("Формат").strong())
+            .default_open(true)
+            .show(ui, |ui| {
+                let (out_w, out_h) =
+                    export_dimensions(self.export_preset, (self.width, self.height));
+                ui.label("Контейнер: MP4 (H.264, AAC)");
+                ui.label(format!("Видео: {out_w}×{out_h} · {} FPS", self.fps));
+                ui.label("Аудио: AAC · 48 кГц · 192 кбит/с");
+                ui.label("Слои: V1 снизу, V2 и V3 поверх; звук — с учётом mute/solo, громкостей дорожек и мастера.");
+            });
+        egui::CollapsingHeader::new(egui::RichText::new("Параметры").strong())
+            .default_open(true)
+            .show(ui, |ui| {
+                ui.label("Профиль кодирования");
+                egui::ComboBox::from_id_salt("render_profile")
+                    .selected_text(self.render_profile.label())
+                    .width(ui.available_width())
+                    .show_ui(ui, |ui| {
+                        for profile in [
+                            media::RenderProfile::Fast,
+                            media::RenderProfile::Balanced,
+                            media::RenderProfile::Quality,
+                        ] {
+                            ui.selectable_value(
+                                &mut self.render_profile,
+                                profile,
+                                profile.label(),
+                            );
+                        }
+                    });
+                ui.label(
+                    egui::RichText::new(
+                        "Быстрый профиль выбран по умолчанию, чтобы меньше загружать систему при экспорте 1080p.",
+                    )
+                    .size(10.0)
+                    .color(theme::TEXT_SECONDARY),
+                );
+                ui.add_space(6.0);
+                ui.label("Разрешение вывода");
+                let preset_text = match self.export_preset {
+                    None => format!("Проектное ({}×{})", self.width, self.height),
+                    Some((w, h)) => format!("{w}×{h}"),
+                };
+                egui::ComboBox::from_id_salt("export_preset")
+                    .selected_text(preset_text)
+                    .width(ui.available_width())
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut self.export_preset,
+                            None,
+                            format!("Проектное ({}×{})", self.width, self.height),
+                        );
+                        for preset in [(1920, 1080), (1280, 720), (854, 480)] {
+                            ui.selectable_value(
+                                &mut self.export_preset,
+                                Some(preset),
+                                format!("{}×{}", preset.0, preset.1),
+                            );
+                        }
+                    });
+                ui.label(
+                    egui::RichText::new(
+                        "Кадр масштабируется в выбранное разрешение; при несовпадении сторон добавляются чёрные поля.",
+                    )
+                    .size(10.0)
+                    .color(theme::TEXT_SECONDARY),
+                );
+            });
+        egui::CollapsingHeader::new(egui::RichText::new("Рендер").strong())
+            .default_open(true)
+            .show(ui, |ui| {
+                if ui
+                    .add_enabled(
+                        !self.exporting
+                            && !self.export_choosing
+                            && self.pending_export_path.is_none()
+                            && has_video,
+                        egui::Button::new("Выбрать файл и начать рендер"),
+                    )
+                    .clicked()
+                {
+                    self.choose_export();
+                }
+                if self.export_choosing {
+                    ui.label("Выберите место сохранения в диалоге…");
+                }
+                if self.exporting {
+                    ui.ctx().request_repaint();
+                    let fraction = self
+                        .export_progress
+                        .lock()
+                        .map(|progress| *progress)
+                        .unwrap_or(0.0);
+                    if fraction > 0.001 {
+                        ui.label(
+                            egui::RichText::new(format!("Рендер: {:.0}%", fraction * 100.0))
+                                .strong(),
+                        );
+                        ui.add(
+                            egui::ProgressBar::new(fraction.clamp(0.0, 1.0) as f32)
+                                .desired_width(ui.available_width()),
+                        );
+                    } else {
+                        ui.label(
+                            "Рендер начался, прогресс появится после первых обработанных кадров…",
+                        );
+                    }
+                    if let Some(started) = self.export_started_at {
+                        ui.label(format!(
+                            "Прошло: {}",
+                            format_export_elapsed(started.elapsed().as_secs_f64())
+                        ));
+                    }
+                    if ui.button("Отменить экспорт").clicked() {
+                        self.export_cancel.store(true, Ordering::Release);
+                        self.status =
+                            "Останавливаем экспорт и удаляем только временный файл…".into();
+                    }
+                }
+                if !has_video {
+                    ui.label("Добавьте доступный видеоклип на дорожку V1–V3.");
+                }
+            });
+        egui::CollapsingHeader::new(egui::RichText::new("Результат").strong())
+            .default_open(true)
+            .show(ui, |ui| {
+                if let Some(path) = self.last_export_path.clone().filter(|p| p.is_file()) {
+                    ui.label(format!("Готовый файл: {}", path.display()));
+                    let bytes = std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
+                    ui.label(format!("Размер: {:.1} МБ", bytes as f64 / 1_000_000.0));
+                    ui.horizontal(|ui| {
+                        if ui.button("Открыть файл").clicked() {
+                            if let Err(error) = Command::new("xdg-open").arg(&path).spawn() {
+                                self.status = format!("Не удалось открыть экспорт: {error}");
+                            }
+                        }
+                        if ui.button("Показать в папке").clicked() {
+                            reveal_in_file_manager(&path);
+                        }
+                    });
+                } else {
+                    ui.label(
+                        egui::RichText::new(
+                            "Готового экспорта в этой сессии пока нет. Существующий файл на диске рендер не перезаписывает до успешного завершения.",
+                        )
+                        .size(10.0)
+                        .color(theme::TEXT_SECONDARY),
+                    );
+                }
+            });
+        ui.add_space(12.0);
+        ui.label(
+            egui::RichText::new(&self.status)
+                .size(10.0)
+                .color(Color32::from_gray(150)),
+        );
+    }
+
     fn draw_inspector_ui(&mut self, ui: &mut egui::Ui) {
         let title = match self.workspace {
             Workspace::Fusion => "Fusion · Узлы",
@@ -5973,81 +6166,7 @@ impl KadrixApp {
             return;
         }
         if self.workspace == Workspace::Deliver {
-            let has_video = self.has_exportable_video();
-            ui.label("Формат вывода: MP4");
-            ui.label(format!(
-                "Видео: H.264 · {}×{} · {} FPS",
-                self.width, self.height, self.fps
-            ));
-            ui.label("Аудио: AAC · 48 кГц");
-            ui.add_space(6.0);
-            ui.label("Профиль кодирования");
-            egui::ComboBox::from_id_salt("render_profile")
-                .selected_text(self.render_profile.label())
-                .width(ui.available_width())
-                .show_ui(ui, |ui| {
-                    for profile in [
-                        media::RenderProfile::Fast,
-                        media::RenderProfile::Balanced,
-                        media::RenderProfile::Quality,
-                    ] {
-                        ui.selectable_value(&mut self.render_profile, profile, profile.label());
-                    }
-                });
-            ui.label(egui::RichText::new("Быстрый профиль выбран по умолчанию, чтобы меньше загружать систему при экспорте 1080p.").size(10.0).color(Color32::from_gray(145)));
-            ui.add_space(8.0);
-            if ui
-                .add_enabled(
-                    !self.exporting
-                        && !self.export_choosing
-                        && self.pending_export_path.is_none()
-                        && has_video,
-                    egui::Button::new("Выбрать файл и начать рендер"),
-                )
-                .clicked()
-            {
-                self.choose_export();
-            }
-            if self.export_choosing {
-                ui.label("Выберите место сохранения в диалоге…");
-            }
-            if self.exporting {
-                let fraction = self
-                    .export_progress
-                    .lock()
-                    .map(|progress| *progress)
-                    .unwrap_or(0.0);
-                if fraction > 0.001 {
-                    ui.label(
-                        egui::RichText::new(format!("Рендер: {:.0}%", fraction * 100.0)).strong(),
-                    );
-                } else {
-                    ui.label("Рендер начался, прогресс появится после первых обработанных кадров…");
-                }
-            }
-            if self.exporting && ui.button("Отменить экспорт").clicked() {
-                self.export_cancel.store(true, Ordering::Release);
-                self.status = "Останавливаем экспорт и удаляем только временный файл…".into();
-            }
-            if !has_video {
-                ui.label("Добавьте доступный видеоклип на дорожку V1–V3.");
-            }
-            ui.label("Слои: V1 снизу, V2 и V3 поверх.");
-            ui.label("Рендер запускает системный FFmpeg.");
-            if let Some(path) = self.last_export_path.clone().filter(|path| path.is_file()) {
-                ui.separator();
-                ui.label(format!("Готовый файл: {}", path.display()));
-                ui.horizontal(|ui| {
-                    if ui.button("Открыть файл").clicked() {
-                        if let Err(error) = Command::new("xdg-open").arg(&path).spawn() {
-                            self.status = format!("Не удалось открыть экспорт: {error}");
-                        }
-                    }
-                    if ui.button("Показать в папке").clicked() {
-                        reveal_in_file_manager(&path);
-                    }
-                });
-            }
+            self.draw_deliver_workspace_ui(ui);
             return;
         }
         let Some(clip_id) = self.selected_clip else {
@@ -9190,6 +9309,7 @@ impl KadrixApp {
             return;
         }
         self.exporting = true;
+        self.export_started_at = Some(Instant::now());
         self.last_export_path = None;
         self.export_cancel.store(false, Ordering::Release);
         if let Ok(mut progress) = self.export_progress.lock() {
@@ -9198,7 +9318,8 @@ impl KadrixApp {
         self.status = "Подготовка MP4-экспорта…".into();
         let clips = self.clips.clone();
         let assets = self.media.clone();
-        let (width, height, fps) = (self.width, self.height, self.fps);
+        let (width, height) = export_dimensions(self.export_preset, (self.width, self.height));
+        let fps = self.fps;
         let render_profile = self.render_profile;
         let video_tracks = self.video_tracks;
         let audio_tracks = self.audio_tracks;
@@ -11739,6 +11860,17 @@ mod project_tests {
         )
         .unwrap();
         assert_eq!(document.master_volume, 1.0);
+    }
+
+    #[test]
+    fn export_dimensions_and_elapsed_formatting() {
+        use super::{export_dimensions, format_export_elapsed};
+        assert_eq!(export_dimensions(None, (1920, 1080)), (1920, 1080));
+        assert_eq!(export_dimensions(Some((854, 480)), (1920, 1080)), (854, 480));
+        assert_eq!(format_export_elapsed(0.0), "0 с");
+        assert_eq!(format_export_elapsed(42.9), "42 с");
+        assert_eq!(format_export_elapsed(83.0), "1 мин 23 с");
+        assert_eq!(format_export_elapsed(-5.0), "0 с");
     }
 
     #[test]
