@@ -6352,8 +6352,8 @@ impl KadrixApp {
         // Ключевые кадры позиции (фаза 1): ключ ставится при текущем времени
         // playhead внутри клипа со значениями слайдеров X/Y; между ключами
         // позиция интерполируется линейно.
-        let clip_local_time =
-            (self.playhead - self.clips[index].start).clamp(0.0, self.clips[index].duration.max(0.0));
+        let clip_local_time = (self.playhead - self.clips[index].start)
+            .clamp(0.0, self.clips[index].duration.max(0.0));
         let has_keys = !self.clips[index].transform_keys.is_empty();
         ui.horizontal(|ui| {
             if ui
@@ -6386,7 +6386,10 @@ impl KadrixApp {
             for (key_index, key_time, key_x, key_y) in keys_snapshot {
                 ui.horizontal(|ui| {
                     ui.label(format!("ключ {key_time:.2}с: X {key_x:.0} · Y {key_y:.0}"));
-                    if ui.add_enabled(!clip_locked, egui::Button::new("✕")).clicked() {
+                    if ui
+                        .add_enabled(!clip_locked, egui::Button::new("✕"))
+                        .clicked()
+                    {
                         self.remember_edit();
                         media::remove_transform_key(
                             &mut self.clips[index].transform_keys,
@@ -14646,8 +14649,7 @@ mod project_tests {
         if !ffmpeg_ok {
             return;
         }
-        let dir =
-            std::env::temp_dir().join(format!("nexora-keys-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("nexora-keys-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let source = dir.join("keys-source.mp4");
         let generated = std::process::Command::new("ffmpeg")
@@ -14677,7 +14679,10 @@ mod project_tests {
             .arg(&source)
             .status()
             .unwrap();
-        assert!(generated.success(), "lavfi keyframe source generation failed");
+        assert!(
+            generated.success(),
+            "lavfi keyframe source generation failed"
+        );
         let asset = Media {
             id: 7,
             path: source,
@@ -14742,7 +14747,14 @@ mod project_tests {
         let animated_out = render_to(&clips, "animated.mp4");
         let grab = |path: &std::path::Path, at: f64| -> Vec<u8> {
             let output = std::process::Command::new("ffmpeg")
-                .args(["-hide_banner", "-loglevel", "error", "-ss", &format!("{at:.2}"), "-i"])
+                .args([
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-ss",
+                    &format!("{at:.2}"),
+                    "-i",
+                ])
                 .arg(path)
                 .args([
                     "-frames:v",

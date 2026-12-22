@@ -3057,16 +3057,11 @@ pub fn render_mp4(
             concat_pairs.len()
         ));
     }
-    let overlay_video_clips: Vec<Clip> = select_overlay_video_clips(
-        clips,
-        media,
-        video_tracks,
-        duration,
-        tracks,
-    )
-    .into_iter()
-    .flat_map(expand_transform_keyframe_clips)
-    .collect();
+    let overlay_video_clips: Vec<Clip> =
+        select_overlay_video_clips(clips, media, video_tracks, duration, tracks)
+            .into_iter()
+            .flat_map(expand_transform_keyframe_clips)
+            .collect();
     let mut video_output_label = "vcat".to_owned();
     for (n, clip) in overlay_video_clips.iter().enumerate() {
         let asset = media
