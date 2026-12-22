@@ -4063,7 +4063,8 @@ impl KadrixApp {
                             }
                         }
                         ui.separator();
-                        if ui.button("Новый бин из текущего фильтра").clicked() {
+                        if ui.button("Новый бин из текущего фильтра").clicked()
+                        {
                             let query = self.material_search.trim().to_lowercase();
                             let category = self.material_category;
                             let media_ids: Vec<u64> = self
@@ -4145,9 +4146,7 @@ impl KadrixApp {
                     ui.horizontal(|ui| {
                         ui.label(format!("Удалить бин «{name}»? Файлы не пострадают."));
                         if ui.button("Удалить").clicked() {
-                            if let Some(index) =
-                                self.active_bin.filter(|i| *i < self.bins.len())
-                            {
+                            if let Some(index) = self.active_bin.filter(|i| *i < self.bins.len()) {
                                 self.bins.remove(index);
                             }
                             self.active_bin = None;
