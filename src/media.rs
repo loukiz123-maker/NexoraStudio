@@ -58,6 +58,10 @@ pub struct Media {
     pub has_audio: bool,
     #[serde(default)]
     pub favorite: bool,
+    /// Статичное изображение (png/jpg/…): один кадр, на таймлайне —
+    /// клип заданной длительности. В проектах до v7 поля нет — false.
+    #[serde(default)]
+    pub is_image: bool,
 }
 
 impl Media {
@@ -480,6 +484,76 @@ pub struct Frame {
     pub error: Option<String>,
 }
 
+/// Расширение статичного изображения. Такой вход FFmpeg открывает как
+/// один кадр — для превью и экспорта его зацикливают `-loop 1`.
+pub fn path_looks_like_image(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "png" | "jpg" | "jpeg" | "webp" | "bmp" | "gif" | "tif" | "tiff" | "avif"
+            )
+        })
+}
+
+fn push_image_loop_args(args: &mut Vec<String>) {
+    args.extend(["-loop".into(), "1".into(), "-framerate".into(), "25".into()]);
+}
+
+/// Размер превью статичного изображения: вписан в 1280x720, стороны чётные.
+pub fn still_image_target_size(src_width: u32, src_height: u32) -> (u32, u32) {
+    let (w, h) = if src_width == 0 || src_height == 0 {
+        (1280, 720)
+    } else {
+        (src_width, src_height)
+    };
+    let factor = (1280.0 / w as f64).min(720.0 / h as f64);
+    let tw = (((w as f64 * factor).round() as u32) / 2 * 2).max(2);
+    let th = (((h as f64 * factor).round() as u32) / 2 * 2).max(2);
+    (tw, th)
+}
+
+/// Первый кадр статичного изображения, уменьшенный до 1280x720 (RGBA).
+pub fn decode_still_image(
+    path: &Path,
+    src_width: u32,
+    src_height: u32,
+) -> Result<(Vec<u8>, u32, u32), String> {
+    let (target_w, target_h) = still_image_target_size(src_width, src_height);
+    let filter = format!("scale={target_w}:{target_h}:flags=lanczos,format=rgba");
+    let output = Command::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-loop", "1", "-i"])
+        .arg(path)
+        .args([
+            "-frames:v",
+            "1",
+            "-vf",
+            &filter,
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgba",
+            "pipe:1",
+        ])
+        .output()
+        .map_err(|error| format!("не удалось запустить ffmpeg: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "ffmpeg: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    let expected = target_w as usize * target_h as usize * 4;
+    if output.stdout.len() != expected {
+        return Err(format!(
+            "декодировано неверное изображение: {} байт",
+            output.stdout.len()
+        ));
+    }
+    Ok((output.stdout, target_w, target_h))
+}
+
 pub fn probe(id: u64, path: PathBuf) -> Result<Media, String> {
     let output = Command::new("ffprobe")
         .args([
@@ -579,6 +653,7 @@ fn parse_probe_json(id: u64, path: &Path, data: &serde_json::Value) -> Result<Me
     if !has_video && !has_audio {
         return Err("файл не содержит видео- или аудиопотока".to_owned());
     }
+    let is_image = path_looks_like_image(path) && has_video && !has_audio;
     Ok(Media {
         id,
         path: path.to_path_buf(),
@@ -589,6 +664,7 @@ fn parse_probe_json(id: u64, path: &Path, data: &serde_json::Value) -> Result<Me
         has_video,
         has_audio,
         favorite: false,
+        is_image,
     })
 }
 
@@ -887,8 +963,13 @@ pub fn decode_waveform(path: &Path) -> Result<Vec<u8>, String> {
 pub fn decode_frame(path: &Path, at: f64) -> Result<Vec<u8>, String> {
     let seek = format!("{:.3}", at.max(0.0));
     let filter = format!("scale={FRAME_WIDTH}:{FRAME_HEIGHT}:force_original_aspect_ratio=decrease,pad={FRAME_WIDTH}:{FRAME_HEIGHT}:(ow-iw)/2:(oh-ih)/2,format=rgba");
+    let mut head: Vec<&str> = vec!["-hide_banner", "-loglevel", "error"];
+    if path_looks_like_image(path) {
+        head.extend(["-loop", "1", "-framerate", "25"]);
+    }
+    head.extend(["-ss", &seek, "-i"]);
     let output = Command::new("ffmpeg")
-        .args(["-hide_banner", "-loglevel", "error", "-ss", &seek, "-i"])
+        .args(&head)
         .arg(path)
         .args([
             "-frames:v",
@@ -940,6 +1021,9 @@ pub fn compose_preview_frame(layers: &[PreviewLayer]) -> Result<Vec<u8>, String>
     let mut temp_files = TempFileCleanup(Vec::new());
     for (index, layer) in layers.iter().enumerate() {
         let input_id = index;
+        if path_looks_like_image(&layer.path) {
+            push_image_loop_args(&mut args);
+        }
         args.push("-ss".into());
         args.push(format!("{:.4}", layer.source_at.max(0.0)));
         args.push("-i".into());
@@ -1077,6 +1161,9 @@ pub fn start_playback_decoder(
         let mut temp_files = TempFileCleanup(Vec::new());
         for (index, layer) in layers.iter().enumerate() {
             let speed = layer.clip.speed.clamp(0.25, 4.0);
+            if path_looks_like_image(&layer.path) {
+                push_image_loop_args(&mut args);
+            }
             args.push("-ss".into());
             args.push(format!("{:.4}", layer.source_at.max(0.0)));
             args.push("-readrate".into());
@@ -1438,6 +1525,7 @@ mod tests {
             has_video,
             has_audio: true,
             favorite: false,
+            is_image: false,
         }
     }
 
@@ -1565,6 +1653,7 @@ mod tests {
             has_video: true,
             has_audio: false,
             favorite: false,
+            is_image: false,
         }];
         let make_clip = |source_in: f64| Clip {
             id: 1,
@@ -1763,6 +1852,29 @@ mod tests {
     }
 
     #[test]
+    fn probe_marks_still_images_but_not_cover_art() {
+        let data: serde_json::Value = serde_json::from_str(r#"{"format":{"duration":"0.04"},"streams":[{"codec_type":"video","width":4000,"height":3000,"r_frame_rate":"25/1"}]}"#).unwrap();
+        let media = super::parse_probe_json(9, &PathBuf::from("photo.PNG"), &data).unwrap();
+        assert!(media.is_image);
+        assert!(media.has_video && !media.has_audio);
+        assert_eq!((media.width, media.height), (4000, 3000));
+        let video = super::parse_probe_json(10, &PathBuf::from("clip.mp4"), &data).unwrap();
+        assert!(!video.is_image);
+        assert!(super::path_looks_like_image(&PathBuf::from("a.JPEG")));
+        assert!(!super::path_looks_like_image(&PathBuf::from("a.mp4")));
+    }
+
+    #[test]
+    fn still_image_target_size_fits_box_with_even_sides() {
+        use super::still_image_target_size;
+        assert_eq!(still_image_target_size(4000, 3000), (960, 720));
+        assert_eq!(still_image_target_size(1920, 1080), (1280, 720));
+        assert_eq!(still_image_target_size(640, 480), (960, 720));
+        assert_eq!(still_image_target_size(0, 0), (1280, 720));
+        assert_eq!(still_image_target_size(1000, 333), (1280, 426));
+    }
+
+    #[test]
     fn export_audio_format_forces_stereo_48000() {
         assert_eq!(
             super::EXPORT_STEREO_AUDIO,
@@ -1861,6 +1973,7 @@ mod tests {
             has_video: true,
             has_audio: true,
             favorite: false,
+            is_image: false,
         };
         // Прокси ещё нет — fallback на оригинал, даже при включённом тогле.
         assert_eq!(effective_preview_path_in(&asset, true, &root), source);
@@ -1998,6 +2111,9 @@ fn export_input_seek(source_in: f64) -> (f64, f64) {
 }
 
 fn push_export_input(args: &mut Vec<String>, path: &Path, source_in: f64) -> f64 {
+    if path_looks_like_image(path) {
+        push_image_loop_args(args);
+    }
     let (seek, trim_start) = export_input_seek(source_in);
     if seek > 0.0 {
         args.push("-ss".into());

@@ -1621,6 +1621,9 @@ fn default_master_volume() -> f64 {
     1.0
 }
 
+/// Длительность клипа статичного изображения на таймлайне (секунды).
+const PHOTO_STILL_DURATION: f64 = 5.0;
+
 /// Разрешение рендера: пресет пользователя или проектное.
 fn export_dimensions(preset: Option<(u32, u32)>, project: (u32, u32)) -> (u32, u32) {
     preset.unwrap_or(project)
@@ -1738,6 +1741,11 @@ struct KadrixApp {
     export_progress: Arc<Mutex<f64>>,
     export_preset: Option<(u32, u32)>,
     export_started_at: Option<Instant>,
+    photo_asset_id: Option<u64>,
+    photo_texture: Option<egui::TextureHandle>,
+    photo_decoded_id: Option<u64>,
+    photo_size: (u32, u32),
+    photo_error: Option<String>,
     exporting: bool,
     export_choosing: bool,
     pending_export_path: Option<PathBuf>,
@@ -2070,6 +2078,11 @@ impl Default for KadrixApp {
             export_progress: Arc::new(Mutex::new(0.0)),
             export_preset: None,
             export_started_at: None,
+            photo_asset_id: None,
+            photo_texture: None,
+            photo_decoded_id: None,
+            photo_size: (0, 0),
+            photo_error: None,
             exporting: false,
             export_choosing: false,
             pending_export_path: None,
@@ -3908,7 +3921,7 @@ impl KadrixApp {
                                         Workspace::Color => "Color · Цвет",
                                         Workspace::Fairlight => "Fairlight · Звук",
                                         Workspace::Deliver => "Deliver · Экспорт",
-                                        Workspace::Photo => "Photo · В разработке",
+                                        Workspace::Photo => "Photo · Изображения",
                                     };
                                     if ui
                                         .selectable_label(self.workspace == workspace, title)
@@ -4632,20 +4645,7 @@ impl KadrixApp {
                     });
                     if ui.button("Показать файл в папке").clicked() { reveal_in_file_manager(&asset.path); ui.close_menu(); }
                     if ui.button("Удалить из проекта").clicked() {
-                        self.media.retain(|item| item.id != id);
-                        prune_media_from_bins(&mut self.bins, id);
-                        self.material_meta_cache.remove(&id);
-                        self.project_dirty = true;
-                        self.clips.retain(|clip| clip.media_id != id);
-                        self.media_thumbnails.remove(&id);
-                        self.clear_timeline_thumbnail_cache(Some(id));
-                        self.media_waveforms.remove(&id);
-                        self.thumbnail_order.retain(|cached| *cached != id);
-                        self.thumbnail_waiting.retain(|(queued, _, _)| *queued != id);
-                        self.pending_thumbnail_ids.remove(&id);
-                        self.waveform_waiting.retain(|(queued, _)| *queued != id);
-                        self.pending_waveform_ids.remove(&id);
-                        if self.selected_media == Some(id) { self.selected_media = None; self.source_texture = None; }
+                        self.remove_media_from_project(id);
                         ui.close_menu();
                     }
                 });
@@ -4653,6 +4653,35 @@ impl KadrixApp {
                 ui.add_space(4.0);
             }
         });
+        }
+    }
+
+    /// Удаляет материал из проекта со всей связанной очисткой кэшей.
+    /// Файл на диске не затрагивается; клипы этого материала уходят вместе
+    /// с ним (как в контекстном меню медиатеки).
+    fn remove_media_from_project(&mut self, id: u64) {
+        self.media.retain(|item| item.id != id);
+        prune_media_from_bins(&mut self.bins, id);
+        self.material_meta_cache.remove(&id);
+        self.project_dirty = true;
+        self.clips.retain(|clip| clip.media_id != id);
+        self.media_thumbnails.remove(&id);
+        self.clear_timeline_thumbnail_cache(Some(id));
+        self.media_waveforms.remove(&id);
+        self.thumbnail_order.retain(|cached| *cached != id);
+        self.thumbnail_waiting.retain(|(queued, _, _)| *queued != id);
+        self.pending_thumbnail_ids.remove(&id);
+        self.waveform_waiting.retain(|(queued, _)| *queued != id);
+        self.pending_waveform_ids.remove(&id);
+        if self.selected_media == Some(id) {
+            self.selected_media = None;
+            self.source_texture = None;
+        }
+        if self.photo_asset_id == Some(id) {
+            self.photo_asset_id = None;
+            self.photo_texture = None;
+            self.photo_decoded_id = None;
+            self.photo_error = None;
         }
     }
 
@@ -4791,6 +4820,18 @@ impl KadrixApp {
         self.project_dirty = true;
     }
 
+    /// Статичное изображение — в конец видеодорожки V1 клипом
+    /// PHOTO_STILL_DURATION (логика длительности — в add_media_to_timeline).
+    fn add_still_to_timeline(&mut self, id: u64) {
+        let end = self
+            .clips
+            .iter()
+            .filter(|clip| clip.track == 0)
+            .map(|clip| clip.end())
+            .fold(0.0, f64::max);
+        self.add_media_to_timeline(id, 0, end);
+    }
+
     fn add_media_to_timeline(&mut self, id: u64, track: usize, start: f64) {
         if let Some(asset) = self.media.iter().find(|asset| asset.id == id).cloned() {
             let track = if asset.has_video {
@@ -4798,29 +4839,34 @@ impl KadrixApp {
             } else {
                 self.video_tracks + track.min(self.audio_tracks.saturating_sub(1))
             };
-            let source_in = if self.selected_media == Some(id) {
-                self.source_in.min(asset.duration)
-            } else {
-                0.0
-            };
-            let source_out = if self.selected_media == Some(id) {
-                self.source_out.clamp(source_in, asset.duration)
-            } else {
-                asset.duration
-            };
             // Границы размещения и длительности квантуются к кадрам проекта;
             // доступный остаток источника ограничивается целыми кадрами.
             let fps = self.fps.max(1);
             let start = quantize_frame_time(start.max(0.0), fps);
-            let available_frames = ((asset.duration - source_in).max(0.0) * fps as f64).floor();
-            if available_frames < 1.0 {
-                self.status = "Выбранный диапазон источника короче одного кадра.".into();
-                return;
-            }
-            let duration_frames = ((source_out - source_in) * fps as f64)
-                .round()
-                .clamp(1.0, available_frames);
-            let duration = duration_frames / fps as f64;
+            let (source_in, duration) = if asset.is_image {
+                (0.0, PHOTO_STILL_DURATION)
+            } else {
+                let source_in = if self.selected_media == Some(id) {
+                    self.source_in.min(asset.duration)
+                } else {
+                    0.0
+                };
+                let source_out = if self.selected_media == Some(id) {
+                    self.source_out.clamp(source_in, asset.duration)
+                } else {
+                    asset.duration
+                };
+                let available_frames =
+                    ((asset.duration - source_in).max(0.0) * fps as f64).floor();
+                if available_frames < 1.0 {
+                    self.status = "Выбранный диапазон источника короче одного кадра.".into();
+                    return;
+                }
+                let duration_frames = ((source_out - source_in) * fps as f64)
+                    .round()
+                    .clamp(1.0, available_frames);
+                (source_in, duration_frames / fps as f64)
+            };
             let new_clips = added_media_clips(
                 &asset,
                 track,
@@ -6309,6 +6355,186 @@ impl KadrixApp {
         );
     }
 
+    /// Рабочая область Photo: импорт, просмотр и управление статичными
+    /// изображениями проекта. Исходные файлы не изменяются; фото ставится
+    /// на таймлайн клипом и далее правится преобразованием, цветом и
+    /// эффектами как обычный видеоклип (Edit/Fusion/Color).
+    fn draw_photo_workspace_ui(&mut self, ui: &mut egui::Ui) {
+        ui.label(egui::RichText::new("Фотоматериалы").strong());
+        ui.label(
+            egui::RichText::new(
+                "Импорт и просмотр изображений. На таймлайне фото становится клипом на 5 секунд; исходный файл не изменяется.",
+            )
+            .size(11.0)
+            .color(theme::TEXT_SECONDARY),
+        );
+        ui.add_space(6.0);
+        if ui.button("Импорт фото…").clicked() {
+            self.choose_photo_files();
+        }
+        ui.add_space(6.0);
+        let images: Vec<u64> = self
+            .media
+            .iter()
+            .filter(|asset| asset.is_image)
+            .map(|asset| asset.id)
+            .collect();
+        if images.is_empty() {
+            ui.label("В проекте пока нет изображений.");
+            ui.label(
+                egui::RichText::new(
+                    "Их можно также импортировать из медиатеки слева или из папки — фильтр файлов включает изображения.",
+                )
+                .size(10.0)
+                .color(theme::TEXT_SECONDARY),
+            );
+        } else {
+            egui::ScrollArea::vertical()
+                .max_height(240.0)
+                .show(ui, |ui| {
+                    for id in &images {
+                        let (name, dims, selected) = {
+                            let asset = self.media.iter().find(|asset| asset.id == *id).unwrap();
+                            (
+                                asset.name(),
+                                format!("{}×{}", asset.width, asset.height),
+                                self.photo_asset_id == Some(*id),
+                            )
+                        };
+                        ui.horizontal(|ui| {
+                            let label = if selected {
+                                format!("● {name}")
+                            } else {
+                                name
+                            };
+                            ui.label(egui::RichText::new(label).strong().size(12.0));
+                            ui.label(
+                                egui::RichText::new(dims)
+                                    .size(11.0)
+                                    .color(theme::TEXT_SECONDARY),
+                            );
+                        });
+                        ui.horizontal(|ui| {
+                            if ui.button("Просмотр").clicked() {
+                                self.photo_asset_id = Some(*id);
+                                self.selected_media = Some(*id);
+                            }
+                            if ui.button("На таймлайн").clicked() {
+                                self.add_still_to_timeline(*id);
+                            }
+                            if ui.button("Убрать из проекта").clicked() {
+                                self.remove_media_from_project(*id);
+                                self.status =
+                                    "Изображение убрано из проекта; файл на диске не затронут."
+                                        .into();
+                            }
+                        });
+                        ui.separator();
+                    }
+                });
+            if let Some(id) = self.photo_asset_id {
+                let info = self
+                    .media
+                    .iter()
+                    .find(|asset| asset.id == id)
+                    .map(|asset| (asset.name(), asset.path.display().to_string()));
+                if let Some((name, path)) = info {
+                    ui.add_space(6.0);
+                    ui.label(egui::RichText::new("Выбрано для просмотра").strong());
+                    ui.label(name);
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{path}\nПравки на таймлайне (масштаб, поворот, цвет) не меняют исходный файл."
+                        ))
+                        .size(10.0)
+                        .color(theme::TEXT_SECONDARY),
+                    );
+                }
+            }
+        }
+        ui.add_space(12.0);
+        ui.label(
+            egui::RichText::new(&self.status)
+                .size(10.0)
+                .color(Color32::from_gray(150)),
+        );
+    }
+
+    /// Центральная область Photo: настоящее декодированное изображение
+    /// (FFmpeg, до 1280x720) выбранного фотоматериала, без изменения файла.
+    fn draw_photo_viewer_ui(&mut self, ui: &mut egui::Ui) {
+        let Some(asset) = self.photo_asset_id.and_then(|id| {
+            self.media
+                .iter()
+                .find(|asset| asset.id == id && asset.is_image)
+                .cloned()
+        }) else {
+            ui.vertical_centered(|ui| {
+                ui.add_space((ui.available_height() * 0.3).max(20.0));
+                ui.label(
+                    egui::RichText::new(icons::FOLDER)
+                        .size(38.0)
+                        .color(Color32::from_rgb(91, 189, 163)),
+                );
+                ui.heading("Фотоматериалы");
+                ui.label(
+                    "Выберите изображение в панели Photo справа или импортируйте новое кнопкой «Импорт фото…».",
+                );
+            });
+            return;
+        };
+        if self.photo_decoded_id != Some(asset.id) {
+            self.photo_decoded_id = Some(asset.id);
+            self.photo_texture = None;
+            self.photo_size = (0, 0);
+            self.photo_error = None;
+            match media::decode_still_image(&asset.path, asset.width, asset.height) {
+                Ok((rgba, w, h)) => {
+                    let image = egui::ColorImage::from_rgba_unmultiplied(
+                        [w as usize, h as usize],
+                        &rgba,
+                    );
+                    self.photo_texture = Some(
+                        ui.ctx()
+                            .load_texture("photo-frame", image, egui::TextureOptions::LINEAR),
+                    );
+                    self.photo_size = (w, h);
+                }
+                Err(error) => self.photo_error = Some(error),
+            }
+        }
+        ui.label(egui::RichText::new(asset.name()).strong());
+        let bytes = std::fs::metadata(&asset.path).map(|meta| meta.len()).unwrap_or(0);
+        ui.label(format!(
+            "{}×{} · {:.1} МБ",
+            asset.width,
+            asset.height,
+            bytes as f64 / 1_000_000.0
+        ));
+        if let Some(error) = &self.photo_error {
+            ui.colored_label(
+                theme::ERROR,
+                format!("Не удалось декодировать изображение: {error}"),
+            );
+            return;
+        }
+        if let Some(texture) = &self.photo_texture {
+            let (w, h) = self.photo_size;
+            if w > 0 && h > 0 {
+                let aspect = w as f32 / h as f32;
+                let rect = contain_rect(ui.available_rect(), aspect);
+                ui.painter().image(
+                    texture.id(),
+                    rect,
+                    egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+            }
+        } else {
+            ui.label("Декодирование изображения…");
+        }
+    }
+
     fn draw_inspector_ui(&mut self, ui: &mut egui::Ui) {
         let title = match self.workspace {
             Workspace::Fusion => "Fusion · Слои и эффекты",
@@ -6321,8 +6547,7 @@ impl KadrixApp {
         ui.heading(title);
         ui.separator();
         if self.workspace == Workspace::Photo {
-            ui.label("Рабочая область для статичных изображений.");
-            ui.label("Отдельный фото-пайплайн пока не реализован.");
+            self.draw_photo_workspace_ui(ui);
             return;
         }
         if self.workspace == Workspace::Deliver {
@@ -6540,14 +6765,7 @@ impl KadrixApp {
 
     fn draw_viewer_panel_ui(&mut self, ui: &mut egui::Ui) {
         if self.workspace == Workspace::Photo {
-            ui.vertical_centered(|ui| {
-                ui.add_space((ui.available_height() * 0.25).max(20.0));
-                ui.label(egui::RichText::new(icons::FOLDER).size(38.0).color(Color32::from_rgb(91, 189, 163)));
-                ui.label(egui::RichText::new("PHOTO").size(11.0).strong().color(Color32::from_gray(145)));
-                ui.heading("Работа со статичными изображениями");
-                ui.label("Фото-страница запланирована. В этой версии пока нет отдельного пайплайна цветокоррекции и управления фотоматериалами.");
-                if ui.button("Перейти в Edit").clicked() { self.workspace = Workspace::Edit; }
-            });
+            self.draw_photo_viewer_ui(ui);
             return;
         }
         if matches!(self.workspace, Workspace::Media | Workspace::Cut) {
@@ -9059,10 +9277,35 @@ impl KadrixApp {
             }
             let paths = dialog
                 .add_filter(
-                    "Видео и аудио",
+                    "Видео, аудио и изображения",
                     &[
                         "mp4", "mov", "mkv", "webm", "avi", "mpeg", "mpg", "m4v", "mp3", "wav",
-                        "flac", "aac", "m4a", "ogg", "opus",
+                        "flac", "aac", "m4a", "ogg", "opus", "png", "jpg", "jpeg", "webp",
+                        "bmp", "gif", "tif", "tiff", "avif",
+                    ],
+                )
+                .pick_files();
+            if let Some(paths) = paths {
+                let _ = tx.send(AppEvent::Files(paths));
+            }
+            wake_gui(&repaint);
+        });
+    }
+
+    fn choose_photo_files(&self) {
+        let tx = self.events_tx.clone();
+        let repaint = self.repaint_context.clone();
+        let start_dir = self.browser_path.clone();
+        thread::spawn(move || {
+            let mut dialog = rfd::FileDialog::new();
+            if start_dir.is_dir() {
+                dialog = dialog.set_directory(&start_dir);
+            }
+            let paths = dialog
+                .add_filter(
+                    "Изображения",
+                    &[
+                        "png", "jpg", "jpeg", "webp", "bmp", "gif", "tif", "tiff", "avif",
                     ],
                 )
                 .pick_files();
@@ -11177,6 +11420,15 @@ fn is_media_path(path: &Path) -> bool {
             | "m4a"
             | "ogg"
             | "opus"
+            | "png"
+            | "jpg"
+            | "jpeg"
+            | "webp"
+            | "bmp"
+            | "gif"
+            | "tif"
+            | "tiff"
+            | "avif"
     )
 }
 
@@ -11543,6 +11795,7 @@ mod project_tests {
             has_video: true,
             has_audio: true,
             favorite: true,
+            is_image: false,
         };
         let clip = Clip {
             id: 11,
@@ -11638,6 +11891,7 @@ mod project_tests {
                 has_video: true,
                 has_audio: false,
                 favorite: false,
+                is_image: false,
             }
         };
         let mut app = KadrixApp::default();
@@ -12179,6 +12433,7 @@ mod project_tests {
             has_video,
             has_audio,
             favorite: false,
+            is_image: false,
         }
     }
 
