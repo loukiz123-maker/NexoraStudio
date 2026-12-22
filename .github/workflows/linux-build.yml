@@ -48,6 +48,18 @@ jobs:
           exit "$result"
       - name: Install clippy
         run: rustup component add clippy
+      - name: TEMPORARY clippy errors
+        run: |
+          set +e
+          cargo clippy --all-targets > /tmp/clippy.log 2>&1
+          python3 - /tmp/clippy.log <<'PY'
+          import pathlib, re, sys
+          text = pathlib.Path(sys.argv[1]).read_text(errors="replace")
+          chunks = re.findall(r"error(?:\[E\d+\])?:[^\n]*(?:\n[^\n]*){0,12}", text)
+          body = "\n=====\n".join(chunks[:14])
+          encoded = body.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+          print("::error title=Clippy errors::" + encoded)
+          PY
       - name: Run clippy
         run: cargo clippy --all-targets
       - name: Run unit tests
