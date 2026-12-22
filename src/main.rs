@@ -10518,8 +10518,8 @@ impl KadrixApp {
     }
 
     /// Нажатие J/L: обычные стримы останавливаются (звук на шаттле
-        /// отключён — обратного звука у прямого ffplay нет), скорость растёт
-        /// по лестнице shuttle_step_rate. Дальше позиция едет в advance_shuttle.
+    /// отключён — обратного звука у прямого ffplay нет), скорость растёт
+    /// по лестнице shuttle_step_rate. Дальше позиция едет в advance_shuttle.
     fn shuttle_press(&mut self, forward: bool) {
         let rate = shuttle_step_rate(self.shuttle_rate, forward);
         self.stop_playback();
@@ -12011,11 +12011,11 @@ mod project_tests {
         quantize_frame_time, read_project_document, restore_missing_audio_partners,
         retimed_duration, retimed_pair_durations, roll_edit_at,
         shift_audio_tracks_for_video_insertion, shuttle_step_rate, slide_clip_by, slip_clip_by,
-        source_start_trim,
-        split_clip_at, split_clip_with_linked, timeline_lane_height, timeline_thumbnail_bucket,
-        timeline_thumbnail_index, timeline_time_at_x, timeline_x_at_time, trimmed_start_at,
-        v1_clip_conflicts, waveform_clip_uv, Clip, DragMode, DragSnapshot, EditMode, KadrixApp,
-        Media, PartnerLookup, ProjectDocument, TimelineMarker, TrackControl, TrimTool, Workspace,
+        source_start_trim, split_clip_at, split_clip_with_linked, timeline_lane_height,
+        timeline_thumbnail_bucket, timeline_thumbnail_index, timeline_time_at_x,
+        timeline_x_at_time, trimmed_start_at, v1_clip_conflicts, waveform_clip_uv, Clip, DragMode,
+        DragSnapshot, EditMode, KadrixApp, Media, PartnerLookup, ProjectDocument, TimelineMarker,
+        TrackControl, TrimTool, Workspace,
     };
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
