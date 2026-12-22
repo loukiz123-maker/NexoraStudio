@@ -252,8 +252,7 @@ fn default_editor_dock_state(
     }
     let left_fraction = (media_width / canvas_width).clamp(0.14, 0.40);
     let remaining_width = (canvas_width - media_width).max(1.0);
-    let center_fraction =
-        ((remaining_width - inspector_width) / remaining_width).clamp(0.45, 0.92);
+    let center_fraction = ((remaining_width - inspector_width) / remaining_width).clamp(0.45, 0.92);
     let viewer_fraction = 0.60;
     let mut state = DockState::new(vec![EditorDockTab::Viewer]);
     let left_tab = if settings.swap_side_panels {
@@ -2310,7 +2309,9 @@ impl Default for KadrixApp {
             .dock_layout_json
             .as_deref()
             .and_then(|layout| serde_json::from_str::<DockState<EditorDockTab>>(layout).ok())
-            .unwrap_or_else(|| default_editor_dock_state(&editor_settings, Vec2::new(1920.0, 1080.0)));
+            .unwrap_or_else(|| {
+                default_editor_dock_state(&editor_settings, Vec2::new(1920.0, 1080.0))
+            });
         set_dock_tab_visible(
             &mut dock_state,
             EditorDockTab::Media,
@@ -6207,11 +6208,9 @@ impl KadrixApp {
             .strong(),
         );
         ui.label(
-            egui::RichText::new(
-                "Слои V1–V3 компонуются в предпросмотре и экспорте.",
-            )
-            .size(11.0)
-            .color(theme::TEXT_SECONDARY),
+            egui::RichText::new("Слои V1–V3 компонуются в предпросмотре и экспорте.")
+                .size(11.0)
+                .color(theme::TEXT_SECONDARY),
         );
         ui.add_space(6.0);
         egui::CollapsingHeader::new(egui::RichText::new("Прозрачность слоя").strong())
