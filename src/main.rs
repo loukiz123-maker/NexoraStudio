@@ -10791,14 +10791,14 @@ mod project_tests {
 
     #[test]
     fn plural_ru_follows_russian_rules() {
-        assert_eq!(plural_ru(1, "файл", "файла", "файлов"), "файл");
-        assert_eq!(plural_ru(2, "файл", "файла", "файлов"), "файла");
-        assert_eq!(plural_ru(5, "файл", "файла", "файлов"), "файлов");
-        assert_eq!(plural_ru(11, "файл", "файла", "файлов"), "файлов");
-        assert_eq!(plural_ru(21, "файл", "файла", "файлов"), "файл");
-        assert_eq!(plural_ru(24, "файл", "файла", "файлов"), "файла");
-        assert_eq!(plural_ru(111, "файл", "файла", "файлов"), "файлов");
-        assert_eq!(clips_word(3), "клипа");
+        assert_eq!(super::plural_ru(1, "файл", "файла", "файлов"), "файл");
+        assert_eq!(super::plural_ru(2, "файл", "файла", "файлов"), "файла");
+        assert_eq!(super::plural_ru(5, "файл", "файла", "файлов"), "файлов");
+        assert_eq!(super::plural_ru(11, "файл", "файла", "файлов"), "файлов");
+        assert_eq!(super::plural_ru(21, "файл", "файла", "файлов"), "файл");
+        assert_eq!(super::plural_ru(24, "файл", "файла", "файлов"), "файла");
+        assert_eq!(super::plural_ru(111, "файл", "файла", "файлов"), "файлов");
+        assert_eq!(super::clips_word(3), "клипа");
     }
 
     #[test]
