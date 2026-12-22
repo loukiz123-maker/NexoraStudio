@@ -4669,7 +4669,8 @@ impl KadrixApp {
         self.clear_timeline_thumbnail_cache(Some(id));
         self.media_waveforms.remove(&id);
         self.thumbnail_order.retain(|cached| *cached != id);
-        self.thumbnail_waiting.retain(|(queued, _, _)| *queued != id);
+        self.thumbnail_waiting
+            .retain(|(queued, _, _)| *queued != id);
         self.pending_thumbnail_ids.remove(&id);
         self.waveform_waiting.retain(|(queued, _)| *queued != id);
         self.pending_waveform_ids.remove(&id);
@@ -4856,8 +4857,7 @@ impl KadrixApp {
                 } else {
                     asset.duration
                 };
-                let available_frames =
-                    ((asset.duration - source_in).max(0.0) * fps as f64).floor();
+                let available_frames = ((asset.duration - source_in).max(0.0) * fps as f64).floor();
                 if available_frames < 1.0 {
                     self.status = "Выбранный диапазон источника короче одного кадра.".into();
                     return;
@@ -6490,21 +6490,22 @@ impl KadrixApp {
             self.photo_error = None;
             match media::decode_still_image(&asset.path, asset.width, asset.height) {
                 Ok((rgba, w, h)) => {
-                    let image = egui::ColorImage::from_rgba_unmultiplied(
-                        [w as usize, h as usize],
-                        &rgba,
-                    );
-                    self.photo_texture = Some(
-                        ui.ctx()
-                            .load_texture("photo-frame", image, egui::TextureOptions::LINEAR),
-                    );
+                    let image =
+                        egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
+                    self.photo_texture = Some(ui.ctx().load_texture(
+                        "photo-frame",
+                        image,
+                        egui::TextureOptions::LINEAR,
+                    ));
                     self.photo_size = (w, h);
                 }
                 Err(error) => self.photo_error = Some(error),
             }
         }
         ui.label(egui::RichText::new(asset.name()).strong());
-        let bytes = std::fs::metadata(&asset.path).map(|meta| meta.len()).unwrap_or(0);
+        let bytes = std::fs::metadata(&asset.path)
+            .map(|meta| meta.len())
+            .unwrap_or(0);
         ui.label(format!(
             "{}×{} · {:.1} МБ",
             asset.width,
@@ -9280,8 +9281,8 @@ impl KadrixApp {
                     "Видео, аудио и изображения",
                     &[
                         "mp4", "mov", "mkv", "webm", "avi", "mpeg", "mpg", "m4v", "mp3", "wav",
-                        "flac", "aac", "m4a", "ogg", "opus", "png", "jpg", "jpeg", "webp",
-                        "bmp", "gif", "tif", "tiff", "avif",
+                        "flac", "aac", "m4a", "ogg", "opus", "png", "jpg", "jpeg", "webp", "bmp",
+                        "gif", "tif", "tiff", "avif",
                     ],
                 )
                 .pick_files();
