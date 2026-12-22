@@ -14712,8 +14712,8 @@ mod project_tests {
                 super::media::RenderProfile::Fast,
                 false,
                 &out,
-                Arc::new(Mutex::new(None)),
-                Arc::new(AtomicBool::new(false)),
+                std::sync::Arc::new(std::sync::Mutex::new(None)),
+                std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 Arc::new(|_| {}),
             );
             assert!(rendered.is_ok(), "{rendered:?}");

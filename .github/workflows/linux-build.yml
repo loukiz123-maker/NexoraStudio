@@ -48,22 +48,6 @@ jobs:
           exit "$result"
       - name: Install clippy
         run: rustup component add clippy
-      - name: TEMPORARY clippy diagnostics
-        if: always()
-        run: |
-          set +e
-          cargo clippy --all-targets > /tmp/clippy.log 2>&1
-          python3 - /tmp/clippy.log <<'PYEOF'
-          import pathlib, re, sys
-          lines = pathlib.Path(sys.argv[1]).read_text(errors="replace").splitlines()
-          lines = [re.sub(r"\x1b\[[0-9;]*m", "", line) for line in lines]
-          marks = [i for i, line in enumerate(lines) if re.search(r"^error(\[|:)", line)]
-          selected = sorted({j for i in marks[:3] for j in range(max(0, i - 2), min(len(lines), i + 25))})
-          errs = sum(1 for line in lines if re.search(r"^warning:", line))
-          text = ("errors=" + str(len(marks)) + " warnings=" + str(errs) + "\n") + "\n".join(lines[j] for j in selected)
-          encoded = text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-          print("::error title=Clippy diagnostics::" + encoded)
-          PYEOF
       - name: Run clippy
         run: cargo clippy --all-targets
       - name: Run unit tests
