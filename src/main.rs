@@ -1876,6 +1876,7 @@ struct KadrixApp {
         usize,
         Vec<TrackControl>,
         f64,
+        Vec<MediaBin>,
     )>,
     redo_stack: Vec<(
         Vec<Clip>,
@@ -1885,6 +1886,7 @@ struct KadrixApp {
         usize,
         Vec<TrackControl>,
         f64,
+        Vec<MediaBin>,
     )>,
     master_volume: f64,
     last_coalesced_edit: Option<Instant>,
@@ -4336,6 +4338,7 @@ impl KadrixApp {
                                 })
                                 .map(|asset| asset.id)
                                 .collect();
+                            self.remember_edit();
                             self.bins.push(MediaBin {
                                 name: next_bin_name(&self.bins),
                                 media_ids,
@@ -4411,6 +4414,7 @@ impl KadrixApp {
                             } else if let Some(index) =
                                 self.active_bin.filter(|i| *i < self.bins.len())
                             {
+                                self.remember_edit();
                                 self.bins[index].name = name;
                                 self.renaming_bin = false;
                                 self.project_dirty = true;
@@ -4430,6 +4434,7 @@ impl KadrixApp {
                         ui.label(format!("Удалить бин «{name}»? Файлы не пострадают."));
                         if ui.button("Удалить").clicked() {
                             if let Some(index) = self.active_bin.filter(|i| *i < self.bins.len()) {
+                                self.remember_edit();
                                 self.bins.remove(index);
                             }
                             self.active_bin = None;
@@ -4788,6 +4793,7 @@ impl KadrixApp {
                                 format!("{} — добавить в бин", name)
                             };
                             if ui.button(label).clicked() {
+                                self.remember_edit();
                                 bin_toggle_membership(&mut self.bins, index, id);
                                 self.project_dirty = true;
                                 ui.close_menu();
@@ -4795,6 +4801,7 @@ impl KadrixApp {
                         }
                         ui.separator();
                         if ui.button("Новый бин с этим материалом").clicked() {
+                            self.remember_edit();
                             self.bins.push(MediaBin {
                                 name: next_bin_name(&self.bins),
                                 media_ids: vec![id],
@@ -8255,11 +8262,17 @@ impl KadrixApp {
                         .get(index)
                         .map(|bin| bin.name.clone())
                         .unwrap_or_default();
-                    if add_media_to_bin(&mut self.bins, index, media_id) {
+                    if self
+                        .bins
+                        .get(index)
+                        .is_some_and(|bin| bin.media_ids.contains(&media_id))
+                    {
+                        self.status = format!("Материал уже находится в бине «{name}».");
+                    } else {
+                        self.remember_edit();
+                        add_media_to_bin(&mut self.bins, index, media_id);
                         self.project_dirty = true;
                         self.status = format!("Добавлено в бин «{name}».");
-                    } else {
-                        self.status = format!("Материал уже находится в бине «{name}».");
                     }
                 } else if rect.contains(pointer)
                     && pointer.x >= left
@@ -10219,6 +10232,7 @@ impl KadrixApp {
         usize,
         Vec<TrackControl>,
         f64,
+        Vec<MediaBin>,
     ) {
         (
             self.clips.clone(),
@@ -10228,6 +10242,7 @@ impl KadrixApp {
             self.audio_tracks,
             self.tracks.clone(),
             self.master_volume,
+            self.bins.clone(),
         )
     }
 
@@ -10548,6 +10563,7 @@ impl KadrixApp {
                 self.audio_tracks,
                 self.tracks,
                 self.master_volume,
+                self.bins,
             ) = previous;
             self.trim_history();
             self.seek_timeline();
@@ -10566,6 +10582,7 @@ impl KadrixApp {
                 self.audio_tracks,
                 self.tracks,
                 self.master_volume,
+                self.bins,
             ) = next;
             self.trim_history();
             self.seek_timeline();
@@ -14013,6 +14030,27 @@ mod project_tests {
         assert!(!add_media_to_bin(&mut bins, 5, 7));
         assert_eq!(bins[0].media_ids, vec![7, 9]);
         assert_eq!(bins[1].media_ids, vec![7]);
+    }
+
+    #[test]
+    fn bin_changes_participate_in_undo_redo() {
+        let mut app = linked_pair_app();
+        app.bins = vec![MediaBin {
+            name: "A".into(),
+            media_ids: vec![7],
+        }];
+        app.remember_edit();
+        app.bins[0].media_ids.push(9);
+        app.bins.push(MediaBin {
+            name: "B".into(),
+            media_ids: vec![],
+        });
+        app.undo();
+        assert_eq!(app.bins.len(), 1);
+        assert_eq!(app.bins[0].media_ids, vec![7]);
+        app.redo();
+        assert_eq!(app.bins.len(), 2);
+        assert_eq!(app.bins[0].media_ids, vec![7, 9]);
     }
 
     fn orphan_video_clip() -> Clip {
