@@ -174,12 +174,7 @@ fn prune_media_from_bins(bins: &mut [MediaBin], media_id: u64) {
 }
 
 /// Русская плюрализация: 1 файл, 2 файла, 5 файлов.
-fn plural_ru(
-    count: u64,
-    one: &'static str,
-    few: &'static str,
-    many: &'static str,
-) -> &'static str {
+fn plural_ru(count: u64, one: &'static str, few: &'static str, many: &'static str) -> &'static str {
     let last_two = count % 100;
     let last_one = count % 10;
     if (11..=19).contains(&last_two) {

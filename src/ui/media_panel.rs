@@ -22,7 +22,9 @@ impl KadrixApp {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
                     .add(egui::Button::new(icons::FOLDER_PLUS).min_size(Vec2::new(28.0, 28.0)))
-                    .on_hover_text("Импортировать медиафайлы из папки (исходники на диске не изменяются)")
+                    .on_hover_text(
+                        "Импортировать медиафайлы из папки (исходники на диске не изменяются)",
+                    )
                     .clicked()
                 {
                     self.choose_media_folder();

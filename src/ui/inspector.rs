@@ -276,7 +276,10 @@ impl KadrixApp {
         let has_keys = !self.clips[index].transform_keys.is_empty();
         ui.horizontal(|ui| {
             if ui
-                .add_enabled(!clip_locked, egui::Button::new("Ключевой кадр позиции").min_size(Vec2::new(0.0, 28.0)))
+                .add_enabled(
+                    !clip_locked,
+                    egui::Button::new("Ключевой кадр позиции").min_size(Vec2::new(0.0, 28.0)),
+                )
                 .clicked()
             {
                 self.remember_edit();
@@ -666,7 +669,11 @@ impl KadrixApp {
                                 theme::BG_RAISED
                             };
                             if ui
-                                .add(egui::Button::new("L").fill(lock_fill).min_size(Vec2::new(28.0, 28.0)))
+                                .add(
+                                    egui::Button::new("L")
+                                        .fill(lock_fill)
+                                        .min_size(Vec2::new(28.0, 28.0)),
+                                )
                                 .on_hover_text("Заблокировать/разблокировать правки клипов дорожки")
                                 .clicked()
                             {
@@ -679,7 +686,11 @@ impl KadrixApp {
                                 theme::BG_RAISED
                             };
                             if ui
-                                .add(egui::Button::new("S").fill(solo_fill).min_size(Vec2::new(28.0, 28.0)))
+                                .add(
+                                    egui::Button::new("S")
+                                        .fill(solo_fill)
+                                        .min_size(Vec2::new(28.0, 28.0)),
+                                )
                                 .on_hover_text("Соло дорожки")
                                 .clicked()
                             {
@@ -692,7 +703,11 @@ impl KadrixApp {
                                 theme::BG_RAISED
                             };
                             if ui
-                                .add(egui::Button::new("M").fill(mute_fill).min_size(Vec2::new(28.0, 28.0)))
+                                .add(
+                                    egui::Button::new("M")
+                                        .fill(mute_fill)
+                                        .min_size(Vec2::new(28.0, 28.0)),
+                                )
                                 .on_hover_text("Звук дорожки вкл/выкл (предпросмотр и экспорт)")
                                 .clicked()
                             {
