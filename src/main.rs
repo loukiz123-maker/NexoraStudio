@@ -6585,8 +6585,10 @@ impl KadrixApp {
             });
         });
         let height = (ui.available_height() - 20.0).max(100.0);
-        let (rect, response) =
-            ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::click_and_drag());
+        let (rect, response) = ui.allocate_exact_size(
+            Vec2::new(ui.available_width(), height),
+            Sense::click_and_drag(),
+        );
         ui.painter()
             .rect_filled(rect, 2.0, Color32::from_rgb(13, 15, 18));
         let mut zoom = self.viewer_zoom[slot];
@@ -9945,13 +9947,7 @@ fn viewer_image_rect(viewer: Rect, zoom: f32, pan: Vec2) -> Rect {
 
 /// Новый зум и панорама после Ctrl+колеса: точка под курсором остаётся
 /// неподвижной; зум ограничен 25–400% от вписывания.
-fn zoom_at_cursor(
-    viewer: Rect,
-    zoom: f32,
-    pan: Vec2,
-    cursor: Pos2,
-    factor: f32,
-) -> (f32, Vec2) {
+fn zoom_at_cursor(viewer: Rect, zoom: f32, pan: Vec2, cursor: Pos2, factor: f32) -> (f32, Vec2) {
     let new_zoom = (zoom * factor).clamp(0.25, 4.0);
     let scale = new_zoom / zoom.max(0.0001);
     let center = viewer.center();
@@ -11307,8 +11303,14 @@ mod project_tests {
         );
         assert!((uv_before.0 - uv_after.0).abs() < 0.001);
         assert!((uv_before.1 - uv_after.1).abs() < 0.001);
-        assert_eq!(zoom_at_cursor(viewer, 2.0, Vec2::ZERO, cursor, 100.0).0, 4.0);
-        assert_eq!(zoom_at_cursor(viewer, 1.0, Vec2::ZERO, cursor, 0.001).0, 0.25);
+        assert_eq!(
+            zoom_at_cursor(viewer, 2.0, Vec2::ZERO, cursor, 100.0).0,
+            4.0
+        );
+        assert_eq!(
+            zoom_at_cursor(viewer, 1.0, Vec2::ZERO, cursor, 0.001).0,
+            0.25
+        );
     }
 
     #[test]
