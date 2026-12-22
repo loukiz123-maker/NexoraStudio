@@ -52,8 +52,14 @@ jobs:
         run: |
           set +e
           cargo clippy --all-targets > /tmp/clippy.log 2>&1
-          echo "clippy exit=$?"
-          tail -60 /tmp/clippy.log
+          python3 - /tmp/clippy.log <<'PY'
+          import pathlib, sys
+          text = pathlib.Path(sys.argv[1]).read_text(errors="replace")
+          lines = [ln for ln in text.splitlines() if ln.strip()]
+          body = "\n".join(lines[-45:])
+          encoded = body.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+          print("::error title=Clippy tail::" + encoded)
+          PY
       - name: Run clippy
         run: cargo clippy --all-targets
       - name: Run unit tests
