@@ -6837,7 +6837,10 @@ impl KadrixApp {
                         .any(|asset| asset.id == id && asset.has_video && asset.path.is_file())
                 });
                 if ui
-                    .add_enabled(can_assemble, egui::Button::new("Добавить выбранное в конец V1"))
+                    .add_enabled(
+                        can_assemble,
+                        egui::Button::new("Добавить выбранное в конец V1"),
+                    )
                     .clicked()
                 {
                     if let Some(id) = self.selected_media {
