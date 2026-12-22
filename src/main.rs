@@ -3997,14 +3997,14 @@ impl KadrixApp {
                 let mut changed = false;
                 let mut media_visible = self.dock_state.as_ref().is_some_and(|state| state.find_tab(&EditorDockTab::Media).is_some());
                 if ui.checkbox(&mut media_visible, "Медиатека").changed() {
-                    let state = self.dock_state.get_or_insert_with(|| default_editor_dock_state(&self.editor_settings, ctx.content_rect().size()));
+                    let state = self.dock_state.get_or_insert_with(|| default_editor_dock_state(&self.editor_settings, ctx.screen_rect().size()));
                     set_dock_tab_visible(state, EditorDockTab::Media, media_visible);
                     self.editor_settings.show_media_panel = media_visible;
                     changed = true;
                 }
                 let mut inspector_visible = self.dock_state.as_ref().is_some_and(|state| state.find_tab(&EditorDockTab::Inspector).is_some());
                 if ui.checkbox(&mut inspector_visible, "Инспектор").changed() {
-                    let state = self.dock_state.get_or_insert_with(|| default_editor_dock_state(&self.editor_settings, ctx.content_rect().size()));
+                    let state = self.dock_state.get_or_insert_with(|| default_editor_dock_state(&self.editor_settings, ctx.screen_rect().size()));
                     set_dock_tab_visible(state, EditorDockTab::Inspector, inspector_visible);
                     self.editor_settings.show_inspector = inspector_visible;
                     changed = true;
@@ -4016,7 +4016,7 @@ impl KadrixApp {
                     changed |= ui.add(egui::Slider::new(&mut self.editor_settings.ui_scale, 0.8..=2.0).show_value(true)).changed();
                 });
                 if ui.button("Сбросить компоновку").on_hover_text("Вернуть исходное расположение и размеры док-панелей").clicked() {
-                    self.reset_editor_layout(ui.ctx().content_rect().size());
+                    self.reset_editor_layout(ui.ctx().screen_rect().size());
                     changed = true;
                 }
                 ui.separator();
@@ -4116,7 +4116,7 @@ impl KadrixApp {
     }
 
     fn draw_editor_dock(&mut self, ctx: &egui::Context) {
-        let canvas = ctx.content_rect().size();
+        let canvas = ctx.screen_rect().size();
         let mut state = self
             .dock_state
             .take()
