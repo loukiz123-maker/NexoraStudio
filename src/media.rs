@@ -1552,6 +1552,36 @@ mod tests {
     }
 
     #[test]
+    fn export_video_encoder_args_switch_between_x264_and_vaapi() {
+        let software = super::export_video_encoder_args(false, RenderProfile::Fast);
+        assert_eq!(software, vec!["libx264", "-preset", "veryfast", "-crf", "22"]);
+        let vaapi = super::export_video_encoder_args(true, RenderProfile::Fast);
+        assert_eq!(vaapi, vec!["h264_vaapi", "-qp", "22"]);
+        let vaapi_quality = super::export_video_encoder_args(true, RenderProfile::Quality);
+        assert_eq!(vaapi_quality, vec!["h264_vaapi", "-qp", "18"]);
+    }
+
+    #[test]
+    fn vaapi_detection_helpers_parse_output_and_scan_render_nodes() {
+        assert!(super::encoders_output_mentions_h264_vaapi(
+            " V..... h264_vaapi              VAAPI H.264 encoder\n"
+        ));
+        assert!(!super::encoders_output_mentions_h264_vaapi(
+            " V..... libx264                 libx264 H.264 encoder\n"
+        ));
+        let dir = std::env::temp_dir().join(format!("nexora-vaapi-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(super::vaapi_render_node_in(&dir).is_none());
+        std::fs::write(dir.join("card1"), "").unwrap();
+        std::fs::write(dir.join("renderD129"), "").unwrap();
+        std::fs::write(dir.join("renderD128"), "").unwrap();
+        let found = super::vaapi_render_node_in(&dir).unwrap();
+        assert!(found.ends_with("renderD128"), "{}", found.display());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn ffmpeg_progress_parsing_and_fraction() {
         assert_eq!(ffmpeg_progress_ms("out_time_ms=1500000"), Some(1_500_000));
         assert_eq!(ffmpeg_progress_ms("  out_time_ms=42  "), Some(42));
@@ -1779,6 +1809,7 @@ mod tests {
                 &[],
                 1.0,
                 RenderProfile::Fast,
+                false,
                 &destination,
                 Arc::new(Mutex::new(None)),
                 Arc::new(AtomicBool::new(false)),
@@ -2345,6 +2376,66 @@ fn push_export_input(args: &mut Vec<String>, path: &Path, source_in: f64) -> f64
     trim_start
 }
 
+/// Аргументы видеокодера экспорта: программный libx264 или h264_vaapi.
+/// У VA-API вместо CRF используется постоянный QP с тем же значением.
+fn export_video_encoder_args(use_vaapi: bool, profile: RenderProfile) -> Vec<String> {
+    if use_vaapi {
+        vec![
+            "h264_vaapi".into(),
+            "-qp".into(),
+            profile.crf().to_string(),
+        ]
+    } else {
+        vec![
+            "libx264".into(),
+            "-preset".into(),
+            profile.encoder_preset().into(),
+            "-crf".into(),
+            profile.crf().to_string(),
+        ]
+    }
+}
+
+fn first_vaapi_render_node() -> Option<PathBuf> {
+    vaapi_render_node_in(Path::new("/dev/dri"))
+}
+
+/// Первый рендер-узел DRM (`renderD*`) в каталоге; выбор по имени файла.
+fn vaapi_render_node_in(dir: &Path) -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .map(|name| name.to_string_lossy().starts_with("renderD"))
+                .unwrap_or(false)
+        })
+        .collect();
+    candidates.sort();
+    candidates.into_iter().next()
+}
+
+fn encoders_output_mentions_h264_vaapi(text: &str) -> bool {
+    text.lines().any(|line| line.contains("h264_vaapi"))
+}
+
+fn ffmpeg_supports_h264_vaapi() -> bool {
+    let Ok(output) = Command::new("ffmpeg")
+        .args(["-hide_banner", "-encoders"])
+        .output()
+    else {
+        return false;
+    };
+    encoders_output_mentions_h264_vaapi(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// Доступен ли аппаратный энкодер h264_vaapi: нужны рендер-узел DRM
+/// и поддержка энкодера в системном FFmpeg.
+pub fn vaapi_encode_available() -> bool {
+    first_vaapi_render_node().is_some() && ffmpeg_supports_h264_vaapi()
+}
+
 pub fn render_mp4(
     clips: &[Clip],
     media: &[Media],
@@ -2356,6 +2447,7 @@ pub fn render_mp4(
     tracks: &[TrackControl],
     master_volume: f64,
     profile: RenderProfile,
+    use_vaapi: bool,
     destination: &Path,
     process_slot: Arc<Mutex<Option<Child>>>,
     cancel: Arc<AtomicBool>,
@@ -2364,6 +2456,14 @@ pub fn render_mp4(
     let width = width.clamp(320, 7680);
     let height = height.clamp(320, 4320);
     let fps = fps.clamp(1, 120);
+    // VA-API включается только при реальном наличии рендер-узла DRM и
+    // энкодера h264_vaapi в системном FFmpeg; иначе — программный libx264.
+    let vaapi_device = if use_vaapi {
+        first_vaapi_render_node().filter(|_| ffmpeg_supports_h264_vaapi())
+    } else {
+        None
+    };
+    let use_vaapi = vaapi_device.is_some();
     let mut video_clips: Vec<&Clip> = clips
         .iter()
         .filter(|clip| {
@@ -2387,6 +2487,10 @@ pub fn render_mp4(
         "pipe:2".into(),
         "-y".into(),
     ];
+    if let Some(device) = &vaapi_device {
+        args.push("-vaapi_device".into());
+        args.push(device.to_string_lossy().into_owned());
+    }
     let mut graph = String::new();
     let mut concat_pairs: Vec<String> = Vec::new();
     let mut input_count = 0_usize;
@@ -2703,19 +2807,23 @@ pub fn render_mp4(
             overlay_labels.len() + 1
         ));
     }
-    args.extend([
+    let video_map_label = if use_vaapi {
+        graph.push_str(&format!("[{video_output_label}]format=nv12,hwupload[vout];"));
+        "vout".to_owned()
+    } else {
+        video_output_label.clone()
+    };
+    let mut output_args: Vec<String> = vec![
         "-filter_complex".into(),
         graph,
         "-map".into(),
-        format!("[{video_output_label}]"),
+        format!("[{video_map_label}]"),
         "-map".into(),
         "[aout]".into(),
         "-c:v".into(),
-        "libx264".into(),
-        "-preset".into(),
-        profile.encoder_preset().into(),
-        "-crf".into(),
-        profile.crf().to_string(),
+    ];
+    output_args.extend(export_video_encoder_args(use_vaapi, profile));
+    output_args.extend([
         "-c:a".into(),
         "aac".into(),
         "-b:a".into(),
@@ -2724,6 +2832,7 @@ pub fn render_mp4(
         "+faststart".into(),
         staged_destination.to_string_lossy().into_owned(),
     ]);
+    args.extend(output_args);
     if cancel.load(Ordering::Acquire) {
         return Err("Рендер отменён.".into());
     }

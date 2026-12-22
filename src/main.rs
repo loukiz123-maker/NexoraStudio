@@ -1906,6 +1906,7 @@ struct ExportRequest {
     tracks: Vec<TrackControl>,
     master_volume: f64,
     profile: media::RenderProfile,
+    use_vaapi: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2047,6 +2048,9 @@ struct KadrixApp {
     export_progress: Arc<Mutex<f64>>,
     export_preset: Option<(u32, u32)>,
     export_platform_preset: usize,
+    use_vaapi: bool,
+    vaapi_probe: Arc<Mutex<Option<bool>>>,
+    vaapi_probe_started: bool,
     export_started_at: Option<Instant>,
     photo_asset_id: Option<u64>,
     photo_texture: Option<egui::TextureHandle>,
@@ -2396,6 +2400,9 @@ impl Default for KadrixApp {
             export_progress: Arc::new(Mutex::new(0.0)),
             export_preset: None,
             export_platform_preset: 0,
+            use_vaapi: false,
+            vaapi_probe: Arc::new(Mutex::new(None)),
+            vaapi_probe_started: false,
             export_started_at: None,
             photo_asset_id: None,
             photo_texture: None,
@@ -6825,6 +6832,55 @@ impl KadrixApp {
                     .color(theme::TEXT_SECONDARY),
                 );
                 ui.add_space(6.0);
+                if !self.vaapi_probe_started {
+                    self.vaapi_probe_started = true;
+                    let slot = self.vaapi_probe.clone();
+                    let repaint = self.repaint_context.clone();
+                    thread::spawn(move || {
+                        let available = media::vaapi_encode_available();
+                        if let Ok(mut value) = slot.lock() {
+                            *value = Some(available);
+                        }
+                        wake_gui(&repaint);
+                    });
+                }
+                let vaapi_state = self
+                    .vaapi_probe
+                    .lock()
+                    .map(|value| *value)
+                    .unwrap_or(None);
+                let _ = ui.add_enabled(
+                    vaapi_state == Some(true),
+                    egui::Checkbox::new(
+                        &mut self.use_vaapi,
+                        "Аппаратное кодирование VA-API (h264_vaapi)",
+                    ),
+                );
+                match vaapi_state {
+                    Some(true) => {
+                        ui.label(
+                            egui::RichText::new(
+                                "Доступно: найден рендер-узел /dev/dri и энкодер h264_vaapi в FFmpeg. Вместо CRF используется постоянный QP по профилю кодирования.",
+                            )
+                            .size(10.0)
+                            .color(theme::TEXT_SECONDARY),
+                        );
+                    }
+                    Some(false) => {
+                        ui.label(
+                            egui::RichText::new(
+                                "Недоступно: нет доступного рендер-узла /dev/dri или энкодера h264_vaapi в системном FFmpeg — экспорт останется программным.",
+                            )
+                            .size(10.0)
+                            .color(theme::TEXT_SECONDARY),
+                        );
+                    }
+                    None => {
+                        ui.ctx().request_repaint();
+                        ui.label("Проверка доступности VA-API…");
+                    }
+                }
+                ui.add_space(6.0);
                 ui.label("Разрешение вывода");
                 let preset_text = match self.export_preset {
                     None => format!("Проектное ({}×{})", self.width, self.height),
@@ -10439,6 +10495,7 @@ impl KadrixApp {
             tracks: self.tracks.clone(),
             master_volume: self.master_volume,
             profile: self.render_profile,
+            use_vaapi: self.use_vaapi,
         };
         let label = format!("{width}×{height} · {}", self.render_profile.label());
         let file_name = path
@@ -10505,6 +10562,7 @@ impl KadrixApp {
                 &request.tracks,
                 request.master_volume,
                 request.profile,
+                request.use_vaapi,
                 &path,
                 process_slot,
                 cancel,
@@ -15068,6 +15126,7 @@ mod project_tests {
             &tracks,
             1.0,
             super::media::RenderProfile::Fast,
+            false,
             &out,
             Arc::new(Mutex::new(None)),
             Arc::new(AtomicBool::new(false)),
