@@ -6439,24 +6439,29 @@ impl KadrixApp {
         } else {
             "Добавьте видеоклип на таймлайн"
         };
-        let source_hint = self.source_preview_error.as_deref().unwrap_or_else(|| {
-            if source_media
-                .as_ref()
-                .is_some_and(|asset| !asset.path.is_file())
-            {
-                "Файл источника недоступен — перепривяжите медиа"
-            } else if source_media.as_ref().is_some_and(|asset| !asset.has_video) {
-                "Выбран аудиофайл — у него нет видеокадра"
-            } else if source_media.is_some() {
-                "Загрузка кадра источника…"
-            } else {
-                "Выберите видео в медиатеке слева"
-            }
-        });
-        let timeline_hint = self
+        let source_hint: String = self
+            .source_preview_error
+            .as_deref()
+            .unwrap_or_else(|| {
+                if source_media
+                    .as_ref()
+                    .is_some_and(|asset| !asset.path.is_file())
+                {
+                    "Файл источника недоступен — перепривяжите медиа"
+                } else if source_media.as_ref().is_some_and(|asset| !asset.has_video) {
+                    "Выбран аудиофайл — у него нет видеокадра"
+                } else if source_media.is_some() {
+                    "Загрузка кадра источника…"
+                } else {
+                    "Выберите видео в медиатеке слева"
+                }
+            })
+            .to_owned();
+        let timeline_hint: String = self
             .timeline_preview_error
             .as_deref()
-            .unwrap_or(timeline_hint);
+            .unwrap_or(timeline_hint)
+            .to_owned();
         // Чёрный кадр в Program не должен маскироваться под норму:
         // - в gap устаревший чёрный кадр (например, после паузы посреди
         //   пустого участка) сбрасываем, чтобы показалась подсказка выше;
@@ -6505,7 +6510,7 @@ impl KadrixApp {
                             PreviewTarget::Source,
                             &source_title,
                             self.source_texture.as_ref(),
-                            source_hint,
+                            &source_hint,
                             None,
                             None,
                         );
@@ -6514,7 +6519,7 @@ impl KadrixApp {
                             PreviewTarget::Timeline,
                             &program_title,
                             self.timeline_texture.as_ref(),
-                            timeline_hint,
+                            &timeline_hint,
                             program_black_overlay,
                             None,
                         );
@@ -6526,7 +6531,7 @@ impl KadrixApp {
                             PreviewTarget::Source,
                             &source_title,
                             self.source_texture.as_ref(),
-                            source_hint,
+                            &source_hint,
                             None,
                             None,
                         ),
@@ -6535,7 +6540,7 @@ impl KadrixApp {
                             PreviewTarget::Timeline,
                             &program_title,
                             self.timeline_texture.as_ref(),
-                            timeline_hint,
+                            &timeline_hint,
                             program_black_overlay,
                             None,
                         ),
@@ -6598,7 +6603,12 @@ impl KadrixApp {
             pan = Vec2::ZERO;
         }
         if response.hovered() && ui.ctx().input(|input| input.modifiers.ctrl) {
-            let scroll = ui.ctx().input(|input| input.raw.scroll_delta.y);
+            let scroll = ui.ctx().input(|input| {
+                input.raw.events.iter().fold(0.0f32, |acc, event| match event {
+                    egui::Event::MouseWheel { delta, .. } => acc + delta.y,
+                    _ => acc,
+                })
+            });
             if scroll != 0.0 {
                 if let Some(cursor) = response.hover_pos() {
                     let factor = (scroll * 0.002).exp();
