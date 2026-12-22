@@ -1447,6 +1447,20 @@ mod tests {
         assert_eq!(RenderProfile::Quality.crf(), 18);
     }
 
+    #[test]
+    fn export_input_seek_splits_source_position() {
+        assert_eq!(export_input_seek(0.0), (0.0, 0.0));
+        assert_eq!(export_input_seek(1.5), (0.0, 1.5));
+        assert_eq!(export_input_seek(EXPORT_SEEK_MARGIN), (0.0, EXPORT_SEEK_MARGIN));
+        assert_eq!(export_input_seek(25.0), (20.0, EXPORT_SEEK_MARGIN));
+        assert_eq!(export_input_seek(-3.0), (0.0, 0.0));
+        for source_in in [0.0, 2.5, 5.0, 5.01, 30.0, 3600.0] {
+            let (seek, trim_start) = export_input_seek(source_in);
+            assert!((seek + trim_start - source_in).abs() < 1e-9);
+            assert!(trim_start <= EXPORT_SEEK_MARGIN);
+        }
+    }
+
     /// Диагностический benchmark экспорта: рендер 5-секундного клипа из
     /// конца 30-секундного файла против клипа с начала того же файла.
     /// Запуск: cargo test --release export_benchmark -- --ignored --nocapture
@@ -1894,6 +1908,35 @@ fn export_progress_fraction(out_time_ms: u64, duration: f64) -> f64 {
     }
 }
 
+/// Запас для точного input-seek при экспорте: ffmpeg с `-ss` перед `-i`
+/// прыгает к ключевому кадру не позже точки и отбрасывает кадры до неё;
+/// точную границу внутри фильтра задаёт trim/atrim с относительным
+/// стартом (метки времени после input-seek начинаются от точки seek).
+const EXPORT_SEEK_MARGIN: f64 = 5.0;
+
+/// Возвращает (позиция input-seek, относительный старт trim) для клипа,
+/// начинающегося в source_in исходника. Для коротких source_in seek не
+/// нужен: (0.0, source_in). Инвариант: seek + trim_start == source_in.
+fn export_input_seek(source_in: f64) -> (f64, f64) {
+    let source_in = source_in.max(0.0);
+    if source_in > EXPORT_SEEK_MARGIN {
+        (source_in - EXPORT_SEEK_MARGIN, EXPORT_SEEK_MARGIN)
+    } else {
+        (0.0, source_in)
+    }
+}
+
+fn push_export_input(args: &mut Vec<String>, path: &Path, source_in: f64) -> f64 {
+    let (seek, trim_start) = export_input_seek(source_in);
+    if seek > 0.0 {
+        args.push("-ss".into());
+        args.push(format!("{seek:.4}"));
+    }
+    args.push("-i".into());
+    args.push(path.to_string_lossy().into_owned());
+    trim_start
+}
+
 pub fn render_mp4(
     clips: &[Clip],
     media: &[Media],
@@ -1978,14 +2021,13 @@ pub fn render_mp4(
             if asset.has_audio {
                 let hidden_input = input_count;
                 input_count += 1;
-                args.push("-i".into());
-                args.push(asset.path.to_string_lossy().into_owned());
+                let audio_trim_start = push_export_input(&mut args, &asset.path, clip.source_in);
                 let effective_volume = if track_audio_audible(tracks, clip.track, video_tracks) {
                     clip.volume
                 } else {
                     0.0
                 };
-                graph.push_str(&format!("[{hidden_input}:a:0]atrim=start={:.4}:duration={:.4},asetpts=PTS-STARTPTS,atempo={:.4},aresample=48000,{EXPORT_STEREO_AUDIO},apad,atrim=duration={:.4},volume={:.4}[{a}];", clip.source_in, clip.duration * clip.speed, clip.speed.clamp(0.5, 2.0), clip.duration, effective_volume));
+                graph.push_str(&format!("[{hidden_input}:a:0]atrim=start={:.4}:duration={:.4},asetpts=PTS-STARTPTS,atempo={:.4},aresample=48000,{EXPORT_STEREO_AUDIO},apad,atrim=duration={:.4},volume={:.4}[{a}];", audio_trim_start, clip.duration * clip.speed, clip.speed.clamp(0.5, 2.0), clip.duration, effective_volume));
             } else {
                 graph.push_str(&format!(
                     "anullsrc=r=48000:cl=stereo,atrim=duration={:.4}[{a}];",
@@ -1999,8 +2041,7 @@ pub fn render_mp4(
         }
         let input_id = input_count;
         input_count += 1;
-        args.push("-i".into());
-        args.push(asset.path.to_string_lossy().into_owned());
+        let trim_start = push_export_input(&mut args, &asset.path, clip.source_in);
         let video_label = format!("v{segment_id}");
         let audio_label = format!("a{segment_id}");
         let framing = if clip.scale > 1.0 {
@@ -2070,7 +2111,7 @@ pub fn render_mp4(
         }
         graph.push_str(&format!(
             "[{input_id}:v:0]trim=start={:.4}:duration={:.4},setpts=(PTS-STARTPTS)/{:.4},scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,{framing}{rotation},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{effect_filter}{transition_filter}{title_filter},fps={fps},format=yuv420p[{video_label}];",
-            clip.source_in, clip.duration * clip.speed, clip.speed, clip.brightness, clip.contrast, clip.saturation
+            trim_start, clip.duration * clip.speed, clip.speed, clip.brightness, clip.contrast, clip.saturation
         ));
         if asset.has_audio {
             let audio_transition = if clip.track == 0 {
@@ -2083,7 +2124,7 @@ pub fn render_mp4(
             } else {
                 0.0
             };
-            graph.push_str(&format!("[{input_id}:a:0]atrim=start={:.4}:duration={:.4},asetpts=PTS-STARTPTS,atempo={:.4},aresample=48000,{EXPORT_STEREO_AUDIO},apad,atrim=duration={:.4},volume={:.4}{audio_transition}[{audio_label}];", clip.source_in, clip.duration * clip.speed, clip.speed.clamp(0.5, 2.0), clip.duration, effective_volume));
+            graph.push_str(&format!("[{input_id}:a:0]atrim=start={:.4}:duration={:.4},asetpts=PTS-STARTPTS,atempo={:.4},aresample=48000,{EXPORT_STEREO_AUDIO},apad,atrim=duration={:.4},volume={:.4}{audio_transition}[{audio_label}];", trim_start, clip.duration * clip.speed, clip.speed.clamp(0.5, 2.0), clip.duration, effective_volume));
         } else {
             graph.push_str(&format!(
                 "anullsrc=r=48000:cl=stereo,atrim=duration={:.4}[{audio_label}];",
@@ -2130,8 +2171,7 @@ pub fn render_mp4(
         let source_duration = visible_duration * speed;
         let input_id = input_count;
         input_count += 1;
-        args.push("-i".into());
-        args.push(asset.path.to_string_lossy().into_owned());
+        let trim_start = push_export_input(&mut args, &asset.path, source_start);
 
         let scale = clip.scale.clamp(0.05, 4.0);
         let scaled_width = ((width as f64 * scale / 2.0).round() as u32 * 2).max(2);
@@ -2181,7 +2221,7 @@ pub fn render_mp4(
         let overlay_label = format!("video_overlay{n}");
         let next_video_label = format!("video_composite{n}");
         graph.push_str(&format!(
-            "[{input_id}:v:0]trim=start={source_start:.4}:duration={source_duration:.4},setpts=(PTS-STARTPTS)/{speed:.4}+{visible_start:.4}/TB,format=rgba,{framing}{rotation},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{effect_filter}{title_filter},fps={fps},format=yuva420p[{overlay_label}];[{video_output_label}][{overlay_label}]overlay=x=0:y=0:eof_action=pass:shortest=0:repeatlast=0:enable='between(t,{visible_start:.4},{visible_end:.4})'[{next_video_label}];",
+            "[{input_id}:v:0]trim=start={trim_start:.4}:duration={source_duration:.4},setpts=(PTS-STARTPTS)/{speed:.4}+{visible_start:.4}/TB,format=rgba,{framing}{rotation},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{effect_filter}{title_filter},fps={fps},format=yuva420p[{overlay_label}];[{video_output_label}][{overlay_label}]overlay=x=0:y=0:eof_action=pass:shortest=0:repeatlast=0:enable='between(t,{visible_start:.4},{visible_end:.4})'[{next_video_label}];",
             clip.brightness, clip.contrast, clip.saturation
         ));
         video_output_label = next_video_label;
@@ -2206,12 +2246,11 @@ pub fn render_mp4(
             .ok_or("Аудиоисточник не найден.")?;
         let input_id = input_count;
         input_count += 1;
-        args.push("-i".into());
-        args.push(asset.path.to_string_lossy().into_owned());
+        let trim_start = push_export_input(&mut args, &asset.path, clip.source_in);
         let label = format!("mix{n}");
         let delay = (clip.start.max(0.0) * 1000.0) as u64;
         let speed = clip.speed.clamp(0.5, 2.0);
-        graph.push_str(&format!("[{input_id}:a:0]atrim=start={:.4}:duration={:.4},asetpts=PTS-STARTPTS,atempo={speed:.4},aresample=48000,{EXPORT_STEREO_AUDIO},volume={:.4},adelay={delay}|{delay},apad,atrim=duration={duration:.4}[{label}];", clip.source_in, clip.duration * clip.speed, clip.volume));
+        graph.push_str(&format!("[{input_id}:a:0]atrim=start={:.4}:duration={:.4},asetpts=PTS-STARTPTS,atempo={speed:.4},aresample=48000,{EXPORT_STEREO_AUDIO},volume={:.4},adelay={delay}|{delay},apad,atrim=duration={duration:.4}[{label}];", trim_start, clip.duration * clip.speed, clip.volume));
         overlay_labels.push(format!("[{label}]"));
     }
 
