@@ -1554,7 +1554,10 @@ mod tests {
     #[test]
     fn export_video_encoder_args_switch_between_x264_and_vaapi() {
         let software = super::export_video_encoder_args(false, RenderProfile::Fast);
-        assert_eq!(software, vec!["libx264", "-preset", "veryfast", "-crf", "22"]);
+        assert_eq!(
+            software,
+            vec!["libx264", "-preset", "veryfast", "-crf", "22"]
+        );
         let vaapi = super::export_video_encoder_args(true, RenderProfile::Fast);
         assert_eq!(vaapi, vec!["h264_vaapi", "-qp", "22"]);
         let vaapi_quality = super::export_video_encoder_args(true, RenderProfile::Quality);
@@ -2380,11 +2383,7 @@ fn push_export_input(args: &mut Vec<String>, path: &Path, source_in: f64) -> f64
 /// У VA-API вместо CRF используется постоянный QP с тем же значением.
 fn export_video_encoder_args(use_vaapi: bool, profile: RenderProfile) -> Vec<String> {
     if use_vaapi {
-        vec![
-            "h264_vaapi".into(),
-            "-qp".into(),
-            profile.crf().to_string(),
-        ]
+        vec!["h264_vaapi".into(), "-qp".into(), profile.crf().to_string()]
     } else {
         vec![
             "libx264".into(),
@@ -2808,7 +2807,9 @@ pub fn render_mp4(
         ));
     }
     let video_map_label = if use_vaapi {
-        graph.push_str(&format!("[{video_output_label}]format=nv12,hwupload[vout];"));
+        graph.push_str(&format!(
+            "[{video_output_label}]format=nv12,hwupload[vout];"
+        ));
         "vout".to_owned()
     } else {
         video_output_label.clone()
