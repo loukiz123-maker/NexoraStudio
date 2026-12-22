@@ -19,6 +19,22 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Install rustfmt
         run: rustup component add rustfmt
+      - name: Show formatting diff (temporary, read-only)
+        run: |
+          cargo fmt --all -- --check > /tmp/fmt.diff 2>&1 || true
+          python3 - <<'PYEOF'
+          lines = open("/tmp/fmt.diff").read().splitlines()
+          chunk = []
+          for line in lines:
+              chunk.append(line)
+              if len(chunk) >= 30:
+                  msg = "\n".join(chunk).replace("%", "%25").replace("\r", "").replace("\n", "%0A")
+                  print("::error title=FMTDIFF::" + msg)
+                  chunk = []
+          if chunk:
+              msg = "\n".join(chunk).replace("%", "%25").replace("\r", "").replace("\n", "%0A")
+              print("::error title=FMTDIFF::" + msg)
+          PYEOF
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Install native GUI build dependencies
