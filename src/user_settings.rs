@@ -55,8 +55,14 @@ pub struct EditorSettings {
     #[serde(default = "default_timeline_height")]
     pub timeline_height: f32,
     /// Cap for one timeline lane in pixels; 0 means "auto" (lanes fill the panel).
+    /// Сохранено для совместимости файлов настроек; таймлайн больше не читает это поле.
     #[serde(default)]
     pub track_height: f32,
+    /// Высоты дорожек таймлайна по типам (Stage 4): видео и аудио отдельно.
+    #[serde(default = "default_video_track_height")]
+    pub video_track_height: f32,
+    #[serde(default = "default_audio_track_height")]
+    pub audio_track_height: f32,
     /// Показывать безопасные зоны (действие 95% / текст 90% / центр) на вьюверах.
     #[serde(default)]
     pub show_safe_zones: bool,
@@ -87,6 +93,8 @@ impl Default for EditorSettings {
             dock_layout_json: None,
             timeline_height: default_timeline_height(),
             track_height: 0.0,
+            video_track_height: default_video_track_height(),
+            audio_track_height: default_audio_track_height(),
             show_safe_zones: false,
             media_width: default_media_width(),
             inspector_width: default_inspector_width(),
@@ -108,6 +116,8 @@ impl EditorSettings {
         self.dock_layout_json = None;
         self.timeline_height = default_timeline_height();
         self.track_height = 0.0;
+        self.video_track_height = default_video_track_height();
+        self.audio_track_height = default_audio_track_height();
         self.show_safe_zones = false;
         self.media_width = default_media_width();
         self.inspector_width = default_inspector_width();
@@ -592,6 +602,12 @@ fn default_swap_side_panels() -> bool {
 fn default_timeline_height() -> f32 {
     270.0
 }
+fn default_video_track_height() -> f32 {
+    72.0
+}
+fn default_audio_track_height() -> f32 {
+    56.0
+}
 fn default_media_width() -> f32 {
     360.0
 }
@@ -845,6 +861,16 @@ mod tests {
         let loaded = load(&path).unwrap();
         let _ = std::fs::remove_file(&path);
         assert_eq!(loaded.track_height, 48.0);
+        // Stage 4: высоты по типам дорожек — легаси-файл получает 72/56.
+        assert_eq!(legacy.video_track_height, 72.0);
+        assert_eq!(legacy.audio_track_height, 56.0);
+        settings.video_track_height = 92.0;
+        settings.audio_track_height = 68.0;
+        save(&path, &settings).unwrap();
+        let loaded = load(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(loaded.video_track_height, 92.0);
+        assert_eq!(loaded.audio_track_height, 68.0);
     }
 
     #[test]
