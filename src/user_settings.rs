@@ -593,16 +593,16 @@ fn default_timeline_height() -> f32 {
     270.0
 }
 fn default_media_width() -> f32 {
-    280.0
+    360.0
 }
 fn default_inspector_width() -> f32 {
-    290.0
+    340.0
 }
 fn default_ui_scale() -> f32 {
     1.0
 }
 fn default_workspace() -> String {
-    "Edit".into()
+    "Montage".into()
 }
 fn default_preset_name() -> String {
     "NexoraStudio".into()
