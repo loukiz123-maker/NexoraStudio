@@ -9946,10 +9946,10 @@ impl KadrixApp {
             .iter()
             .filter(|clip| audible(clip))
             .map(|clip| {
-                let millis =
-                    (media::audible_volume(clip, &self.tracks, self.master_volume) * 1000.0)
-                        .round()
-                        .clamp(0.0, 8000.0) as u32;
+                let millis = (media::audible_volume(clip, &self.tracks, self.master_volume)
+                    * 1000.0)
+                    .round()
+                    .clamp(0.0, 8000.0) as u32;
                 (clip.id, millis)
             })
             .collect();
@@ -9989,8 +9989,7 @@ impl KadrixApp {
 
     fn start_playback_for_cursor(&mut self) {
         let active_clips = self.active_playback_clips(self.playhead);
-        let (video_ids, audio_ids, audio_volumes) =
-            self.playback_clip_signatures(self.playhead);
+        let (video_ids, audio_ids, audio_volumes) = self.playback_clip_signatures(self.playhead);
         let video_changed = video_ids != self.playback_clip_ids;
         let volumes_changed = audio_volumes != self.playback_audio_volumes;
         let audio_changed = audio_ids != self.playback_audio_clip_ids || volumes_changed;
@@ -10084,8 +10083,7 @@ impl KadrixApp {
                 let audio_filter = format!(
                     "atempo={:.3},volume={:.3}{audio_transition}",
                     clip.speed.clamp(0.5, 2.0),
-                    media::audible_volume(&clip, &self.tracks, self.master_volume)
-                        .clamp(0.0, 8.0)
+                    media::audible_volume(&clip, &self.tracks, self.master_volume).clamp(0.0, 8.0)
                 );
                 match Command::new("ffplay")
                     .args([
