@@ -1891,6 +1891,47 @@ fn platform_export_preset(
         .and_then(|index| PLATFORM_EXPORT_PRESETS.get(index).copied())
 }
 
+/// Снимок параметров рендера одного задания очереди экспорта: клипы и
+/// медиа заморожены в момент добавления задания в очередь, поэтому
+/// правки после постановки в очередь на задание не влияют.
+#[derive(Clone)]
+struct ExportRequest {
+    clips: Vec<Clip>,
+    assets: Vec<Media>,
+    width: u32,
+    height: u32,
+    fps: u32,
+    video_tracks: usize,
+    audio_tracks: usize,
+    tracks: Vec<TrackControl>,
+    master_volume: f64,
+    profile: media::RenderProfile,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum ExportJobStatus {
+    Pending,
+    Rendering,
+    Done,
+    Failed(String),
+    Canceled,
+}
+
+struct ExportQueueItem {
+    path: PathBuf,
+    label: String,
+    status: ExportJobStatus,
+    request: ExportRequest,
+}
+
+/// Индекс первого ожидающего задания очереди. `pump_export_queue`
+/// запускает его после завершения текущего рендера.
+fn next_pending_export_job(statuses: &[ExportJobStatus]) -> Option<usize> {
+    statuses
+        .iter()
+        .position(|status| *status == ExportJobStatus::Pending)
+}
+
 /// Прошедшее время рендера текстом (без выдуманных ETA).
 fn format_export_elapsed(seconds: f64) -> String {
     let total = seconds.max(0.0) as u64;
@@ -2015,6 +2056,8 @@ struct KadrixApp {
     exporting: bool,
     export_choosing: bool,
     pending_export_path: Option<PathBuf>,
+    export_queue: Vec<ExportQueueItem>,
+    export_choose_for_queue: bool,
     last_export_path: Option<PathBuf>,
     snapping: bool,
     zoom: f32,
@@ -2362,6 +2405,8 @@ impl Default for KadrixApp {
             exporting: false,
             export_choosing: false,
             pending_export_path: None,
+            export_queue: Vec::new(),
+            export_choose_for_queue: false,
             last_export_path: None,
             snapping: true,
             zoom: 1.0,
@@ -3178,6 +3223,7 @@ impl KadrixApp {
                 }
                 AppEvent::ExportPathSelected(path) => {
                     self.export_choosing = false;
+                    self.export_choose_for_queue = false;
                     if let Some(path) = path {
                         if path.is_dir() {
                             self.status = "Выберите имя файла, а не папку.".into();
@@ -3225,11 +3271,24 @@ impl KadrixApp {
                     self.export_started_at = None;
                     self.export_cancel.store(false, Ordering::Release);
                     self.last_export_path = output_path;
+                    let job_status = match &result {
+                        Ok(_) => ExportJobStatus::Done,
+                        Err(error) if error.contains("отмен") => ExportJobStatus::Canceled,
+                        Err(error) => ExportJobStatus::Failed(error.clone()),
+                    };
+                    if let Some(item) = self
+                        .export_queue
+                        .iter_mut()
+                        .find(|item| item.status == ExportJobStatus::Rendering)
+                    {
+                        item.status = job_status;
+                    }
                     self.status = match result {
                         Ok(message) => message,
                         Err(error) if error.contains("отмен") => error,
                         Err(error) => format!("Ошибка экспорта: {error}"),
                     };
+                    self.pump_export_queue();
                 }
             }
         }
@@ -6819,6 +6878,19 @@ impl KadrixApp {
                     )
                     .clicked()
                 {
+                    self.export_choose_for_queue = false;
+                    self.choose_export();
+                }
+                if ui
+                    .add_enabled(
+                        !self.export_choosing
+                            && self.pending_export_path.is_none()
+                            && has_video,
+                        egui::Button::new("Добавить в очередь экспорта"),
+                    )
+                    .clicked()
+                {
+                    self.export_choose_for_queue = true;
                     self.choose_export();
                 }
                 if self.export_choosing {
@@ -6861,6 +6933,66 @@ impl KadrixApp {
                     ui.label("Добавьте доступный видеоклип на дорожку V1–V3.");
                 }
             });
+        if !self.export_queue.is_empty() {
+            egui::CollapsingHeader::new(egui::RichText::new("Очередь экспорта").strong())
+                .default_open(true)
+                .show(ui, |ui| {
+                    let items: Vec<(usize, String, String, ExportJobStatus)> = self
+                        .export_queue
+                        .iter()
+                        .enumerate()
+                        .map(|(index, item)| {
+                            let name = item
+                                .path
+                                .file_name()
+                                .map(|name| name.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| item.path.display().to_string());
+                            (index, name, item.label.clone(), item.status.clone())
+                        })
+                        .collect();
+                    let rendering_fraction = if self.exporting {
+                        self.export_progress
+                            .lock()
+                            .map(|progress| *progress)
+                            .unwrap_or(0.0)
+                    } else {
+                        0.0
+                    };
+                    for (index, name, label, status) in items {
+                        let status_text = match &status {
+                            ExportJobStatus::Pending => "ожидает".to_owned(),
+                            ExportJobStatus::Rendering => {
+                                format!("рендерится ({:.0}%)", rendering_fraction * 100.0)
+                            }
+                            ExportJobStatus::Done => "готов".to_owned(),
+                            ExportJobStatus::Canceled => "отменён".to_owned(),
+                            ExportJobStatus::Failed(error) => format!("ошибка: {error}"),
+                        };
+                        ui.horizontal(|ui| {
+                            ui.label(format!("{status_text} · {name} · {label}"));
+                            if status == ExportJobStatus::Pending && ui.button("Убрать").clicked()
+                            {
+                                self.export_queue.remove(index);
+                                self.status = format!("Задание убрано из очереди: {name}");
+                            }
+                        });
+                    }
+                    let has_finished = self.export_queue.iter().any(|item| {
+                        !matches!(
+                            item.status,
+                            ExportJobStatus::Pending | ExportJobStatus::Rendering
+                        )
+                    });
+                    if has_finished && ui.button("Очистить завершённые").clicked() {
+                        self.export_queue.retain(|item| {
+                            matches!(
+                                item.status,
+                                ExportJobStatus::Pending | ExportJobStatus::Rendering
+                            )
+                        });
+                    }
+                });
+        }
         egui::CollapsingHeader::new(egui::RichText::new("Результат").strong())
             .default_open(true)
             .show(ui, |ui| {
@@ -10231,7 +10363,10 @@ impl KadrixApp {
     }
 
     fn choose_export(&mut self) {
-        if self.exporting || self.export_choosing || self.pending_export_path.is_some() {
+        if (self.exporting && !self.export_choose_for_queue)
+            || self.export_choosing
+            || self.pending_export_path.is_some()
+        {
             return;
         }
         if !self.has_exportable_video() {
@@ -10286,14 +10421,57 @@ impl KadrixApp {
         }
     }
 
-    fn start_export_to(&mut self, path: PathBuf) {
-        if self.exporting {
-            return;
-        }
+    /// Добавить задание в очередь экспорта со снимком текущих параметров.
+    /// Если рендер сейчас не выполняется, задание запускается сразу.
+    fn enqueue_export(&mut self, path: PathBuf) {
         if path.is_dir() {
             self.status = "Не удалось начать экспорт: выбрана папка вместо файла.".into();
             return;
         }
+        let (width, height) = export_dimensions(self.export_preset, (self.width, self.height));
+        let request = ExportRequest {
+            clips: self.clips.clone(),
+            assets: self.media.clone(),
+            width,
+            height,
+            fps: self.fps,
+            video_tracks: self.video_tracks,
+            audio_tracks: self.audio_tracks,
+            tracks: self.tracks.clone(),
+            master_volume: self.master_volume,
+            profile: self.render_profile,
+        };
+        let label = format!("{width}×{height} · {}", self.render_profile.label());
+        let file_name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.display().to_string());
+        self.export_queue.push(ExportQueueItem {
+            path,
+            label,
+            status: ExportJobStatus::Pending,
+            request,
+        });
+        self.status = format!("Добавлено в очередь экспорта: {file_name}");
+        self.pump_export_queue();
+    }
+
+    /// Запустить первое ожидающее задание очереди, если рендер свободен.
+    fn pump_export_queue(&mut self) {
+        if self.exporting {
+            return;
+        }
+        let statuses: Vec<ExportJobStatus> = self
+            .export_queue
+            .iter()
+            .map(|item| item.status.clone())
+            .collect();
+        let Some(index) = next_pending_export_job(&statuses) else {
+            return;
+        };
+        let path = self.export_queue[index].path.clone();
+        let request = self.export_queue[index].request.clone();
+        self.export_queue[index].status = ExportJobStatus::Rendering;
         self.exporting = true;
         self.export_started_at = Some(Instant::now());
         self.last_export_path = None;
@@ -10302,15 +10480,6 @@ impl KadrixApp {
             *progress = 0.0;
         }
         self.status = "Подготовка MP4-экспорта…".into();
-        let clips = self.clips.clone();
-        let assets = self.media.clone();
-        let (width, height) = export_dimensions(self.export_preset, (self.width, self.height));
-        let fps = self.fps;
-        let render_profile = self.render_profile;
-        let video_tracks = self.video_tracks;
-        let audio_tracks = self.audio_tracks;
-        let tracks = self.tracks.clone();
-        let master_volume = self.master_volume;
         let tx = self.events_tx.clone();
         let repaint = self.repaint_context.clone();
         let process_slot = self.export_process.clone();
@@ -10327,16 +10496,16 @@ impl KadrixApp {
                     }
                 });
             let result = media::render_mp4(
-                &clips,
-                &assets,
-                width,
-                height,
-                fps,
-                video_tracks,
-                audio_tracks,
-                &tracks,
-                master_volume,
-                render_profile,
+                &request.clips,
+                &request.assets,
+                request.width,
+                request.height,
+                request.fps,
+                request.video_tracks,
+                request.audio_tracks,
+                &request.tracks,
+                request.master_volume,
+                request.profile,
                 &path,
                 process_slot,
                 cancel,
@@ -10347,6 +10516,10 @@ impl KadrixApp {
             wake_gui(&repaint);
         });
         self.export_worker = Some(worker);
+    }
+
+    fn start_export_to(&mut self, path: PathBuf) {
+        self.enqueue_export(path);
     }
 
     fn shortcut_pressed(&self, ctx: &egui::Context, command: &str) -> bool {
@@ -14071,6 +14244,21 @@ mod project_tests {
         }
         let (_, dims, _) = super::platform_export_preset(1).unwrap();
         assert_eq!(dims, (1920, 1080));
+    }
+
+    #[test]
+    fn next_pending_export_job_finds_first_waiting() {
+        use super::ExportJobStatus::{Canceled, Done, Failed, Pending, Rendering};
+        assert_eq!(super::next_pending_export_job(&[]), None);
+        assert_eq!(
+            super::next_pending_export_job(&[Done, Failed("x".into())]),
+            None
+        );
+        assert_eq!(super::next_pending_export_job(&[Pending, Done]), Some(0));
+        assert_eq!(
+            super::next_pending_export_job(&[Done, Rendering, Pending, Canceled]),
+            Some(2)
+        );
     }
 
     #[test]
