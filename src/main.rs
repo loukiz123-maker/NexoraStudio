@@ -6604,10 +6604,14 @@ impl KadrixApp {
         }
         if response.hovered() && ui.ctx().input(|input| input.modifiers.ctrl) {
             let scroll = ui.ctx().input(|input| {
-                input.raw.events.iter().fold(0.0f32, |acc, event| match event {
-                    egui::Event::MouseWheel { delta, .. } => acc + delta.y,
-                    _ => acc,
-                })
+                input
+                    .raw
+                    .events
+                    .iter()
+                    .fold(0.0f32, |acc, event| match event {
+                        egui::Event::MouseWheel { delta, .. } => acc + delta.y,
+                        _ => acc,
+                    })
             });
             if scroll != 0.0 {
                 if let Some(cursor) = response.hover_pos() {
