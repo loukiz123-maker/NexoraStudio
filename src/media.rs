@@ -1803,6 +1803,7 @@ mod tests {
 
     #[test]
     fn audible_volume_multiplies_clip_track_and_master() {
+        use super::audible_volume;
         let mut clip = test_clip(1, 1, 0.0, 7);
         clip.volume = 0.5;
         let tracks = vec![
