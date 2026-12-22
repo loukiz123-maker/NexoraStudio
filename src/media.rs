@@ -514,6 +514,69 @@ pub fn still_image_target_size(src_width: u32, src_height: u32) -> (u32, u32) {
     (tw, th)
 }
 
+/// Эталонный канвас трансформации клипа: сохранённые значения «Смещение
+/// X/Y» — пиксели именно этого канваса. При рендере на канвасе другого
+/// размера смещение масштабируется пропорционально, поэтому превью
+/// (640x360) и экспорт (размер проекта) совпадают геометрически.
+pub const TRANSFORM_REFERENCE_WIDTH: f64 = FRAME_WIDTH as f64;
+pub const TRANSFORM_REFERENCE_HEIGHT: f64 = FRAME_HEIGHT as f64;
+
+/// Смещение трансформации в пикселях целевого канваса.
+pub fn transform_offset_px(value: f64, canvas_span: f64, reference_span: f64) -> f64 {
+    if reference_span <= 0.0 {
+        return 0.0;
+    }
+    value * canvas_span / reference_span
+}
+
+/// Начало канвасного окна в padded-координатах [`transform_block`]: слой
+/// лежит в padded-кадре со смещением (canvas_w, canvas_h), окно
+/// центрировано на слое и сдвинуто на (−offset_x, −offset_y).
+pub fn transform_crop_origin(
+    canvas_w: f64,
+    canvas_h: f64,
+    layer_w: f64,
+    layer_h: f64,
+    offset_x: f64,
+    offset_y: f64,
+) -> (f64, f64) {
+    (
+        canvas_w + (layer_w - canvas_w) / 2.0 - offset_x,
+        canvas_h + (layer_h - canvas_h) / 2.0 - offset_y,
+    )
+}
+
+/// Фильтр трансформации: паддинг слоя в большой кадр (запас по одному
+/// канвасу с каждой стороны), поворот вокруг центра слоя и вырезание
+/// канвасного окна, сдвинутого на (−offset_x, −offset_y) пикселей.
+/// Слой перед этим НЕ обрезан до канваса: запас масштаба (scale > 1)
+/// сохраняется, поэтому малые сдвиги не открывают пустоту по краям;
+/// пустота возможна только когда сдвиг превышает запас слоя. Размеры
+/// слоя неизвестны статически (соотношение сторон источника), поэтому
+/// центрирование окна выражено через in_w/in_h padded-кадра.
+fn transform_block(
+    canvas_w: u32,
+    canvas_h: u32,
+    rotation_deg: f64,
+    offset_x: f64,
+    offset_y: f64,
+) -> String {
+    format!(
+        ",pad=iw+{}:ih+{}:{}:{}:color=black@0,rotate={:.5}*PI/180:ow=iw:oh=ih:c=black@0,crop={}:{}:in_w/2-{:.2}-({:.2}):in_h/2-{:.2}-({:.2})",
+        canvas_w * 2,
+        canvas_h * 2,
+        canvas_w,
+        canvas_h,
+        rotation_deg,
+        canvas_w,
+        canvas_h,
+        canvas_w as f64 / 2.0,
+        offset_x,
+        canvas_h as f64 / 2.0,
+        offset_y,
+    )
+}
+
 /// Первый кадр статичного изображения, уменьшенный до 1280x720 (RGBA).
 pub fn decode_still_image(
     path: &Path,
@@ -1032,18 +1095,25 @@ pub fn compose_preview_frame(layers: &[PreviewLayer]) -> Result<Vec<u8>, String>
         let scale = layer.clip.scale.clamp(0.05, 4.0);
         let scaled_width = ((FRAME_WIDTH as f64 * scale / 2.0).round() as usize * 2).max(2);
         let scaled_height = ((FRAME_HEIGHT as f64 * scale / 2.0).round() as usize * 2).max(2);
-        let framing = if scale > 1.0 {
+        let has_transform = layer.clip.rotation.abs() > 0.01
+            || layer.clip.transform_x.abs() > 0.01
+            || layer.clip.transform_y.abs() > 0.01;
+        let framing = if has_transform {
+            let mode = if scale > 1.0 { "increase" } else { "decrease" };
+            format!("scale={scaled_width}:{scaled_height}:force_original_aspect_ratio={mode}")
+        } else if scale > 1.0 {
             format!("scale={scaled_width}:{scaled_height}:force_original_aspect_ratio=increase,crop={FRAME_WIDTH}:{FRAME_HEIGHT}")
         } else {
             format!("scale={scaled_width}:{scaled_height}:force_original_aspect_ratio=decrease,pad={FRAME_WIDTH}:{FRAME_HEIGHT}:(ow-iw)/2:(oh-ih)/2:color=black@0")
         };
-        let rotation = if layer.clip.rotation.abs() > 0.01
-            || layer.clip.transform_x.abs() > 0.01
-            || layer.clip.transform_y.abs() > 0.01
-        {
-            let offset_x = layer.clip.transform_x * FRAME_WIDTH as f64 / 100.0;
-            let offset_y = layer.clip.transform_y * FRAME_HEIGHT as f64 / 100.0;
-            format!(",pad={}:{}:{}:{}:color=black@0,rotate={:.5}*PI/180:ow={}:oh={}:c=black@0,crop={FRAME_WIDTH}:{FRAME_HEIGHT}:{:.2}:{:.2}", FRAME_WIDTH * 3, FRAME_HEIGHT * 3, FRAME_WIDTH, FRAME_HEIGHT, layer.clip.rotation, FRAME_WIDTH * 3, FRAME_HEIGHT * 3, FRAME_WIDTH as f64 - offset_x, FRAME_HEIGHT as f64 - offset_y)
+        let rotation = if has_transform {
+            transform_block(
+                FRAME_WIDTH as u32,
+                FRAME_HEIGHT as u32,
+                layer.clip.rotation,
+                layer.clip.transform_x,
+                layer.clip.transform_y,
+            )
         } else {
             String::new()
         };
@@ -1173,16 +1243,28 @@ pub fn start_playback_decoder(
             let scaled_width = ((FRAME_WIDTH as f64 * layer.clip.scale.clamp(0.05, 4.0) / 2.0).round() as usize * 2).max(2);
             let scaled_height = ((FRAME_HEIGHT as f64 * layer.clip.scale.clamp(0.05, 4.0) / 2.0).round() as usize * 2).max(2);
             let scale = layer.clip.scale.clamp(0.05, 4.0);
-            let framing = if scale > 1.0 {
+            let has_transform = layer.clip.rotation.abs() > 0.01
+                || layer.clip.transform_x.abs() > 0.01
+                || layer.clip.transform_y.abs() > 0.01;
+            let framing = if has_transform {
+                let mode = if scale > 1.0 { "increase" } else { "decrease" };
+                format!("scale={scaled_width}:{scaled_height}:force_original_aspect_ratio={mode}")
+            } else if scale > 1.0 {
                 format!("scale={scaled_width}:{scaled_height}:force_original_aspect_ratio=increase,crop={FRAME_WIDTH}:{FRAME_HEIGHT}")
             } else {
                 format!("scale={scaled_width}:{scaled_height}:force_original_aspect_ratio=decrease,pad={FRAME_WIDTH}:{FRAME_HEIGHT}:(ow-iw)/2:(oh-ih)/2:color=black@0")
             };
-            let rotation = if layer.clip.rotation.abs() > 0.01 || layer.clip.transform_x.abs() > 0.01 || layer.clip.transform_y.abs() > 0.01 {
-                let offset_x = layer.clip.transform_x * FRAME_WIDTH as f64 / 100.0;
-                let offset_y = layer.clip.transform_y * FRAME_HEIGHT as f64 / 100.0;
-                format!(",pad={}:{}:{}:{}:color=black@0,rotate={:.5}*PI/180:ow={}:oh={}:c=black@0,crop={FRAME_WIDTH}:{FRAME_HEIGHT}:{:.2}:{:.2}", FRAME_WIDTH * 3, FRAME_HEIGHT * 3, FRAME_WIDTH, FRAME_HEIGHT, layer.clip.rotation, FRAME_WIDTH * 3, FRAME_HEIGHT * 3, FRAME_WIDTH as f64 - offset_x, FRAME_HEIGHT as f64 - offset_y)
-            } else { String::new() };
+            let rotation = if has_transform {
+                transform_block(
+                    FRAME_WIDTH as u32,
+                    FRAME_HEIGHT as u32,
+                    layer.clip.rotation,
+                    layer.clip.transform_x,
+                    layer.clip.transform_y,
+                )
+            } else {
+                String::new()
+            };
             let balance = format!(
                 "colorbalance=rs={:.4}:gs={:.4}:bs={:.4}:rm={:.4}:gm={:.4}:bm={:.4}:rh={:.4}:gh={:.4}:bh={:.4}",
                 layer.clip.lift[0], layer.clip.lift[1], layer.clip.lift[2], layer.clip.gamma[0], layer.clip.gamma[1], layer.clip.gamma[2], layer.clip.gain[0], layer.clip.gain[1], layer.clip.gain[2]
@@ -1875,6 +1957,148 @@ mod tests {
     }
 
     #[test]
+    fn transform_offset_px_scales_from_reference_canvas() {
+        use super::transform_offset_px;
+        // Превью-канвас — эталон: значение проходит как есть.
+        assert_eq!(transform_offset_px(-50.0, 640.0, 640.0), -50.0);
+        assert_eq!(transform_offset_px(-50.0, 360.0, 360.0), -50.0);
+        // Экспорт 1920x1080: те же относительные −50 px эталона.
+        assert_eq!(transform_offset_px(-50.0, 1920.0, 640.0), -150.0);
+        assert_eq!(transform_offset_px(-50.0, 1080.0, 360.0), -150.0);
+        assert_eq!(transform_offset_px(0.0, 1920.0, 640.0), 0.0);
+        assert_eq!(transform_offset_px(100.0, 640.0, 0.0), 0.0);
+    }
+
+    #[test]
+    fn transform_window_covers_canvas_within_zoom_margin() {
+        use super::transform_crop_origin;
+        // Канвас превью 640x360, scale 1.25: слой 800x450, запас по X — 80 px.
+        // Сдвиг −50 px целиком внутри запаса: окно покрыто слоем полностью.
+        let (ox, oy) = transform_crop_origin(640.0, 360.0, 800.0, 450.0, -50.0, 0.0);
+        assert_eq!((ox, oy), (770.0, 405.0));
+        assert!(ox >= 640.0 && ox + 640.0 <= 640.0 + 800.0);
+        assert!(oy >= 360.0 && oy + 360.0 <= 360.0 + 450.0);
+        // Сдвиг больше запаса (старая процентная ошибка давала −320 px при
+        // −50%): справа законно появляется пустота трансформации.
+        let (ox_far, _) = transform_crop_origin(640.0, 360.0, 800.0, 450.0, -320.0, 0.0);
+        assert!(ox_far + 640.0 > 640.0 + 800.0);
+        // Без масштаба любой сдвиг открывает край ровно на величину сдвига.
+        let (ox_plain, _) = transform_crop_origin(640.0, 360.0, 640.0, 360.0, -50.0, 0.0);
+        assert_eq!(ox_plain + 640.0 - (640.0 + 640.0), 50.0);
+    }
+
+    #[test]
+    fn synthetic_preview_transform_keeps_full_frame() {
+        let ffmpeg_ok = std::process::Command::new("ffmpeg")
+            .arg("-version")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success());
+        if !ffmpeg_ok {
+            eprintln!("ffmpeg unavailable, synthetic preview test skipped");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!(
+            "nexora-synth-preview-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("red.mp4");
+        let generated = std::process::Command::new("ffmpeg")
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=red:s=1280x720:r=25:d=1",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-crf",
+                "12",
+                "-pix_fmt",
+                "yuv420p",
+            ])
+            .arg(&source)
+            .status()
+            .unwrap();
+        assert!(generated.success(), "lavfi red source generation failed");
+        let make_clip = |transform_x: f64, scale: f64| Clip {
+            id: 1,
+            media_id: 1,
+            track: 0,
+            start: 0.0,
+            source_in: 0.0,
+            duration: 1.0,
+            speed: 1.0,
+            volume: 1.0,
+            opacity: 1.0,
+            scale,
+            transform_x,
+            transform_y: 0.0,
+            rotation: 0.0,
+            brightness: 0.0,
+            contrast: 1.0,
+            saturation: 1.0,
+            effect: EffectPreset::None,
+            effect_intensity: 1.0,
+            lift: [0.0; 3],
+            gamma: [0.0; 3],
+            gain: [0.0; 3],
+            title: String::new(),
+            title_size: 64,
+            transition_in: false,
+            transition_duration: 0.5,
+            link_group: None,
+        };
+        let layer = |clip: Clip| super::PreviewLayer {
+            path: source.clone(),
+            source_at: 0.0,
+            clip,
+            transition_gain: 1.0,
+            fade_in: 0.0,
+            fade_out: 0.0,
+            elapsed: 0.0,
+        };
+        let pixel = |frame: &[u8], x: usize, y: usize| {
+            let i = (y * FRAME_WIDTH + x) * 4;
+            (frame[i], frame[i + 1], frame[i + 2], frame[i + 3])
+        };
+        let assert_red = |frame: &[u8], x: usize, y: usize, ctx: &str| {
+            let (r, g, b, a) = pixel(frame, x, y);
+            assert!(
+                a > 200 && r > 150 && g < 100 && b < 100,
+                "{ctx}: pixel {x},{y} = r{r} g{g} b{b} a{a}"
+            );
+        };
+        // Прямой декод источника: края кадра красные (сам источник исправен).
+        let direct = super::decode_frame(&source, 0.0).unwrap();
+        assert_red(&direct, 637, 180, "decode_frame right edge");
+        // Регрессия скриншота: scale 1.25, X −50 px — весь кадр красный,
+        // включая правый и нижний края (запас масштаба это покрывает).
+        let frame = super::compose_preview_frame(&[layer(make_clip(-50.0, 1.25))]).unwrap();
+        assert_eq!(frame.len(), FRAME_WIDTH * FRAME_HEIGHT * 4);
+        for (x, y) in [(2, 180), (320, 180), (637, 180), (320, 2), (320, 357)] {
+            assert_red(&frame, x, y, "transformed preview");
+        }
+        // Сдвиг за пределы запаса масштаба: справа пустота трансформации —
+        // чёрный цвет, и тест её видит (контроль чувствительности проверки).
+        let shifted = super::compose_preview_frame(&[layer(make_clip(-640.0, 1.25))]).unwrap();
+        let (r, g, b, _) = pixel(&shifted, 637, 180);
+        assert!(
+            r < 40 && g < 40 && b < 40,
+            "expected transform void at right edge, got r{r} g{g} b{b}"
+        );
+        assert_red(&shifted, 2, 180, "shifted preview left edge");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn export_audio_format_forces_stereo_48000() {
         assert_eq!(
             super::EXPORT_STEREO_AUDIO,
@@ -2232,18 +2456,35 @@ pub fn render_mp4(
         let trim_start = push_export_input(&mut args, &asset.path, clip.source_in);
         let video_label = format!("v{segment_id}");
         let audio_label = format!("a{segment_id}");
-        let framing = if clip.scale > 1.0 {
+        let has_transform = clip.rotation.abs() > 0.01
+            || clip.transform_x.abs() > 0.01
+            || clip.transform_y.abs() > 0.01;
+        let framing = if has_transform {
+            format!(
+                "scale=trunc(iw*{:.4}/2)*2:trunc(ih*{:.4}/2)*2",
+                clip.scale, clip.scale
+            )
+        } else if clip.scale > 1.0 {
             format!("scale=trunc(iw*{:.4}/2)*2:trunc(ih*{:.4}/2)*2,crop={width}:{height}:(iw-ow)/2:(ih-oh)/2", clip.scale, clip.scale)
         } else {
             format!("scale=trunc(iw*{:.4}/2)*2:trunc(ih*{:.4}/2)*2,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2", clip.scale, clip.scale)
         };
-        let rotation = if clip.rotation.abs() > 0.01
-            || clip.transform_x.abs() > 0.01
-            || clip.transform_y.abs() > 0.01
-        {
-            let offset_x = clip.transform_x * width as f64 / 100.0;
-            let offset_y = clip.transform_y * height as f64 / 100.0;
-            format!(",pad={}:{}:{}:{}:black,rotate={:.5}*PI/180:ow={}:oh={}:c=black@0,crop={}:{}:{:.2}:{:.2}", width * 3, height * 3, width, height, clip.rotation, width * 3, height * 3, width, height, width as f64 - offset_x, height as f64 - offset_y)
+        let rotation = if has_transform {
+            transform_block(
+                width,
+                height,
+                clip.rotation,
+                transform_offset_px(
+                    clip.transform_x,
+                    width as f64,
+                    TRANSFORM_REFERENCE_WIDTH,
+                ),
+                transform_offset_px(
+                    clip.transform_y,
+                    height as f64,
+                    TRANSFORM_REFERENCE_HEIGHT,
+                ),
+            )
         } else {
             String::new()
         };
@@ -2373,7 +2614,13 @@ pub fn render_mp4(
         let scale = clip.scale.clamp(0.05, 4.0);
         let scaled_width = ((width as f64 * scale / 2.0).round() as u32 * 2).max(2);
         let scaled_height = ((height as f64 * scale / 2.0).round() as u32 * 2).max(2);
-        let framing = if scale > 1.0 {
+        let has_transform = clip.rotation.abs() > 0.01
+            || clip.transform_x.abs() > 0.01
+            || clip.transform_y.abs() > 0.01;
+        let framing = if has_transform {
+            let mode = if scale > 1.0 { "increase" } else { "decrease" };
+            format!("scale={scaled_width}:{scaled_height}:force_original_aspect_ratio={mode}")
+        } else if scale > 1.0 {
             format!("scale={scaled_width}:{scaled_height}:force_original_aspect_ratio=increase,crop={width}:{height}")
         } else {
             format!("scale={scaled_width}:{scaled_height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black@0")
@@ -2382,13 +2629,22 @@ pub fn render_mp4(
             "colorbalance=rs={:.4}:gs={:.4}:bs={:.4}:rm={:.4}:gm={:.4}:bm={:.4}:rh={:.4}:gh={:.4}:bh={:.4}",
             clip.lift[0], clip.lift[1], clip.lift[2], clip.gamma[0], clip.gamma[1], clip.gamma[2], clip.gain[0], clip.gain[1], clip.gain[2]
         );
-        let rotation = if clip.rotation.abs() > 0.01
-            || clip.transform_x.abs() > 0.01
-            || clip.transform_y.abs() > 0.01
-        {
-            let offset_x = clip.transform_x * width as f64 / 100.0;
-            let offset_y = clip.transform_y * height as f64 / 100.0;
-            format!(",pad={}:{}:{}:{}:color=black@0,rotate={:.5}*PI/180:ow={}:oh={}:c=black@0,crop={}:{}:{:.2}:{:.2}", width * 3, height * 3, width, height, clip.rotation, width * 3, height * 3, width, height, width as f64 - offset_x, height as f64 - offset_y)
+        let rotation = if has_transform {
+            transform_block(
+                width,
+                height,
+                clip.rotation,
+                transform_offset_px(
+                    clip.transform_x,
+                    width as f64,
+                    TRANSFORM_REFERENCE_WIDTH,
+                ),
+                transform_offset_px(
+                    clip.transform_y,
+                    height as f64,
+                    TRANSFORM_REFERENCE_HEIGHT,
+                ),
+            )
         } else {
             String::new()
         };

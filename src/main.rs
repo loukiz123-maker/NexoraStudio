@@ -515,6 +515,92 @@ fn added_media_clips(
     clips
 }
 
+/// Восстанавливает отсутствующие связанные аудиоклипы при загрузке проекта.
+///
+/// Видеоклип на аудиовидеофайле без аудиопары — след старых сборок (добавление
+/// одним видеоклипом) или добавления при отсутствии аудиодорожек. Для таких
+/// клипов создаётся связанный синхронный аудиоклип на первой аудиодорожке —
+/// ровно та пара, которую `added_media_clips` создаёт при обычном добавлении:
+/// видео приглушается (volume = 0), оба получают общую группу связи.
+///
+/// Намеренные состояния не трогаются: «Убрать аудио» оставляет volume = 0 у
+/// видеоклипа, поэтому такие клипы пропускаются; существующий синхронный
+/// аудиоклип (например, после «Разорвать связь») тоже пропускается — дубль
+/// не создаётся. Заблокированные дорожки и занятый диапазон A1 пропускаются
+/// молча. Существующие клипы попарно не связываются: угадывание связей
+/// между чужими клипами при загрузке запрещено, здесь создаётся только
+/// отсутствующий партнёр. Возвращает число восстановленных пар.
+fn restore_missing_audio_partners(
+    clips: &mut Vec<Clip>,
+    media: &[Media],
+    video_tracks: usize,
+    audio_tracks: usize,
+    tracks: &[TrackControl],
+    next_id: &mut u64,
+) -> usize {
+    if audio_tracks == 0 || video_tracks == 0 {
+        return 0;
+    }
+    let first_audio_track = video_tracks;
+    if track_is_locked(tracks, first_audio_track) {
+        return 0;
+    }
+    let candidates: Vec<usize> = clips
+        .iter()
+        .enumerate()
+        .filter(|(_, clip)| clip.track < video_tracks)
+        .map(|(index, _)| index)
+        .collect();
+    let mut restored = 0usize;
+    for index in candidates {
+        let clip = clips[index].clone();
+        let Some(asset) = media.iter().find(|asset| asset.id == clip.media_id) else {
+            continue;
+        };
+        if !asset.has_video || !asset.has_audio || asset.is_image {
+            continue;
+        }
+        if clip.volume <= 0.0 || track_is_locked(tracks, clip.track) {
+            continue;
+        }
+        match linked_partner_lookup(clips, &clip, video_tracks) {
+            PartnerLookup::None => {}
+            PartnerLookup::One(_) | PartnerLookup::Ambiguous => continue,
+        }
+        let has_synchronous_audio = clips.iter().any(|candidate| {
+            candidate.track >= video_tracks
+                && candidate.media_id == clip.media_id
+                && (candidate.start - clip.start).abs() < 1e-6
+                && (candidate.duration - clip.duration).abs() < 1e-6
+                && (candidate.source_in - clip.source_in).abs() < 1e-6
+                && (candidate.speed - clip.speed).abs() < 1e-6
+        });
+        if has_synchronous_audio {
+            continue;
+        }
+        let end = clip.end();
+        let first_audio_occupied = clips.iter().any(|candidate| {
+            candidate.track == first_audio_track
+                && candidate.start < end - 1e-6
+                && candidate.end() > clip.start + 1e-6
+        });
+        if first_audio_occupied {
+            continue;
+        }
+        let mut audio = clip.clone();
+        audio.id = *next_id;
+        *next_id = next_id.saturating_add(1);
+        audio.track = first_audio_track;
+        audio.volume = 1.0;
+        audio.link_group = Some(clip.id);
+        clips[index].volume = 0.0;
+        clips[index].link_group = Some(clip.id);
+        clips.push(audio);
+        restored += 1;
+    }
+    restored
+}
+
 /// Состояние поиска партнёра по группе связи.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PartnerLookup {
@@ -2755,10 +2841,25 @@ impl KadrixApp {
                                     .max()
                                     .unwrap_or(0)
                                     .saturating_add(1);
-                                // Загрузка НЕ связывает клипы автоматически: без явного
-                                // link_group клипы остаются несвязанными, проект не
-                                // помечается изменённым. Только предупреждаем о
-                                // повреждённых группах в статус-строке ниже.
+                                // Загрузка не связывает существующие клипы угадыванием:
+                                // без явного link_group пары между чужими клипами не
+                                // создаются. Узкое исключение — восстановление
+                                // отсутствующего аудиоклипа у видео со звуком
+                                // (см. restore_missing_audio_partners); после него
+                                // проект помечается изменённым. О повреждённых
+                                // группах по-прежнему предупреждаем в статусе ниже.
+                                let restored_audio_partners =
+                                    restore_missing_audio_partners(
+                                        &mut self.clips,
+                                        &self.media,
+                                        self.video_tracks,
+                                        self.audio_tracks,
+                                        &self.tracks,
+                                        &mut self.next_id,
+                                    );
+                                if restored_audio_partners > 0 {
+                                    self.project_dirty = true;
+                                }
                                 let (orphaned_links, ambiguous_links) =
                                     link_group_issues(&self.clips, self.video_tracks);
                                 self.playhead = project.playhead.max(0.0);
@@ -2795,6 +2896,9 @@ impl KadrixApp {
                                 }
                                 if ambiguous_links > 0 {
                                     self.status = format!("{} Повреждённых групп связи (несколько партнёров): {} — редактирование таких клипов заблокировано до разрыва связи.", self.status, ambiguous_links);
+                                }
+                                if restored_audio_partners > 0 {
+                                    self.status = format!("{} Восстановлены недостающие связанные аудиоклипы: {} (на первой аудиодорожке). Сохраните проект (Ctrl+S), чтобы закрепить правку.", self.status, restored_audio_partners);
                                 }
                                 if !self.pending_import_after_open.is_empty() {
                                     let imports =
@@ -5779,7 +5883,7 @@ impl KadrixApp {
         if ui
             .add_enabled(
                 !clip_locked,
-                egui::Slider::new(&mut transform_x, -100.0..=100.0).text("Смещение X"),
+                egui::Slider::new(&mut transform_x, -100.0..=100.0).text("Смещение X (px)"),
             )
             .changed()
         {
@@ -5791,7 +5895,7 @@ impl KadrixApp {
         if ui
             .add_enabled(
                 !clip_locked,
-                egui::Slider::new(&mut transform_y, -100.0..=100.0).text("Смещение Y"),
+                egui::Slider::new(&mut transform_y, -100.0..=100.0).text("Смещение Y (px)"),
             )
             .changed()
         {
@@ -11769,7 +11873,8 @@ mod project_tests {
         drag_trim_start_values, format_timecode, insert_clips_at, link_group_issues,
         linked_counterpart, linked_delete_ids, linked_drag_candidate, linked_partner_lookup,
         looks_like_project_file, next_marker_number, overwrite_clips_range, parse_xdg_user_dirs,
-        quantize_frame_time, read_project_document, retimed_duration, retimed_pair_durations,
+        quantize_frame_time, read_project_document, restore_missing_audio_partners,
+        retimed_duration, retimed_pair_durations,
         roll_edit_at, shift_audio_tracks_for_video_insertion, slide_clip_by, slip_clip_by,
         source_start_trim, split_clip_at, split_clip_with_linked, timeline_lane_height,
         timeline_thumbnail_bucket, timeline_thumbnail_index, timeline_time_at_x,
@@ -13609,6 +13714,279 @@ mod project_tests {
         assert_eq!(op_clip_by_id(&app.clips, 10).source_in, 1.0);
         assert_eq!(op_clip_by_id(&app.clips, 11).source_in, 1.0);
         assert_eq!(op_clip_by_id(&app.clips, 10).start, 0.0);
+    }
+
+    fn orphan_video_clip() -> Clip {
+        // Видеоклип аудиовидеофайла без пары, как в проектах старых сборок:
+        // встроенный звук включён (volume = 1), связи нет.
+        Clip {
+            id: 10,
+            media_id: 7,
+            track: 0,
+            start: 2.0,
+            source_in: 1.5,
+            duration: 3.0,
+            speed: 1.0,
+            volume: 1.0,
+            opacity: 1.0,
+            scale: 1.0,
+            transform_x: 0.0,
+            transform_y: 0.0,
+            rotation: 0.0,
+            brightness: 0.0,
+            contrast: 1.0,
+            saturation: 1.0,
+            effect: super::media::EffectPreset::None,
+            effect_intensity: 1.0,
+            lift: [0.0; 3],
+            gamma: [0.0; 3],
+            gain: [0.0; 3],
+            title: String::new(),
+            title_size: 64,
+            transition_in: false,
+            transition_duration: 0.5,
+            link_group: None,
+        }
+    }
+
+    #[test]
+    fn restore_missing_audio_partners_repairs_legacy_orphan() {
+        let asset = import_test_asset(true, true);
+        let tracks = vec![TrackControl::default(), TrackControl::default()];
+        let mut clips = vec![orphan_video_clip()];
+        let mut next_id = 20;
+        let restored =
+            restore_missing_audio_partners(&mut clips, &[asset], 1, 1, &tracks, &mut next_id);
+        assert_eq!(restored, 1);
+        assert_eq!(clips.len(), 2);
+        let video = op_clip_by_id(&clips, 10);
+        assert_eq!(video.volume, 0.0);
+        assert_eq!(video.link_group, Some(10));
+        let audio = op_clip_by_id(&clips, 20);
+        assert_eq!(audio.track, 1);
+        assert_eq!(audio.media_id, 7);
+        assert_eq!(audio.start, 2.0);
+        assert_eq!(audio.duration, 3.0);
+        assert_eq!(audio.source_in, 1.5);
+        assert_eq!(audio.volume, 1.0);
+        assert_eq!(audio.link_group, Some(10));
+        assert_eq!(next_id, 21);
+        // Идемпотентно: второй запуск ничего не добавляет.
+        let again = restore_missing_audio_partners(
+            &mut clips,
+            &[import_test_asset(true, true)],
+            1,
+            1,
+            &tracks,
+            &mut next_id,
+        );
+        assert_eq!(again, 0);
+        assert_eq!(clips.len(), 2);
+    }
+
+    #[test]
+    fn restore_missing_audio_partners_respects_intentional_states() {
+        let asset = import_test_asset(true, true);
+        let tracks = vec![TrackControl::default(), TrackControl::default()];
+        let mut next_id = 20;
+        // Намеренно убранное аудио («Убрать аудио» оставляет volume = 0).
+        let mut muted = orphan_video_clip();
+        muted.volume = 0.0;
+        let mut clips = vec![muted];
+        assert_eq!(
+            restore_missing_audio_partners(&mut clips, &[asset.clone()], 1, 1, &tracks, &mut next_id),
+            0
+        );
+        assert_eq!(clips.len(), 1);
+        // Синхронный аудиоклип уже на месте (связь разорвана) — дубль не нужен
+        // даже при включённом встроенном звуке видео.
+        let mut audio_copy = orphan_video_clip();
+        audio_copy.id = 11;
+        audio_copy.track = 1;
+        let mut clips = vec![orphan_video_clip(), audio_copy];
+        assert_eq!(
+            restore_missing_audio_partners(&mut clips, &[asset.clone()], 1, 1, &tracks, &mut next_id),
+            0
+        );
+        assert_eq!(clips.len(), 2);
+        // Первая аудиодорожка занята другим клипом в том же диапазоне.
+        let mut occupied = orphan_video_clip();
+        occupied.id = 12;
+        occupied.media_id = 99;
+        occupied.track = 1;
+        let mut clips = vec![orphan_video_clip(), occupied];
+        assert_eq!(
+            restore_missing_audio_partners(&mut clips, &[asset.clone()], 1, 1, &tracks, &mut next_id),
+            0
+        );
+        assert_eq!(clips.len(), 2);
+        // Первая аудиодорожка заблокирована.
+        let mut locked_tracks = tracks.clone();
+        locked_tracks[1].locked = true;
+        let mut clips = vec![orphan_video_clip()];
+        assert_eq!(
+            restore_missing_audio_partners(&mut clips, &[asset.clone()], 1, 1, &locked_tracks, &mut next_id),
+            0
+        );
+        assert_eq!(clips.len(), 1);
+        // Видеофайл без аудиопотока: восстанавливать нечего.
+        let silent = import_test_asset(true, false);
+        let mut clips = vec![orphan_video_clip()];
+        assert_eq!(
+            restore_missing_audio_partners(&mut clips, &[silent], 1, 1, &tracks, &mut next_id),
+            0
+        );
+        assert_eq!(clips.len(), 1);
+    }
+
+    #[test]
+    fn add_media_to_timeline_adds_synchronous_audio_partner() {
+        let mut app = KadrixApp::default();
+        app.media = vec![import_test_asset(true, true)];
+        app.edit_mode = EditMode::Insert;
+        app.next_id = 30;
+        app.add_media_to_timeline(7, 0, 2.0);
+        assert_eq!(app.clips.len(), 2, "{}", app.status);
+        let video = app.clips.iter().find(|clip| clip.track == 0).unwrap();
+        let audio = app
+            .clips
+            .iter()
+            .find(|clip| clip.track == app.video_tracks)
+            .unwrap();
+        assert_eq!(audio.start, video.start);
+        assert_eq!(audio.duration, video.duration);
+        assert_eq!(audio.source_in, video.source_in);
+        assert_eq!(audio.link_group, video.link_group);
+        assert!(audio.link_group.is_some());
+        assert_eq!(video.volume, 0.0);
+        assert_eq!(audio.volume, 1.0);
+        // Видео без аудиопотока добавляется одним видеоклипом.
+        let mut app = KadrixApp::default();
+        app.media = vec![import_test_asset(true, false)];
+        app.edit_mode = EditMode::Insert;
+        app.next_id = 30;
+        app.add_media_to_timeline(7, 0, 0.0);
+        assert_eq!(app.clips.len(), 1, "{}", app.status);
+    }
+
+    #[test]
+    fn synthetic_export_restored_audio_partner_has_sound() {
+        use std::sync::atomic::AtomicBool;
+        use std::sync::{Arc, Mutex};
+        let ffmpeg_ok = std::process::Command::new("ffmpeg")
+            .arg("-version")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success());
+        if !ffmpeg_ok {
+            eprintln!("ffmpeg unavailable, synthetic export test skipped");
+            return;
+        }
+        let dir =
+            std::env::temp_dir().join(format!("nexora-synth-export-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("av.mp4");
+        let generated = std::process::Command::new("ffmpeg")
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=duration=2:size=640x360:rate=25",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:sample_rate=48000:duration=2",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-crf",
+                "18",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "128k",
+                "-shortest",
+            ])
+            .arg(&source)
+            .status()
+            .unwrap();
+        assert!(generated.success(), "lavfi AV source generation failed");
+        let asset = Media {
+            id: 7,
+            path: source.clone(),
+            duration: 2.0,
+            width: 640,
+            height: 360,
+            fps: 25.0,
+            has_video: true,
+            has_audio: true,
+            favorite: false,
+            is_image: false,
+        };
+        let mut orphan = orphan_video_clip();
+        orphan.start = 0.0;
+        orphan.duration = 2.0;
+        orphan.source_in = 0.0;
+        let mut clips = vec![orphan];
+        let tracks = vec![TrackControl::default(), TrackControl::default()];
+        let mut next_id = 20;
+        assert_eq!(
+            restore_missing_audio_partners(
+                &mut clips,
+                &[asset.clone()],
+                1,
+                1,
+                &tracks,
+                &mut next_id
+            ),
+            1
+        );
+        let out = dir.join("out.mp4");
+        let rendered = super::media::render_mp4(
+            &clips,
+            &[asset],
+            640,
+            360,
+            25,
+            1,
+            1,
+            &tracks,
+            1.0,
+            super::media::RenderProfile::Fast,
+            &out,
+            Arc::new(Mutex::new(None)),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(|_| {}),
+        );
+        assert!(rendered.is_ok(), "{rendered:?}");
+        let detect = std::process::Command::new("ffmpeg")
+            .args(["-hide_banner", "-i"])
+            .arg(&out)
+            .args(["-vn", "-af", "volumedetect", "-f", "null", "-"])
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&detect.stderr);
+        let mean_volume: f64 = text
+            .lines()
+            .find_map(|line| {
+                line.trim()
+                    .strip_prefix("mean_volume:")
+                    .and_then(|value| value.trim().trim_end_matches(" dB").trim().parse().ok())
+            })
+            .unwrap_or(f64::NEG_INFINITY);
+        assert!(
+            mean_volume > -60.0,
+            "exported audio is silent or missing: mean_volume={mean_volume}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
