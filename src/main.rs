@@ -14387,13 +14387,66 @@ mod project_tests {
 
     #[test]
     fn loudness_measurement_reads_synthetic_timeline_audio() {
-        let asset = import_test_asset(true, true);
+        let ffmpeg_ok = std::process::Command::new("ffmpeg")
+            .arg("-version")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success());
+        if !ffmpeg_ok {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("nexora-loudness-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("tone.mp4");
+        let generated = std::process::Command::new("ffmpeg")
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=duration=6:size=640x360:rate=25",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=6:sample_rate=48000",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-shortest",
+            ])
+            .arg(&source)
+            .status()
+            .unwrap();
+        assert!(generated.success(), "lavfi tone generation failed");
+        let asset = Media {
+            id: 7,
+            path: source,
+            duration: 6.0,
+            width: 640,
+            height: 360,
+            fps: 25.0,
+            has_video: true,
+            has_audio: true,
+            favorite: false,
+            is_image: false,
+        };
         let clips = added_media_clips(&asset, 0, 0.0, 0.0, 4.0, 1, 1, 10);
-        let report =
-            super::media::measure_timeline_loudness(&clips, &[asset], 1, 1, &[], 1.0).unwrap();
+        let result = super::media::measure_timeline_loudness(&clips, &[asset], 1, 1, &[], 1.0);
+        assert!(result.is_ok(), "{result:?}");
+        let report = result.unwrap();
         assert!(report.integrated_lufs.is_finite(), "{report:?}");
         assert!(report.integrated_lufs < 0.0, "{report:?}");
         assert!(report.true_peak_dbtp.is_finite(), "{report:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
