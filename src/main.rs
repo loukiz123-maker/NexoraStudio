@@ -6163,6 +6163,8 @@ impl KadrixApp {
             .color(theme::TEXT_SECONDARY),
         );
         ui.add_space(6.0);
+        draw_frame_scopes(ui, self.timeline_rgba.as_deref());
+        ui.add_space(6.0);
         egui::CollapsingHeader::new(egui::RichText::new("Коррекция").strong())
             .default_open(true)
             .show(ui, |ui| {
@@ -11143,6 +11145,97 @@ fn hue_color(hue: f32) -> Color32 {
 
 /// Прямоугольник картинки вьювера при заданном зуме относительно
 /// вписывания (1.0 = Fit) и панораме в пикселях.
+/// Гистограммы кадра (яркость, R, G, B) из RGBA превью. Полностью
+/// прозрачные пиксели (a < 16) пропускаются — это letterbox-области
+/// композиции, а не картинка. Возвращает (luma, r, g, b).
+fn frame_histograms(rgba: &[u8]) -> ([u32; 256], [u32; 256], [u32; 256], [u32; 256]) {
+    let mut luma = [0u32; 256];
+    let mut red = [0u32; 256];
+    let mut green = [0u32; 256];
+    let mut blue = [0u32; 256];
+    for pixel in rgba.chunks_exact(4) {
+        if pixel[3] < 16 {
+            continue;
+        }
+        let (r, g, b) = (pixel[0] as u32, pixel[1] as u32, pixel[2] as u32);
+        let y = ((r * 299 + g * 587 + b * 114 + 500) / 1000).min(255) as usize;
+        luma[y] += 1;
+        red[pixel[0] as usize] += 1;
+        green[pixel[1] as usize] += 1;
+        blue[pixel[2] as usize] += 1;
+    }
+    (luma, red, green, blue)
+}
+
+/// Скопы Color: гистограмма яркости и RGB-парад по текущему кадру Program.
+fn draw_frame_scopes(ui: &mut egui::Ui, rgba: Option<&[u8]>) {
+    ui.label(egui::RichText::new("Гистограмма программы").strong());
+    let (rect, _) = ui.allocate_exact_size(
+        Vec2::new(ui.available_width(), 118.0),
+        egui::Sense::hover(),
+    );
+    let painter = ui.painter();
+    painter.rect_filled(rect, 3.0, Color32::from_rgb(17, 19, 23));
+    let Some(rgba) = rgba.filter(|data| !data.is_empty()) else {
+        painter.text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            "Нет кадра программы — подвигайте курсор по таймлайну.",
+            FontId::proportional(11.0),
+            Color32::from_gray(140),
+        );
+        return;
+    };
+    let (luma, red, green, blue) = frame_histograms(rgba);
+    let draw_bars = |area: Rect, bins: &[u32; 256], color: Color32| {
+        let peak = bins.iter().copied().max().unwrap_or(1).max(1) as f32;
+        let bar_w = (area.width() / 256.0).max(1.0);
+        for (bin, count) in bins.iter().enumerate() {
+            if *count == 0 {
+                continue;
+            }
+            let frac = (*count as f32 / peak).sqrt() * area.height();
+            let x = area.left() + bin as f32 * bar_w;
+            painter.rect_filled(
+                Rect::from_min_max(
+                    Pos2::new(x, area.bottom() - frac),
+                    Pos2::new((x + bar_w).min(area.right()), area.bottom()),
+                ),
+                0.0,
+                color,
+            );
+        }
+    };
+    let parade_w = rect.width() * 0.38;
+    let luma_area = Rect::from_min_size(
+        rect.min,
+        Vec2::new(rect.width() - parade_w - 8.0, rect.height()),
+    );
+    draw_bars(luma_area, &luma, Color32::from_white_alpha(190));
+    let group_w = parade_w / 3.0;
+    for (group, (bins, color)) in [
+        (&red, Color32::from_rgba_unmultiplied(255, 90, 90, 170)),
+        (&green, Color32::from_rgba_unmultiplied(110, 220, 120, 170)),
+        (&blue, Color32::from_rgba_unmultiplied(100, 140, 255, 170)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let area = Rect::from_min_size(
+            Pos2::new(rect.right() - parade_w + group_w * group as f32, rect.top()),
+            Vec2::new(group_w, rect.height()),
+        );
+        draw_bars(area, bins, color);
+    }
+    ui.label(
+        egui::RichText::new(
+            "Слева — яркость, справа — каналы RGB. Прозрачные области не учитываются.",
+        )
+        .size(10.0)
+        .color(theme::TEXT_SECONDARY),
+    );
+}
+
 fn safe_zone_rect(frame: Rect, inset_fraction: f32) -> Rect {
     let inset = Vec2::new(
         frame.width() * inset_fraction,
@@ -12140,7 +12233,7 @@ mod project_tests {
         add_media_to_bin, added_media_clips, ambiguous_link_error, browser_empty_hint,
         clip_drag_is_video, collect_media_files, counterpart_source_start_values,
         counterpart_trim_end_keep, counterpart_trimmed_start_values, destination_must_be_confirmed,
-        drag_trim_end_values, drag_trim_start_values, format_timecode, insert_clips_at,
+        drag_trim_end_values, drag_trim_start_values, format_timecode, frame_histograms, insert_clips_at,
         link_group_issues, linked_counterpart, linked_delete_ids, linked_drag_candidate,
         linked_partner_lookup, looks_like_project_file, next_marker_number, overwrite_clips_range,
         parse_xdg_user_dirs, quantize_frame_time, read_project_document,
@@ -14051,6 +14144,28 @@ mod project_tests {
         app.redo();
         assert_eq!(app.bins.len(), 2);
         assert_eq!(app.bins[0].media_ids, vec![7, 9]);
+    }
+
+    #[test]
+    fn frame_histograms_counts_channels_and_skips_transparent() {
+        // Красный, зелёный, синий, белый — и прозрачный пиксель (игнор).
+        let rgba: Vec<u8> = vec![
+            255, 0, 0, 255, //
+            0, 255, 0, 255, //
+            0, 0, 255, 255, //
+            255, 255, 255, 255, //
+            255, 255, 255, 0,
+        ];
+        let (luma, red, green, blue) = frame_histograms(&rgba);
+        assert_eq!(red[255], 2);
+        assert_eq!(red[0], 2);
+        assert_eq!(green[255], 2);
+        assert_eq!(blue[255], 2);
+        assert_eq!(luma[76], 1);
+        assert_eq!(luma[150], 1);
+        assert_eq!(luma[29], 1);
+        assert_eq!(luma[255], 1);
+        assert_eq!(luma.iter().sum::<u32>(), 4);
     }
 
     fn orphan_video_clip() -> Clip {
