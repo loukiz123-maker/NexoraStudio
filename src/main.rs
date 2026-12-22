@@ -146,6 +146,19 @@ fn bin_toggle_membership(bins: &mut [MediaBin], index: usize, media_id: u64) -> 
     }
 }
 
+/// Добавляет материал в бин (drag-and-drop карточки). False — уже там или
+/// индекса нет. Файл на диске не затрагивается: бин виртуальный.
+fn add_media_to_bin(bins: &mut [MediaBin], index: usize, media_id: u64) -> bool {
+    let Some(bin) = bins.get_mut(index) else {
+        return false;
+    };
+    if bin.media_ids.contains(&media_id) {
+        return false;
+    }
+    bin.media_ids.push(media_id);
+    true
+}
+
 fn prune_media_from_bins(bins: &mut [MediaBin], media_id: u64) {
     for bin in bins.iter_mut() {
         bin.media_ids.retain(|id| *id != media_id);
@@ -1784,6 +1797,7 @@ struct KadrixApp {
     material_meta_cache: HashMap<u64, (i64, u64)>,
     bins: Vec<MediaBin>,
     active_bin: Option<usize>,
+    bin_row_rects: Vec<(usize, Rect)>,
     renaming_bin: bool,
     rename_bin_text: String,
     pending_delete_bin: bool,
@@ -2125,6 +2139,7 @@ impl Default for KadrixApp {
             material_meta_cache: HashMap::new(),
             bins: Vec::new(),
             active_bin: None,
+            bin_row_rects: Vec::new(),
             renaming_bin: false,
             rename_bin_text: String::new(),
             pending_delete_bin: false,
@@ -4352,6 +4367,36 @@ impl KadrixApp {
                     }
                 }
             });
+            self.bin_row_rects.clear();
+            if !self.bins.is_empty() {
+                ui.label(
+                    egui::RichText::new("Бины — сюда можно перетащить карточку материала")
+                        .size(10.0)
+                        .color(theme::TEXT_SECONDARY),
+                );
+                for index in 0..self.bins.len() {
+                    let (name, count) = (
+                        self.bins[index].name.clone(),
+                        self.bins[index].media_ids.len(),
+                    );
+                    let response = ui.selectable_label(
+                        self.active_bin == Some(index),
+                        format!("{name} · {count}"),
+                    );
+                    self.bin_row_rects.push((index, response.rect));
+                    if self.media_drag.is_some() && response.hovered() {
+                        ui.painter().rect_stroke(
+                            response.rect,
+                            2.0,
+                            Stroke::new(1.5, theme::ACCENT),
+                            egui::StrokeKind::Inside,
+                        );
+                    }
+                    if response.clicked() {
+                        self.active_bin = Some(index);
+                    }
+                }
+            }
             if self.active_bin.is_some_and(|index| index < self.bins.len()) {
                 if self.renaming_bin {
                     ui.horizontal(|ui| {
@@ -8199,7 +8244,26 @@ impl KadrixApp {
                     .flatten()
             });
             if let Some(pointer) = released_at {
-                if rect.contains(pointer) && pointer.x >= left && pointer.y >= rect.top() + ruler_h
+                let bin_index = self
+                    .bin_row_rects
+                    .iter()
+                    .find(|(_, row)| row.contains(pointer))
+                    .map(|(index, _)| *index);
+                if let Some(index) = bin_index {
+                    let name = self
+                        .bins
+                        .get(index)
+                        .map(|bin| bin.name.clone())
+                        .unwrap_or_default();
+                    if add_media_to_bin(&mut self.bins, index, media_id) {
+                        self.project_dirty = true;
+                        self.status = format!("Добавлено в бин «{name}».");
+                    } else {
+                        self.status = format!("Материал уже находится в бине «{name}».");
+                    }
+                } else if rect.contains(pointer)
+                    && pointer.x >= left
+                    && pointer.y >= rect.top() + ruler_h
                 {
                     if let Some(asset) = self
                         .media
@@ -12056,7 +12120,8 @@ fn main() -> eframe::Result<()> {
 #[cfg(test)]
 mod project_tests {
     use super::{
-        added_media_clips, ambiguous_link_error, browser_empty_hint, clip_drag_is_video,
+        added_media_clips, add_media_to_bin, ambiguous_link_error, browser_empty_hint,
+        clip_drag_is_video,
         collect_media_files, counterpart_source_start_values, counterpart_trim_end_keep,
         counterpart_trimmed_start_values, destination_must_be_confirmed, drag_trim_end_values,
         drag_trim_start_values, format_timecode, insert_clips_at, link_group_issues,
@@ -12068,7 +12133,8 @@ mod project_tests {
         source_start_trim, split_clip_at, split_clip_with_linked, timeline_lane_height,
         timeline_thumbnail_bucket, timeline_thumbnail_index, timeline_time_at_x,
         timeline_x_at_time, trimmed_start_at, v1_clip_conflicts, waveform_clip_uv, Clip, DragMode,
-        DragSnapshot, EditMode, KadrixApp, Media, PartnerLookup, ProjectDocument, TimelineMarker,
+        DragSnapshot, EditMode, KadrixApp, Media, MediaBin, PartnerLookup, ProjectDocument,
+        TimelineMarker,
         TrackControl, TrimTool, Workspace,
     };
     use std::path::PathBuf;
@@ -13929,6 +13995,26 @@ mod project_tests {
         let title = safe_zone_rect(frame, 0.10);
         assert_eq!((title.min.x, title.min.y), (64.0, 36.0));
         assert_eq!((title.max.x, title.max.y), (576.0, 324.0));
+    }
+
+    #[test]
+    fn add_media_to_bin_adds_once_and_ignores_bad_index() {
+        let mut bins = vec![
+            MediaBin {
+                name: "A".into(),
+                media_ids: vec![7],
+            },
+            MediaBin {
+                name: "B".into(),
+                media_ids: vec![],
+            },
+        ];
+        assert!(!add_media_to_bin(&mut bins, 0, 7));
+        assert!(add_media_to_bin(&mut bins, 0, 9));
+        assert!(add_media_to_bin(&mut bins, 1, 7));
+        assert!(!add_media_to_bin(&mut bins, 5, 7));
+        assert_eq!(bins[0].media_ids, vec![7, 9]);
+        assert_eq!(bins[1].media_ids, vec![7]);
     }
 
     fn orphan_video_clip() -> Clip {
