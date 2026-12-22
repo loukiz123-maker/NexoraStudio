@@ -1859,6 +1859,30 @@ fn export_dimensions(preset: Option<(u32, u32)>, project: (u32, u32)) -> (u32, u
     preset.unwrap_or(project)
 }
 
+/// Платформенные пресеты экспорта: только реальные параметры рендера —
+/// разрешение и профиль кодирования (контейнер всегда MP4, H.264 + AAC).
+/// Индекс выбора 0 означает «нет пресета»: параметры задаются вручную.
+const PLATFORM_EXPORT_PRESETS: &[(&str, (u32, u32), media::RenderProfile)] = &[
+    ("YouTube · 1080p", (1920, 1080), media::RenderProfile::Balanced),
+    ("YouTube · 4K", (3840, 2160), media::RenderProfile::Balanced),
+    (
+        "Вертикаль 9:16 (Shorts, Reels, Клипы)",
+        (1080, 1920),
+        media::RenderProfile::Fast,
+    ),
+    ("Telegram · 720p", (1280, 720), media::RenderProfile::Fast),
+    ("Квадрат 1:1 для соцсетей", (1080, 1080), media::RenderProfile::Fast),
+    ("Веб · 480p", (854, 480), media::RenderProfile::Fast),
+];
+
+fn platform_export_preset(
+    selection: usize,
+) -> Option<(&'static str, (u32, u32), media::RenderProfile)> {
+    selection
+        .checked_sub(1)
+        .and_then(|index| PLATFORM_EXPORT_PRESETS.get(index).copied())
+}
+
 /// Прошедшее время рендера текстом (без выдуманных ETA).
 fn format_export_elapsed(seconds: f64) -> String {
     let total = seconds.max(0.0) as u64;
@@ -1973,6 +1997,7 @@ struct KadrixApp {
     export_cancel: Arc<AtomicBool>,
     export_progress: Arc<Mutex<f64>>,
     export_preset: Option<(u32, u32)>,
+    export_platform_preset: usize,
     export_started_at: Option<Instant>,
     photo_asset_id: Option<u64>,
     photo_texture: Option<egui::TextureHandle>,
@@ -2319,6 +2344,7 @@ impl Default for KadrixApp {
             export_cancel: Arc::new(AtomicBool::new(false)),
             export_progress: Arc::new(Mutex::new(0.0)),
             export_preset: None,
+            export_platform_preset: 0,
             export_started_at: None,
             photo_asset_id: None,
             photo_texture: None,
@@ -6673,16 +6699,60 @@ impl KadrixApp {
                             media::RenderProfile::Balanced,
                             media::RenderProfile::Quality,
                         ] {
-                            ui.selectable_value(
-                                &mut self.render_profile,
-                                profile,
-                                profile.label(),
-                            );
+                            if ui
+                                .selectable_value(
+                                    &mut self.render_profile,
+                                    profile,
+                                    profile.label(),
+                                )
+                                .clicked()
+                            {
+                                self.export_platform_preset = 0;
+                            }
                         }
                     });
                 ui.label(
                     egui::RichText::new(
                         "Быстрый профиль выбран по умолчанию, чтобы меньше загружать систему при экспорте 1080p.",
+                    )
+                    .size(10.0)
+                    .color(theme::TEXT_SECONDARY),
+                );
+                ui.add_space(6.0);
+                ui.label("Платформенный пресет");
+                let platform_text = match platform_export_preset(self.export_platform_preset) {
+                    Some((name, (w, h), _)) => format!("{name} — {w}×{h}"),
+                    None => "Нет (вручную)".to_owned(),
+                };
+                egui::ComboBox::from_id_salt("export_platform_preset")
+                    .selected_text(platform_text)
+                    .width(ui.available_width())
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut self.export_platform_preset,
+                            0,
+                            "Нет (вручную)",
+                        );
+                        for (index, (name, dims, profile)) in
+                            PLATFORM_EXPORT_PRESETS.iter().enumerate()
+                        {
+                            let label = format!("{name} — {}×{}", dims.0, dims.1);
+                            if ui
+                                .selectable_value(
+                                    &mut self.export_platform_preset,
+                                    index + 1,
+                                    label,
+                                )
+                                .clicked()
+                            {
+                                self.export_preset = Some(*dims);
+                                self.render_profile = *profile;
+                            }
+                        }
+                    });
+                ui.label(
+                    egui::RichText::new(
+                        "Пресет задаёт разрешение и профиль кодирования. Контейнер всегда MP4 (H.264 + AAC 192 кбит/с).",
                     )
                     .size(10.0)
                     .color(theme::TEXT_SECONDARY),
@@ -6697,17 +6767,27 @@ impl KadrixApp {
                     .selected_text(preset_text)
                     .width(ui.available_width())
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(
-                            &mut self.export_preset,
-                            None,
-                            format!("Проектное ({}×{})", self.width, self.height),
-                        );
-                        for preset in [(1920, 1080), (1280, 720), (854, 480)] {
-                            ui.selectable_value(
+                        if ui
+                            .selectable_value(
                                 &mut self.export_preset,
-                                Some(preset),
-                                format!("{}×{}", preset.0, preset.1),
-                            );
+                                None,
+                                format!("Проектное ({}×{})", self.width, self.height),
+                            )
+                            .clicked()
+                        {
+                            self.export_platform_preset = 0;
+                        }
+                        for preset in [(1920, 1080), (1280, 720), (854, 480)] {
+                            if ui
+                                .selectable_value(
+                                    &mut self.export_preset,
+                                    Some(preset),
+                                    format!("{}×{}", preset.0, preset.1),
+                                )
+                                .clicked()
+                            {
+                                self.export_platform_preset = 0;
+                            }
                         }
                     });
                 ui.label(
@@ -13963,6 +14043,26 @@ mod project_tests {
         assert_eq!(clips.len(), 2);
         assert_eq!(clips[0].start, 0.0);
         assert_eq!(next_id, 12);
+    }
+
+    #[test]
+    fn platform_export_presets_have_even_dimensions_and_profiles() {
+        assert!(super::platform_export_preset(0).is_none());
+        assert!(super::platform_export_preset(usize::MAX).is_none());
+        assert!(!super::PLATFORM_EXPORT_PRESETS.is_empty());
+        for selection in 1..=super::PLATFORM_EXPORT_PRESETS.len() {
+            let (name, (width, height), _profile) =
+                super::platform_export_preset(selection).unwrap();
+            assert!(!name.is_empty());
+            assert!(width >= 2 && height >= 2, "{name}: вырожденное разрешение");
+            assert_eq!(
+                (width % 2, height % 2),
+                (0, 0),
+                "H.264 требует чётных размеров: {name}"
+            );
+        }
+        let (_, dims, _) = super::platform_export_preset(1).unwrap();
+        assert_eq!(dims, (1920, 1080));
     }
 
     #[test]
