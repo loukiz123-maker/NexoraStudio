@@ -6523,7 +6523,7 @@ impl KadrixApp {
             let (w, h) = self.photo_size;
             if w > 0 && h > 0 {
                 let aspect = w as f32 / h as f32;
-                let rect = contain_rect(ui.available_rect(), aspect);
+                let rect = contain_rect(ui.available_rect_before_wrap(), aspect);
                 ui.painter().image(
                     texture.id(),
                     rect,
