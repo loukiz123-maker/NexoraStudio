@@ -413,7 +413,11 @@ fn timeline_lane_tops(
     let mut y = ruler_height;
     for track in 0..video_tracks + audio_tracks {
         tops.push(y);
-        y += if track < video_tracks { video_h } else { audio_h };
+        y += if track < video_tracks {
+            video_h
+        } else {
+            audio_h
+        };
     }
     tops
 }
@@ -8826,10 +8830,10 @@ mod project_tests {
         safe_zone_rect, shift_audio_tracks_for_video_insertion, shuttle_step_rate, slide_clip_by,
         slip_clip_by, source_start_trim, split_clip_at, split_clip_with_linked,
         timeline_lane_heights, timeline_lane_tops, timeline_thumbnail_bucket,
-        timeline_thumbnail_index, timeline_track_at_offset,
-        timeline_time_at_x, timeline_x_at_time, trimmed_start_at, v1_clip_conflicts,
-        waveform_clip_uv, Clip, DragMode, DragSnapshot, EditMode, KadrixApp, Media, MediaBin,
-        PartnerLookup, ProjectDocument, TimelineMarker, TrackControl, TrimTool, Workspace,
+        timeline_thumbnail_index, timeline_time_at_x, timeline_track_at_offset, timeline_x_at_time,
+        trimmed_start_at, v1_clip_conflicts, waveform_clip_uv, Clip, DragMode, DragSnapshot,
+        EditMode, KadrixApp, Media, MediaBin, PartnerLookup, ProjectDocument, TimelineMarker,
+        TrackControl, TrimTool, Workspace,
     };
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -9478,7 +9482,10 @@ mod project_tests {
     #[test]
     fn timeline_lane_heights_default_fit_and_shrink_proportionally() {
         // Стандарт Stage 4: видео 72, аудио 56 — помещаются без ужимания.
-        assert_eq!(timeline_lane_heights(400.0, 28.0, 2, 2, 72.0, 56.0), (72.0, 56.0));
+        assert_eq!(
+            timeline_lane_heights(400.0, 28.0, 2, 2, 72.0, 56.0),
+            (72.0, 56.0)
+        );
         // Панель ниже нужной суммы: обе высоты режутся одним коэффициентом.
         // Доступно 200 px, нужно 2*72 + 2*56 = 256 — масштаб 200/256.
         assert_eq!(
@@ -9491,8 +9498,14 @@ mod project_tests {
             (24.0, 24.0)
         );
         // Значения ниже минимума поднимаются до него; без дорожек — как задано.
-        assert_eq!(timeline_lane_heights(400.0, 28.0, 0, 0, 10.0, 12.0), (24.0, 24.0));
-        assert_eq!(timeline_lane_heights(400.0, 28.0, 1, 1, 92.0, 68.0), (92.0, 68.0));
+        assert_eq!(
+            timeline_lane_heights(400.0, 28.0, 0, 0, 10.0, 12.0),
+            (24.0, 24.0)
+        );
+        assert_eq!(
+            timeline_lane_heights(400.0, 28.0, 1, 1, 92.0, 68.0),
+            (92.0, 68.0)
+        );
     }
 
     #[test]
