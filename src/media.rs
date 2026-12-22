@@ -1451,7 +1451,10 @@ mod tests {
     fn export_input_seek_splits_source_position() {
         assert_eq!(export_input_seek(0.0), (0.0, 0.0));
         assert_eq!(export_input_seek(1.5), (0.0, 1.5));
-        assert_eq!(export_input_seek(EXPORT_SEEK_MARGIN), (0.0, EXPORT_SEEK_MARGIN));
+        assert_eq!(
+            export_input_seek(EXPORT_SEEK_MARGIN),
+            (0.0, EXPORT_SEEK_MARGIN)
+        );
         assert_eq!(export_input_seek(25.0), (20.0, EXPORT_SEEK_MARGIN));
         assert_eq!(export_input_seek(-3.0), (0.0, 0.0));
         for source_in in [0.0, 2.5, 5.0, 5.01, 30.0, 3600.0] {
