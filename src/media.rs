@@ -58,12 +58,121 @@ pub struct Media {
     pub has_audio: bool,
     #[serde(default)]
     pub favorite: bool,
+    /// Статичное изображение (png/jpg/…): один кадр, на таймлайне —
+    /// клип заданной длительности. В проектах до v7 поля нет — false.
+    #[serde(default)]
+    pub is_image: bool,
 }
 
 impl Media {
     pub fn name(&self) -> String {
-        self.path.file_name().unwrap_or_default().to_string_lossy().into_owned()
+        self.path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned()
     }
+}
+
+/// Нейтральный множитель громкости по умолчанию (дорожка или мастер).
+pub fn default_track_volume() -> f64 {
+    1.0
+}
+
+/// Настройки дорожки таймлайна, сохраняемые в проекте (формат v5; поля
+/// с serde-default, поэтому проекты v1–v4 загружаются с нейтральными
+/// значениями). Индексация — по абсолютному номеру дорожки: сначала все
+/// видеодорожки, затем аудиодорожки.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TrackControl {
+    /// Запрет любых правок клипов этой дорожки (модель и UI).
+    #[serde(default)]
+    pub locked: bool,
+    /// Дорожка не слышна ни в предпросмотре, ни в экспорте.
+    #[serde(default)]
+    pub muted: bool,
+    /// Соло: для видео — видна только соло-видеодорожка; для аудио —
+    /// слышна только соло-аудиодорожка.
+    #[serde(default)]
+    pub solo: bool,
+    /// Видеодорожка скрыта: картинка не рендерится, звук дорожки при этом
+    /// сохраняется (если дорожка не muted). Для аудиодорожек игнорируется.
+    #[serde(default)]
+    pub hidden: bool,
+    /// Громкость дорожки (формат v7): множитель к громкости клипов
+    /// дорожки в предпросмотре и экспорте. В проектах v1–v6 поля нет —
+    /// нейтральная единица.
+    #[serde(default = "default_track_volume")]
+    pub volume: f64,
+}
+
+impl Default for TrackControl {
+    fn default() -> Self {
+        Self {
+            locked: false,
+            muted: false,
+            solo: false,
+            hidden: false,
+            volume: default_track_volume(),
+        }
+    }
+}
+
+/// Приводит список настроек дорожек к ровно `total` записям: недостающие
+/// дополняются нейтральными, лишние (от удалённого/уменьшенного проекта)
+/// отбрасываются. Никогда не меняет уже сохранённые значения.
+pub fn normalize_track_controls(mut tracks: Vec<TrackControl>, total: usize) -> Vec<TrackControl> {
+    tracks.resize(total, TrackControl::default());
+    tracks.truncate(total);
+    tracks
+}
+
+pub fn control_for(tracks: &[TrackControl], track: usize) -> TrackControl {
+    tracks.get(track).copied().unwrap_or_default()
+}
+
+/// Видимость видеодорожки в предпросмотре и экспорте: скрытая дорожка не
+/// видна; если у какой-либо видеодорожки включён solo — видны только solo.
+pub fn video_track_visible(tracks: &[TrackControl], track: usize, video_tracks: usize) -> bool {
+    if track >= video_tracks {
+        return false;
+    }
+    let control = control_for(tracks, track);
+    if control.hidden {
+        return false;
+    }
+    let any_video_solo = tracks
+        .iter()
+        .enumerate()
+        .any(|(index, entry)| index < video_tracks && entry.solo);
+    !any_video_solo || control.solo
+}
+
+/// Слышимость дорожки в предпросмотре и экспорте. Muted никогда не слышен.
+/// Если включён solo у аудиодорожки: аудиодорожки слышны только соло, а
+/// встроенный звук видеодорожек (в том числе V1) не слышен. Solo на
+/// видеодорожках на звук не влияет.
+pub fn track_audio_audible(tracks: &[TrackControl], track: usize, video_tracks: usize) -> bool {
+    let control = control_for(tracks, track);
+    if control.muted {
+        return false;
+    }
+    let any_audio_solo = tracks
+        .iter()
+        .enumerate()
+        .any(|(index, entry)| index >= video_tracks && entry.solo);
+    if track < video_tracks {
+        !any_audio_solo
+    } else {
+        !any_audio_solo || control.solo
+    }
+}
+
+/// Итоговая громкость клипа: громкость клипа × громкость его дорожки ×
+/// мастер-громкость проекта. Слышимость (mute/solo) определяет отдельно
+/// `track_audio_audible`; здесь только линейный множитель для фильтров.
+pub fn audible_volume(clip: &Clip, tracks: &[TrackControl], master_volume: f64) -> f64 {
+    clip.volume * control_for(tracks, clip.track).volume * master_volume
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -95,14 +204,41 @@ impl EffectPreset {
     }
 
     fn ffmpeg_filter(self, intensity: f64) -> String {
-        let amount = if intensity.is_finite() { intensity.clamp(0.0, 1.0) } else { 0.0 };
-        if amount <= 0.0001 { return String::new(); }
+        let amount = if intensity.is_finite() {
+            intensity.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if amount <= 0.0001 {
+            return String::new();
+        }
         match self {
             Self::None => String::new(),
             Self::Monochrome => format!(",hue=s={:.3}", 1.0 - amount),
-            Self::WarmFilm => format!(",colorbalance=rs={:.4}:gs={:.4}:bs={:.4}:rm={:.4}:gm={:.4}:bm={:.4}", 0.08 * amount, 0.02 * amount, -0.08 * amount, 0.05 * amount, 0.01 * amount, -0.05 * amount),
-            Self::CoolTone => format!(",colorbalance=rs={:.4}:gs={:.4}:bs={:.4}:rm={:.4}:gm={:.4}:bm={:.4}", -0.06 * amount, 0.01 * amount, 0.08 * amount, -0.03 * amount, 0.01 * amount, 0.05 * amount),
-            Self::Vintage => format!(",eq=brightness={:.4}:contrast={:.4}:saturation={:.4}", 0.03 * amount, 1.0 + 0.18 * amount, 1.0 - 0.25 * amount),
+            Self::WarmFilm => format!(
+                ",colorbalance=rs={:.4}:gs={:.4}:bs={:.4}:rm={:.4}:gm={:.4}:bm={:.4}",
+                0.08 * amount,
+                0.02 * amount,
+                -0.08 * amount,
+                0.05 * amount,
+                0.01 * amount,
+                -0.05 * amount
+            ),
+            Self::CoolTone => format!(
+                ",colorbalance=rs={:.4}:gs={:.4}:bs={:.4}:rm={:.4}:gm={:.4}:bm={:.4}",
+                -0.06 * amount,
+                0.01 * amount,
+                0.08 * amount,
+                -0.03 * amount,
+                0.01 * amount,
+                0.05 * amount
+            ),
+            Self::Vintage => format!(
+                ",eq=brightness={:.4}:contrast={:.4}:saturation={:.4}",
+                0.03 * amount,
+                1.0 + 0.18 * amount,
+                1.0 - 0.25 * amount
+            ),
             Self::Vignette => format!(",vignette=angle={:.4}", std::f64::consts::PI * amount / 5.0),
             Self::Sharpen => format!(",unsharp=5:5:{:.3}:5:5:0.0", 0.65 * amount),
             Self::SoftFocus => format!(",gblur=sigma={:.3}", 1.1 * amount),
@@ -138,30 +274,82 @@ pub struct Clip {
     pub lift: [f64; 3],
     pub gamma: [f64; 3],
     pub gain: [f64; 3],
+    /// Непрозрачность слоя (формат v7): 1.0 — обычный клип; действует в
+    /// превью и экспорте поверх нижележащих слоёв. В проектах v1–v6 поля
+    /// нет — полностью непрозрачный клип.
+    #[serde(default = "default_clip_opacity")]
+    pub opacity: f64,
     pub title: String,
     pub title_size: u32,
     #[serde(default)]
     pub transition_in: bool,
     #[serde(default = "default_transition_duration")]
     pub transition_duration: f64,
+    /// Группа связанной пары видео↔аудио: клипы с одинаковым link_group на
+    /// противоположных сторонах редактируются вместе. None — не связан;
+    /// старые проекты без поля загружаются как несвязанные, и приложение
+    /// никогда не угадывает связи при загрузке по похожести клипов.
+    #[serde(default)]
+    pub link_group: Option<u64>,
+    /// Ключевые кадры позиции (формат v8): время от начала клипа и
+    /// смещение в пикселях эталона 640×360, как transform_x/transform_y.
+    /// Пустой список — статичная позиция; в проектах до v8 поля нет.
+    #[serde(default)]
+    pub transform_keys: Vec<TransformKey>,
 }
 
-fn default_transition_duration() -> f64 { 0.5 }
-fn default_effect_intensity() -> f64 { 1.0 }
+fn default_transition_duration() -> f64 {
+    0.5
+}
+fn default_effect_intensity() -> f64 {
+    1.0
+}
+fn default_clip_opacity() -> f64 {
+    1.0
+}
 
-pub fn audio_transition_gain_filter(duration: f64, elapsed: f64, fade_in: f64, fade_out: f64) -> String {
-    let duration = if duration.is_finite() { duration.max(0.0) } else { 0.0 };
-    let elapsed = if elapsed.is_finite() { elapsed.max(0.0) } else { 0.0 };
-    let fade_in = if fade_in.is_finite() { fade_in.max(0.0) } else { 0.0 };
-    let fade_out = if fade_out.is_finite() { fade_out.max(0.0) } else { 0.0 };
-    if fade_in <= 0.0001 && fade_out <= 0.0001 { return String::new(); }
+pub fn audio_transition_gain_filter(
+    duration: f64,
+    elapsed: f64,
+    fade_in: f64,
+    fade_out: f64,
+) -> String {
+    let duration = if duration.is_finite() {
+        duration.max(0.0)
+    } else {
+        0.0
+    };
+    let elapsed = if elapsed.is_finite() {
+        elapsed.max(0.0)
+    } else {
+        0.0
+    };
+    let fade_in = if fade_in.is_finite() {
+        fade_in.max(0.0)
+    } else {
+        0.0
+    };
+    let fade_out = if fade_out.is_finite() {
+        fade_out.max(0.0)
+    } else {
+        0.0
+    };
+    if fade_in <= 0.0001 && fade_out <= 0.0001 {
+        return String::new();
+    }
     let mut gain = "1".to_owned();
-    if fade_in > 0.0001 { gain = format!("min({gain},({elapsed:.4}+t)/{fade_in:.4})"); }
-    if fade_out > 0.0001 { gain = format!("min({gain},({duration:.4}-{elapsed:.4}-t)/{fade_out:.4})"); }
+    if fade_in > 0.0001 {
+        gain = format!("min({gain},({elapsed:.4}+t)/{fade_in:.4})");
+    }
+    if fade_out > 0.0001 {
+        gain = format!("min({gain},({duration:.4}-{elapsed:.4}-t)/{fade_out:.4})");
+    }
     format!(",volume='max(0,{gain})'")
 }
 
-fn default_speed() -> f64 { 1.0 }
+fn default_speed() -> f64 {
+    1.0
+}
 
 impl Clip {
     pub fn end(&self) -> f64 {
@@ -187,7 +375,14 @@ pub struct ColorGrade {
 
 impl Default for ColorGrade {
     fn default() -> Self {
-        Self { brightness: 0.0, contrast: 1.0, saturation: 1.0, lift: [0.0; 3], gamma: [0.0; 3], gain: [0.0; 3] }
+        Self {
+            brightness: 0.0,
+            contrast: 1.0,
+            saturation: 1.0,
+            lift: [0.0; 3],
+            gamma: [0.0; 3],
+            gain: [0.0; 3],
+        }
     }
 }
 
@@ -236,13 +431,24 @@ pub struct FrameRequestQueue {
 
 impl FrameRequestQueue {
     pub fn new() -> Self {
-        Self { state: Arc::new((Mutex::new(FrameRequestState { source: None, timeline: None, closed: false }), Condvar::new())) }
+        Self {
+            state: Arc::new((
+                Mutex::new(FrameRequestState {
+                    source: None,
+                    timeline: None,
+                    closed: false,
+                }),
+                Condvar::new(),
+            )),
+        }
     }
 
     pub fn push(&self, request: FrameRequest) {
         let (lock, wake) = &*self.state;
         let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if state.closed { return; }
+        if state.closed {
+            return;
+        }
         match request.target {
             PreviewTarget::Source => state.source = Some(request),
             PreviewTarget::Timeline => state.timeline = Some(request),
@@ -254,9 +460,15 @@ impl FrameRequestQueue {
         let (lock, wake) = &*self.state;
         let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         loop {
-            if let Some(request) = state.timeline.take().or_else(|| state.source.take()) { return Some(request); }
-            if state.closed { return None; }
-            state = wake.wait(state).unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(request) = state.timeline.take().or_else(|| state.source.take()) {
+                return Some(request);
+            }
+            if state.closed {
+                return None;
+            }
+            state = wake
+                .wait(state)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
         }
     }
 
@@ -277,55 +489,364 @@ pub struct Frame {
     pub error: Option<String>,
 }
 
+/// Расширение статичного изображения. Такой вход FFmpeg открывает как
+/// один кадр — для превью и экспорта его зацикливают `-loop 1`.
+pub fn path_looks_like_image(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "png" | "jpg" | "jpeg" | "webp" | "bmp" | "gif" | "tif" | "tiff" | "avif"
+            )
+        })
+}
+
+fn push_image_loop_args(args: &mut Vec<String>) {
+    args.extend(["-loop".into(), "1".into(), "-framerate".into(), "25".into()]);
+}
+
+/// Размер превью статичного изображения: вписан в 1280x720, стороны чётные.
+pub fn still_image_target_size(src_width: u32, src_height: u32) -> (u32, u32) {
+    let (w, h) = if src_width == 0 || src_height == 0 {
+        (1280, 720)
+    } else {
+        (src_width, src_height)
+    };
+    let factor = (1280.0 / w as f64).min(720.0 / h as f64);
+    let tw = (((w as f64 * factor).round() as u32) / 2 * 2).max(2);
+    let th = (((h as f64 * factor).round() as u32) / 2 * 2).max(2);
+    (tw, th)
+}
+
+/// Эталонный канвас трансформации клипа: сохранённые значения «Смещение
+/// X/Y» — пиксели именно этого канваса. При рендере на канвасе другого
+/// размера смещение масштабируется пропорционально, поэтому превью
+/// (640x360) и экспорт (размер проекта) совпадают геометрически.
+pub const TRANSFORM_REFERENCE_WIDTH: f64 = FRAME_WIDTH as f64;
+pub const TRANSFORM_REFERENCE_HEIGHT: f64 = FRAME_HEIGHT as f64;
+
+/// Смещение трансформации в пикселях целевого канваса.
+pub fn transform_offset_px(value: f64, canvas_span: f64, reference_span: f64) -> f64 {
+    if reference_span <= 0.0 {
+        return 0.0;
+    }
+    value * canvas_span / reference_span
+}
+
+/// Начало канвасного окна в padded-координатах [`transform_block`]: слой
+/// лежит в padded-кадре со смещением (canvas_w, canvas_h), окно
+/// центрировано на слое и сдвинуто на (−offset_x, −offset_y).
+pub fn transform_crop_origin(
+    canvas_w: f64,
+    canvas_h: f64,
+    layer_w: f64,
+    layer_h: f64,
+    offset_x: f64,
+    offset_y: f64,
+) -> (f64, f64) {
+    (
+        canvas_w + (layer_w - canvas_w) / 2.0 - offset_x,
+        canvas_h + (layer_h - canvas_h) / 2.0 - offset_y,
+    )
+}
+
+/// Фильтр трансформации: паддинг слоя в большой кадр (запас по одному
+/// канвасу с каждой стороны), поворот вокруг центра слоя и вырезание
+/// канвасного окна, сдвинутого на (−offset_x, −offset_y) пикселей.
+/// Слой перед этим НЕ обрезан до канваса: запас масштаба (scale > 1)
+/// сохраняется, поэтому малые сдвиги не открывают пустоту по краям;
+/// пустота возможна только когда сдвиг превышает запас слоя. Размеры
+/// слоя неизвестны статически (соотношение сторон источника), поэтому
+/// центрирование окна выражено через in_w/in_h padded-кадра.
+fn transform_block(
+    canvas_w: u32,
+    canvas_h: u32,
+    rotation_deg: f64,
+    offset_x: f64,
+    offset_y: f64,
+) -> String {
+    format!(
+        ",pad=iw+{}:ih+{}:{}:{}:color=black@0,rotate={:.5}*PI/180:ow=iw:oh=ih:c=black@0,crop={}:{}:in_w/2-{:.2}-({:.2}):in_h/2-{:.2}-({:.2})",
+        canvas_w * 2,
+        canvas_h * 2,
+        canvas_w,
+        canvas_h,
+        rotation_deg,
+        canvas_w,
+        canvas_h,
+        canvas_w as f64 / 2.0,
+        offset_x,
+        canvas_h as f64 / 2.0,
+        offset_y,
+    )
+}
+
+/// Ключевой кадр позиции трансформации: время от начала клипа (секунды)
+/// и смещение слоя в пикселях эталона 640×360 (как transform_x/transform_y).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TransformKey {
+    pub time: f64,
+    pub x: f64,
+    pub y: f64,
+}
+
+/// Эффективная позиция клипа в локальное время `local_time` от его начала:
+/// без ключей — статичные transform_x/transform_y; с ключами — линейная
+/// интерполяция между соседними, до первого и после последнего —
+/// удержание крайнего значения.
+pub fn transform_position_at(clip: &Clip, local_time: f64) -> (f64, f64) {
+    if clip.transform_keys.is_empty() {
+        return (clip.transform_x, clip.transform_y);
+    }
+    let mut keys: Vec<&TransformKey> = clip.transform_keys.iter().collect();
+    keys.sort_by(|a, b| a.time.total_cmp(&b.time));
+    let t = local_time.clamp(0.0, clip.duration.max(0.0));
+    let first = keys[0];
+    if t <= first.time {
+        return (first.x, first.y);
+    }
+    for pair in keys.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        if t <= b.time {
+            let span = (b.time - a.time).max(1e-9);
+            let fraction = ((t - a.time) / span).clamp(0.0, 1.0);
+            return (a.x + (b.x - a.x) * fraction, a.y + (b.y - a.y) * fraction);
+        }
+    }
+    let last = keys[keys.len() - 1];
+    (last.x, last.y)
+}
+
+/// Добавить ключ позиции или заменить существующий в пределах 0.01 с;
+/// список остаётся отсортированным по времени.
+pub fn upsert_transform_key(keys: &mut Vec<TransformKey>, key: TransformKey) {
+    if let Some(existing) = keys.iter_mut().find(|k| (k.time - key.time).abs() < 0.01) {
+        *existing = key;
+    } else {
+        keys.push(key);
+    }
+    keys.sort_by(|a, b| a.time.total_cmp(&b.time));
+}
+
+pub fn remove_transform_key(keys: &mut Vec<TransformKey>, index: usize) {
+    if index < keys.len() {
+        keys.remove(index);
+    }
+}
+
+/// Разрезать клип с ключами позиции на подклипы по границам ключей: каждый
+/// подклип получает статичную позицию из середины своего интервала
+/// (экспортные графы оперируют статичными смещениями). Без ключей —
+/// исходный клип как есть. У подклипов после первого transition_in снят,
+/// чтобы фейд на стыке не повторялся на каждой границе ключа.
+fn expand_transform_keyframe_clips(clip: &Clip) -> Vec<Clip> {
+    if clip.transform_keys.is_empty() {
+        return vec![clip.clone()];
+    }
+    let mut bounds: Vec<f64> = vec![0.0];
+    for key in &clip.transform_keys {
+        if key.time > 0.0 && key.time < clip.duration {
+            bounds.push(key.time);
+        }
+    }
+    bounds.push(clip.duration);
+    bounds.sort_by(|a, b| a.total_cmp(b));
+    bounds.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+    let mut out: Vec<Clip> = Vec::new();
+    for window in bounds.windows(2) {
+        let (t0, t1) = (window[0], window[1]);
+        if t1 - t0 <= 1e-9 {
+            continue;
+        }
+        let (x, y) = transform_position_at(clip, (t0 + t1) / 2.0);
+        let mut sub = clip.clone();
+        if !out.is_empty() {
+            sub.transition_in = false;
+        }
+        sub.start = clip.start + t0;
+        sub.source_in = clip.source_in + t0 * clip.speed;
+        sub.duration = t1 - t0;
+        sub.transform_x = x;
+        sub.transform_y = y;
+        sub.transform_keys = Vec::new();
+        out.push(sub);
+    }
+    if out.is_empty() {
+        out.push(clip.clone());
+    }
+    out
+}
+
+/// Первый кадр статичного изображения, уменьшенный до 1280x720 (RGBA).
+pub fn decode_still_image(
+    path: &Path,
+    src_width: u32,
+    src_height: u32,
+) -> Result<(Vec<u8>, u32, u32), String> {
+    let (target_w, target_h) = still_image_target_size(src_width, src_height);
+    let filter = format!("scale={target_w}:{target_h}:flags=lanczos,format=rgba");
+    let output = Command::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-loop", "1", "-i"])
+        .arg(path)
+        .args([
+            "-frames:v",
+            "1",
+            "-vf",
+            &filter,
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgba",
+            "pipe:1",
+        ])
+        .output()
+        .map_err(|error| format!("не удалось запустить ffmpeg: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "ffmpeg: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    let expected = target_w as usize * target_h as usize * 4;
+    if output.stdout.len() != expected {
+        return Err(format!(
+            "декодировано неверное изображение: {} байт",
+            output.stdout.len()
+        ));
+    }
+    Ok((output.stdout, target_w, target_h))
+}
+
 pub fn probe(id: u64, path: PathBuf) -> Result<Media, String> {
     let output = Command::new("ffprobe")
-        .args(["-v", "error", "-show_entries", "format=duration:stream=codec_type,width,height,r_frame_rate", "-of", "json"])
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration:stream=codec_type,width,height,r_frame_rate",
+            "-of",
+            "json",
+        ])
         .arg(&path)
         .output()
         .map_err(|error| format!("не удалось запустить ffprobe: {error}"))?;
     if !output.status.success() {
-        return Err(format!("ffprobe: {}", String::from_utf8_lossy(&output.stderr).trim()));
+        return Err(format!(
+            "ffprobe: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
     }
     let data: serde_json::Value = serde_json::from_slice(&output.stdout)
         .map_err(|error| format!("не удалось разобрать метаданные: {error}"))?;
-    let streams = data.get("streams").and_then(|value| value.as_array()).ok_or("ffprobe не вернул потоки")?;
+    parse_probe_json(id, &path, &data)
+}
+
+fn parse_f64_value(value: Option<&serde_json::Value>) -> Option<f64> {
+    value
+        .and_then(|value| {
+            value
+                .as_f64()
+                .or_else(|| value.as_str().and_then(|text| text.parse::<f64>().ok()))
+        })
+        .filter(|value| value.is_finite() && *value > 0.0)
+}
+
+/// Разбор JSON ffprobe. Вложенные картинки (обложки mp3/M4A) не считаются
+/// видеопотоком, размеры/FPS берутся из первого настоящего видео,
+/// длительность при отсутствии format.duration — из потоков.
+fn parse_probe_json(id: u64, path: &Path, data: &serde_json::Value) -> Result<Media, String> {
+    let streams = data
+        .get("streams")
+        .and_then(|value| value.as_array())
+        .ok_or("ffprobe не вернул потоки")?;
     let mut has_video = false;
     let mut has_audio = false;
     let mut width = 0;
     let mut height = 0;
     let mut fps = 0.0;
+    let mut stream_duration = 0.0_f64;
     for stream in streams {
+        if let Some(duration) = parse_f64_value(stream.get("duration")) {
+            stream_duration = stream_duration.max(duration);
+        }
+        let attached_pic = stream
+            .get("disposition")
+            .and_then(|disposition| disposition.get("attached_pic"))
+            .and_then(|value| value.as_i64())
+            .unwrap_or(0)
+            != 0;
+        if attached_pic {
+            continue;
+        }
         match stream.get("codec_type").and_then(|value| value.as_str()) {
             Some("video") => {
                 has_video = true;
-                width = stream.get("width").and_then(|value| value.as_u64()).unwrap_or(0) as u32;
-                height = stream.get("height").and_then(|value| value.as_u64()).unwrap_or(0) as u32;
-                fps = stream.get("r_frame_rate").and_then(|value| value.as_str()).map(parse_rate).unwrap_or(0.0);
+                if width == 0 {
+                    width = stream
+                        .get("width")
+                        .and_then(|value| value.as_u64())
+                        .unwrap_or(0) as u32;
+                    height = stream
+                        .get("height")
+                        .and_then(|value| value.as_u64())
+                        .unwrap_or(0) as u32;
+                    fps = stream
+                        .get("r_frame_rate")
+                        .and_then(|value| value.as_str())
+                        .map(parse_rate)
+                        .unwrap_or(0.0);
+                    if fps <= 0.0 {
+                        fps = stream
+                            .get("avg_frame_rate")
+                            .and_then(|value| value.as_str())
+                            .map(parse_rate)
+                            .unwrap_or(0.0);
+                    }
+                }
             }
             Some("audio") => has_audio = true,
             _ => {}
         }
     }
-    let duration = data.get("format")
-        .and_then(|value| value.get("duration"))
-        .and_then(|value| value.as_str())
-        .and_then(|value| value.parse::<f64>().ok())
-        .filter(|value| value.is_finite() && *value > 0.0)
-        .unwrap_or(0.0);
+    let duration = parse_f64_value(data.get("format").and_then(|format| format.get("duration")))
+        .unwrap_or(stream_duration);
     if duration <= 0.0 {
         return Err("не удалось определить длительность медиафайла".to_owned());
     }
     if !has_video && !has_audio {
         return Err("файл не содержит видео- или аудиопотока".to_owned());
     }
-    Ok(Media { id, path, duration, width, height, fps, has_video, has_audio, favorite: false })
+    let is_image = path_looks_like_image(path) && has_video && !has_audio;
+    Ok(Media {
+        id,
+        path: path.to_path_buf(),
+        duration,
+        width,
+        height,
+        fps,
+        has_video,
+        has_audio,
+        favorite: false,
+        is_image,
+    })
 }
 
 fn parse_rate(value: &str) -> f64 {
     let mut parts = value.split('/');
-    let numerator = parts.next().and_then(|part| part.parse::<f64>().ok()).unwrap_or(0.0);
-    let denominator = parts.next().and_then(|part| part.parse::<f64>().ok()).unwrap_or(1.0);
-    if denominator == 0.0 { 0.0 } else { numerator / denominator }
+    let numerator = parts
+        .next()
+        .and_then(|part| part.parse::<f64>().ok())
+        .unwrap_or(0.0);
+    let denominator = parts
+        .next()
+        .and_then(|part| part.parse::<f64>().ok())
+        .unwrap_or(1.0);
+    if denominator == 0.0 {
+        0.0
+    } else {
+        numerator / denominator
+    }
 }
 
 pub fn start_frame_worker(
@@ -335,68 +856,310 @@ pub fn start_frame_worker(
     timeline_generation: Arc<AtomicU64>,
     wake: Arc<dyn Fn() + Send + Sync>,
 ) {
-    thread::Builder::new().name("kadrix-frame-seek".into()).spawn(move || {
-        while let Some(request) = requests.take() {
-            let active_generation = match request.target {
-                PreviewTarget::Source => source_generation.load(Ordering::Acquire),
-                PreviewTarget::Timeline => timeline_generation.load(Ordering::Acquire),
-            };
-            if request.generation != active_generation { continue; }
-            let decoded = if request.layers.is_empty() {
-                decode_frame(&request.path, request.at).map(|mut rgba| {
-                    if let Some(grade) = request.grade { apply_grade(&mut rgba, grade); }
-                    rgba
-                })
-            } else {
-                compose_preview_frame(&request.layers)
-            };
-            let latest_generation = match request.target {
-                PreviewTarget::Source => source_generation.load(Ordering::Acquire),
-                PreviewTarget::Timeline => timeline_generation.load(Ordering::Acquire),
-            };
-            if request.generation != latest_generation { continue; }
-            let frame = match decoded {
-                Ok(rgba) => Frame { target: request.target, generation: request.generation, rgba, error: None },
-                Err(error) => Frame { target: request.target, generation: request.generation, rgba: Vec::new(), error: Some(error) },
-            };
-            let _ = frames.try_send(frame);
-            wake();
-        }
-    }).expect("failed to start preview worker");
+    thread::Builder::new()
+        .name("kadrix-frame-seek".into())
+        .spawn(move || {
+            while let Some(request) = requests.take() {
+                let active_generation = match request.target {
+                    PreviewTarget::Source => source_generation.load(Ordering::Acquire),
+                    PreviewTarget::Timeline => timeline_generation.load(Ordering::Acquire),
+                };
+                if request.generation != active_generation {
+                    continue;
+                }
+                let decoded = if request.layers.is_empty() {
+                    decode_frame(&request.path, request.at).map(|mut rgba| {
+                        if let Some(grade) = request.grade {
+                            apply_grade(&mut rgba, grade);
+                        }
+                        rgba
+                    })
+                } else {
+                    compose_preview_frame(&request.layers)
+                };
+                let latest_generation = match request.target {
+                    PreviewTarget::Source => source_generation.load(Ordering::Acquire),
+                    PreviewTarget::Timeline => timeline_generation.load(Ordering::Acquire),
+                };
+                if request.generation != latest_generation {
+                    continue;
+                }
+                let frame = match decoded {
+                    Ok(rgba) => Frame {
+                        target: request.target,
+                        generation: request.generation,
+                        rgba,
+                        error: None,
+                    },
+                    Err(error) => Frame {
+                        target: request.target,
+                        generation: request.generation,
+                        rgba: Vec::new(),
+                        error: Some(error),
+                    },
+                };
+                let _ = frames.try_send(frame);
+                wake();
+            }
+        })
+        .expect("failed to start preview worker");
 }
 
 pub const WAVEFORM_WIDTH: usize = 640;
 pub const WAVEFORM_HEIGHT: usize = 96;
+
+/// Корень кэша прокси: $XDG_CACHE_HOME/kadrix-studio/proxies, иначе
+/// ~/.cache/kadrix-studio/proxies. Прокси никогда не пишутся рядом с
+/// исходниками и не заменяют их.
+pub fn proxy_cache_root() -> PathBuf {
+    let base = std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .filter(|path| !path.as_os_str().is_empty())
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
+        .unwrap_or_else(|| PathBuf::from(".cache"));
+    base.join("kadrix-studio").join("proxies")
+}
+
+fn fnv1a64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100_0000_01b3);
+    }
+    hash
+}
+
+/// Детерминированный путь прокси для исходника внутри заданного корня кэша
+/// (FNV-1a от строки пути; зависит только от пути, поэтому переживает
+/// перезапуск и не требует хранения в проекте).
+pub fn proxy_path_for_root(root: &Path, source: &Path) -> PathBuf {
+    root.join(format!(
+        "{:016x}.mp4",
+        fnv1a64(source.to_string_lossy().as_bytes())
+    ))
+}
+
+pub fn proxy_path(source: &Path) -> PathBuf {
+    proxy_path_for_root(&proxy_cache_root(), source)
+}
+
+/// Путь для предпросмотра: готовый прокси, если прокси включены и файл
+/// существует; иначе всегда оригинал (fallback без выдумывания файла).
+pub fn effective_preview_path_in(asset: &Media, use_proxies: bool, proxy_root: &Path) -> PathBuf {
+    if use_proxies && asset.has_video {
+        let candidate = proxy_path_for_root(proxy_root, &asset.path);
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    asset.path.clone()
+}
+
+pub fn effective_preview_path(asset: &Media, use_proxies: bool) -> PathBuf {
+    effective_preview_path_in(asset, use_proxies, &proxy_cache_root())
+}
+
+/// Генерация настоящего FFmpeg-прокси (854px по широкой стороне, H.264
+/// ultrafast, звук копируется без перекодирования) во временный файл рядом
+/// с назначением и публикацией rename только после успеха. Отмена убивает
+/// процесс и удаляет только временный файл; исходник никогда не меняется.
+/// Прогресс — из `-progress pipe:2` (out_time_ms / длительность источника).
+pub fn generate_proxy(
+    source: &Path,
+    source_duration: f64,
+    destination: &Path,
+    cancel: &Arc<AtomicBool>,
+    progress: &Arc<dyn Fn(f64) + Send + Sync>,
+) -> Result<PathBuf, String> {
+    let cancelled =
+        || "Генерация прокси отменена; временный файл удалён, исходник не изменён.".to_owned();
+    if cancel.load(Ordering::Acquire) {
+        return Err(cancelled());
+    }
+    if !source.is_file() {
+        return Err(format!("исходный файл не найден: {}", source.display()));
+    }
+    if let Some(parent) = destination.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| format!("не удалось создать папку кэша прокси: {error}"))?;
+    }
+    let staged = destination.with_extension(format!("tmp-{}.mp4", std::process::id()));
+    let _ = std::fs::remove_file(&staged);
+    let source_arg = source.to_string_lossy().into_owned();
+    let staged_arg = staged.to_string_lossy().into_owned();
+    let args = [
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-progress",
+        "pipe:2",
+        "-y",
+        "-i",
+        source_arg.as_str(),
+        "-map",
+        "0:v:0",
+        "-vf",
+        "scale='min(854,iw)':-2",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-crf",
+        "28",
+        "-pix_fmt",
+        "yuv420p",
+        "-map",
+        "0:a:0?",
+        "-c:a",
+        "copy",
+        staged_arg.as_str(),
+    ];
+    let mut child = match Command::new("ffmpeg")
+        .args(args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(error) => return Err(format!("не удалось запустить ffmpeg для прокси: {error}")),
+    };
+    let stderr_reader = {
+        let progress = progress.clone();
+        let mut stderr = child.stderr.take();
+        thread::spawn(move || {
+            let Some(stderr) = stderr.as_mut() else {
+                return String::new();
+            };
+            let mut pending = String::new();
+            let mut buffer = [0_u8; 4096];
+            loop {
+                match stderr.read(&mut buffer) {
+                    Ok(0) | Err(_) => break,
+                    Ok(count) => {
+                        pending.push_str(&String::from_utf8_lossy(&buffer[..count]));
+                        if let Some(last_nl) = pending.rfind('\n') {
+                            for line in pending[..=last_nl].lines() {
+                                if let Some(ms) = ffmpeg_progress_ms(line) {
+                                    progress(export_progress_fraction(ms, source_duration));
+                                }
+                            }
+                            pending.drain(..=last_nl);
+                        }
+                    }
+                }
+            }
+            String::new()
+        })
+    };
+    let status = loop {
+        if cancel.load(Ordering::Acquire) {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = stderr_reader.join();
+            let _ = std::fs::remove_file(&staged);
+            return Err(cancelled());
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => thread::sleep(Duration::from_millis(80)),
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stderr_reader.join();
+                let _ = std::fs::remove_file(&staged);
+                return Err(format!("не удалось дождаться ffmpeg прокси: {error}"));
+            }
+        }
+    };
+    let _ = stderr_reader.join();
+    if cancel.load(Ordering::Acquire) {
+        let _ = std::fs::remove_file(&staged);
+        return Err(cancelled());
+    }
+    if !status.success() {
+        let _ = std::fs::remove_file(&staged);
+        return Err(format!(
+            "ffmpeg завершился с ошибкой при создании прокси для {}",
+            source.display()
+        ));
+    }
+    std::fs::rename(&staged, destination)
+        .map_err(|error| format!("прокси создан, но не удалось поместить его в кэш: {error}"))?;
+    Ok(destination.to_path_buf())
+}
 
 pub fn decode_waveform(path: &Path) -> Result<Vec<u8>, String> {
     let graph = format!("[0:a:0]showwavespic=s={WAVEFORM_WIDTH}x{WAVEFORM_HEIGHT}:colors=0x7ce3c2:scale=sqrt:draw=full,colorkey=black:0.05:0.0,format=rgba[wave]");
     let output = Command::new("ffmpeg")
         .args(["-hide_banner", "-loglevel", "error", "-i"])
         .arg(path)
-        .args(["-filter_complex", &graph, "-map", "[wave]", "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"])
+        .args([
+            "-filter_complex",
+            &graph,
+            "-map",
+            "[wave]",
+            "-frames:v",
+            "1",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgba",
+            "pipe:1",
+        ])
         .output()
         .map_err(|error| format!("не удалось запустить FFmpeg для звуковой волны: {error}"))?;
-    if !output.status.success() { return Err(format!("не удалось создать звуковую волну: {}", String::from_utf8_lossy(&output.stderr).trim())); }
+    if !output.status.success() {
+        return Err(format!(
+            "не удалось создать звуковую волну: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
     let expected = WAVEFORM_WIDTH * WAVEFORM_HEIGHT * 4;
-    if output.stdout.len() != expected { return Err(format!("FFmpeg вернул звуковую волну неверного размера: {} байт", output.stdout.len())); }
+    if output.stdout.len() != expected {
+        return Err(format!(
+            "FFmpeg вернул звуковую волну неверного размера: {} байт",
+            output.stdout.len()
+        ));
+    }
     Ok(output.stdout)
 }
 
 pub fn decode_frame(path: &Path, at: f64) -> Result<Vec<u8>, String> {
     let seek = format!("{:.3}", at.max(0.0));
     let filter = format!("scale={FRAME_WIDTH}:{FRAME_HEIGHT}:force_original_aspect_ratio=decrease,pad={FRAME_WIDTH}:{FRAME_HEIGHT}:(ow-iw)/2:(oh-ih)/2,format=rgba");
+    let mut head: Vec<&str> = vec!["-hide_banner", "-loglevel", "error"];
+    if path_looks_like_image(path) {
+        head.extend(["-loop", "1", "-framerate", "25"]);
+    }
+    head.extend(["-ss", &seek, "-i"]);
     let output = Command::new("ffmpeg")
-        .args(["-hide_banner", "-loglevel", "error", "-ss", &seek, "-i"])
+        .args(&head)
         .arg(path)
-        .args(["-frames:v", "1", "-vf", &filter, "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"])
+        .args([
+            "-frames:v",
+            "1",
+            "-vf",
+            &filter,
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgba",
+            "pipe:1",
+        ])
         .output()
         .map_err(|error| format!("не удалось запустить ffmpeg: {error}"))?;
     if !output.status.success() {
-        return Err(format!("ffmpeg: {}", String::from_utf8_lossy(&output.stderr).trim()));
+        return Err(format!(
+            "ffmpeg: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
     }
     let expected = FRAME_WIDTH * FRAME_HEIGHT * 4;
     if output.stdout.len() != expected {
-        return Err(format!("декодирован неверный размер кадра: {} байт", output.stdout.len()));
+        return Err(format!(
+            "декодирован неверный размер кадра: {} байт",
+            output.stdout.len()
+        ));
     }
     Ok(output.stdout)
 }
@@ -404,15 +1167,27 @@ pub fn decode_frame(path: &Path, at: f64) -> Result<Vec<u8>, String> {
 pub fn compose_preview_frame(layers: &[PreviewLayer]) -> Result<Vec<u8>, String> {
     if layers.is_empty() {
         let mut black = vec![0; FRAME_WIDTH * FRAME_HEIGHT * 4];
-        for pixel in black.chunks_exact_mut(4) { pixel[3] = 255; }
+        for pixel in black.chunks_exact_mut(4) {
+            pixel[3] = 255;
+        }
         return Ok(black);
     }
-    let mut args = vec!["-hide_banner".to_owned(), "-loglevel".into(), "error".into(), "-y".into()];
-    let mut graph = format!("color=c=black:s={FRAME_WIDTH}x{FRAME_HEIGHT}:r=24:d=1,format=rgba[preview_base0];");
+    let mut args = vec![
+        "-hide_banner".to_owned(),
+        "-loglevel".into(),
+        "error".into(),
+        "-y".into(),
+    ];
+    let mut graph = format!(
+        "color=c=black:s={FRAME_WIDTH}x{FRAME_HEIGHT}:r=24:d=1,format=rgba[preview_base0];"
+    );
     let mut output_label = "preview_base0".to_owned();
     let mut temp_files = TempFileCleanup(Vec::new());
     for (index, layer) in layers.iter().enumerate() {
         let input_id = index;
+        if path_looks_like_image(&layer.path) {
+            push_image_loop_args(&mut args);
+        }
         args.push("-ss".into());
         args.push(format!("{:.4}", layer.source_at.max(0.0)));
         args.push("-i".into());
@@ -421,34 +1196,60 @@ pub fn compose_preview_frame(layers: &[PreviewLayer]) -> Result<Vec<u8>, String>
         let scale = layer.clip.scale.clamp(0.05, 4.0);
         let scaled_width = ((FRAME_WIDTH as f64 * scale / 2.0).round() as usize * 2).max(2);
         let scaled_height = ((FRAME_HEIGHT as f64 * scale / 2.0).round() as usize * 2).max(2);
-        let framing = if scale > 1.0 {
+        let (effective_x, effective_y) = transform_position_at(&layer.clip, layer.elapsed);
+        let has_transform = layer.clip.rotation.abs() > 0.01
+            || effective_x.abs() > 0.01
+            || effective_y.abs() > 0.01;
+        let framing = if has_transform {
+            let mode = if scale > 1.0 { "increase" } else { "decrease" };
+            format!("scale={scaled_width}:{scaled_height}:force_original_aspect_ratio={mode}")
+        } else if scale > 1.0 {
             format!("scale={scaled_width}:{scaled_height}:force_original_aspect_ratio=increase,crop={FRAME_WIDTH}:{FRAME_HEIGHT}")
         } else {
             format!("scale={scaled_width}:{scaled_height}:force_original_aspect_ratio=decrease,pad={FRAME_WIDTH}:{FRAME_HEIGHT}:(ow-iw)/2:(oh-ih)/2:color=black@0")
         };
-        let rotation = if layer.clip.rotation.abs() > 0.01 || layer.clip.transform_x.abs() > 0.01 || layer.clip.transform_y.abs() > 0.01 {
-            let offset_x = layer.clip.transform_x * FRAME_WIDTH as f64 / 100.0;
-            let offset_y = layer.clip.transform_y * FRAME_HEIGHT as f64 / 100.0;
-            format!(",pad={}:{}:{}:{}:color=black@0,rotate={:.5}*PI/180:ow={}:oh={}:c=black@0,crop={FRAME_WIDTH}:{FRAME_HEIGHT}:{:.2}:{:.2}", FRAME_WIDTH * 3, FRAME_HEIGHT * 3, FRAME_WIDTH, FRAME_HEIGHT, layer.clip.rotation, FRAME_WIDTH * 3, FRAME_HEIGHT * 3, FRAME_WIDTH as f64 - offset_x, FRAME_HEIGHT as f64 - offset_y)
-        } else { String::new() };
+        let rotation = if has_transform {
+            transform_block(
+                FRAME_WIDTH as u32,
+                FRAME_HEIGHT as u32,
+                layer.clip.rotation,
+                effective_x,
+                effective_y,
+            )
+        } else {
+            String::new()
+        };
         let balance = format!(
             "colorbalance=rs={:.4}:gs={:.4}:bs={:.4}:rm={:.4}:gm={:.4}:bm={:.4}:rh={:.4}:gh={:.4}:bh={:.4}",
             layer.clip.lift[0], layer.clip.lift[1], layer.clip.lift[2], layer.clip.gamma[0], layer.clip.gamma[1], layer.clip.gamma[2], layer.clip.gain[0], layer.clip.gain[1], layer.clip.gain[2]
         );
-        let transition_filter = if layer.transition_gain < 0.9999 {
-            let gain = layer.transition_gain.clamp(0.0, 1.0);
-            format!(",lutrgb=a='val*{gain:.4}'")
-        } else { String::new() };
+        let alpha_scale = (layer.transition_gain * layer.clip.opacity).clamp(0.0, 1.0);
+        let transition_filter = if alpha_scale < 0.9999 {
+            format!(",lutrgb=a='val*{alpha_scale:.4}'")
+        } else {
+            String::new()
+        };
         let effect_filter = layer.clip.effect.ffmpeg_filter(layer.clip.effect_intensity);
         let title_filter = if layer.clip.title.trim().is_empty() {
             String::new()
         } else {
-            let title_path = std::env::temp_dir().join(format!("kadrix-preview-title-{}-{index}.txt", std::process::id()));
-            std::fs::write(&title_path, layer.clip.title.as_bytes()).map_err(|error| format!("не удалось создать файл титра предпросмотра: {error}"))?;
+            let title_path = std::env::temp_dir().join(format!(
+                "kadrix-preview-title-{}-{index}.txt",
+                std::process::id()
+            ));
+            std::fs::write(&title_path, layer.clip.title.as_bytes())
+                .map_err(|error| format!("не удалось создать файл титра предпросмотра: {error}"))?;
             temp_files.0.push(title_path.clone());
             let path = escape_filter_path(&title_path.to_string_lossy());
-            let font = ["/usr/share/fonts/TTF/DejaVuSans.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/noto/NotoSans-Regular.ttf"]
-                .iter().find(|candidate| Path::new(candidate).exists()).map(|font| format!("fontfile='{font}':")).unwrap_or_default();
+            let font = [
+                "/usr/share/fonts/TTF/DejaVuSans.ttf",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+            ]
+            .iter()
+            .find(|candidate| Path::new(candidate).exists())
+            .map(|font| format!("fontfile='{font}':"))
+            .unwrap_or_default();
             format!(",drawtext={font}textfile='{path}':fontcolor=white:fontsize={}:x=(w-text_w)/2:y=h*0.78:box=1:boxcolor=black@0.45:boxborderw=12:expansion=none", layer.clip.title_size.clamp(12, 180))
         };
         let layer_label = format!("preview_layer{index}");
@@ -459,12 +1260,57 @@ pub fn compose_preview_frame(layers: &[PreviewLayer]) -> Result<Vec<u8>, String>
         ));
         output_label = composite_label;
     }
-    args.extend(["-filter_complex".into(), graph, "-map".into(), format!("[{output_label}]"), "-frames:v".into(), "1".into(), "-f".into(), "rawvideo".into(), "-pix_fmt".into(), "rgba".into(), "pipe:1".into()]);
-    let output = Command::new("ffmpeg").args(args).output().map_err(|error| format!("не удалось запустить FFmpeg для композиции предпросмотра: {error}"))?;
-    if !output.status.success() { return Err(format!("FFmpeg предпросмотра: {}", String::from_utf8_lossy(&output.stderr).trim())); }
+    args.extend([
+        "-filter_complex".into(),
+        graph,
+        "-map".into(),
+        format!("[{output_label}]"),
+        "-frames:v".into(),
+        "1".into(),
+        "-f".into(),
+        "rawvideo".into(),
+        "-pix_fmt".into(),
+        "rgba".into(),
+        "pipe:1".into(),
+    ]);
+    let output = Command::new("ffmpeg")
+        .args(args)
+        .output()
+        .map_err(|error| {
+            format!("не удалось запустить FFmpeg для композиции предпросмотра: {error}")
+        })?;
+    if !output.status.success() {
+        return Err(format!(
+            "FFmpeg предпросмотра: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
     let expected = FRAME_WIDTH * FRAME_HEIGHT * 4;
-    if output.stdout.len() != expected { return Err(format!("неверный размер кадра композиции: {} байт", output.stdout.len())); }
+    if output.stdout.len() != expected {
+        return Err(format!(
+            "неверный размер кадра композиции: {} байт",
+            output.stdout.len()
+        ));
+    }
     Ok(output.stdout)
+}
+
+/// Кадр практически чёрный: выборочная средняя люминесценция RGB < 8/255.
+/// Пустой или неверного размера буфер чёрным не считается (неизвестно).
+pub fn frame_is_effectively_black(rgba: &[u8]) -> bool {
+    if rgba.is_empty() || rgba.len() % 4 != 0 {
+        return false;
+    }
+    let stride = 4 * 97;
+    let mut sum = 0u64;
+    let mut count = 0u64;
+    let mut i = 0usize;
+    while i + 2 < rgba.len() {
+        sum += (rgba[i] as u64 * 299 + rgba[i + 1] as u64 * 587 + rgba[i + 2] as u64 * 114) / 1000;
+        count += 1;
+        i += stride;
+    }
+    count > 0 && sum / count < 8
 }
 
 pub fn start_playback_decoder(
@@ -487,6 +1333,9 @@ pub fn start_playback_decoder(
         let mut temp_files = TempFileCleanup(Vec::new());
         for (index, layer) in layers.iter().enumerate() {
             let speed = layer.clip.speed.clamp(0.25, 4.0);
+            if path_looks_like_image(&layer.path) {
+                push_image_loop_args(&mut args);
+            }
             args.push("-ss".into());
             args.push(format!("{:.4}", layer.source_at.max(0.0)));
             args.push("-readrate".into());
@@ -496,16 +1345,29 @@ pub fn start_playback_decoder(
             let scaled_width = ((FRAME_WIDTH as f64 * layer.clip.scale.clamp(0.05, 4.0) / 2.0).round() as usize * 2).max(2);
             let scaled_height = ((FRAME_HEIGHT as f64 * layer.clip.scale.clamp(0.05, 4.0) / 2.0).round() as usize * 2).max(2);
             let scale = layer.clip.scale.clamp(0.05, 4.0);
-            let framing = if scale > 1.0 {
+            let (effective_x, effective_y) = transform_position_at(&layer.clip, layer.elapsed);
+            let has_transform = layer.clip.rotation.abs() > 0.01
+                || effective_x.abs() > 0.01
+                || effective_y.abs() > 0.01;
+            let framing = if has_transform {
+                let mode = if scale > 1.0 { "increase" } else { "decrease" };
+                format!("scale={scaled_width}:{scaled_height}:force_original_aspect_ratio={mode}")
+            } else if scale > 1.0 {
                 format!("scale={scaled_width}:{scaled_height}:force_original_aspect_ratio=increase,crop={FRAME_WIDTH}:{FRAME_HEIGHT}")
             } else {
                 format!("scale={scaled_width}:{scaled_height}:force_original_aspect_ratio=decrease,pad={FRAME_WIDTH}:{FRAME_HEIGHT}:(ow-iw)/2:(oh-ih)/2:color=black@0")
             };
-            let rotation = if layer.clip.rotation.abs() > 0.01 || layer.clip.transform_x.abs() > 0.01 || layer.clip.transform_y.abs() > 0.01 {
-                let offset_x = layer.clip.transform_x * FRAME_WIDTH as f64 / 100.0;
-                let offset_y = layer.clip.transform_y * FRAME_HEIGHT as f64 / 100.0;
-                format!(",pad={}:{}:{}:{}:color=black@0,rotate={:.5}*PI/180:ow={}:oh={}:c=black@0,crop={FRAME_WIDTH}:{FRAME_HEIGHT}:{:.2}:{:.2}", FRAME_WIDTH * 3, FRAME_HEIGHT * 3, FRAME_WIDTH, FRAME_HEIGHT, layer.clip.rotation, FRAME_WIDTH * 3, FRAME_HEIGHT * 3, FRAME_WIDTH as f64 - offset_x, FRAME_HEIGHT as f64 - offset_y)
-            } else { String::new() };
+            let rotation = if has_transform {
+                transform_block(
+                    FRAME_WIDTH as u32,
+                    FRAME_HEIGHT as u32,
+                    layer.clip.rotation,
+                    effective_x,
+                    effective_y,
+                )
+            } else {
+                String::new()
+            };
             let balance = format!(
                 "colorbalance=rs={:.4}:gs={:.4}:bs={:.4}:rm={:.4}:gm={:.4}:bm={:.4}:rh={:.4}:gh={:.4}:bh={:.4}",
                 layer.clip.lift[0], layer.clip.lift[1], layer.clip.lift[2], layer.clip.gamma[0], layer.clip.gamma[1], layer.clip.gamma[2], layer.clip.gain[0], layer.clip.gain[1], layer.clip.gain[2]
@@ -529,10 +1391,18 @@ pub fn start_playback_decoder(
                     .iter().find(|candidate| Path::new(candidate).exists()).map(|font| format!("fontfile='{font}':")).unwrap_or_default();
                 format!(",drawtext={font}textfile='{path}':fontcolor=white:fontsize={}:x=(w-text_w)/2:y=h*0.78:box=1:boxcolor=black@0.45:boxborderw=12:expansion=none", layer.clip.title_size.clamp(12, 180))
             };
+            let opacity_filter = if layer.clip.opacity < 0.999 {
+                format!(
+                    ",colorchannelmixer=aa={:.4}",
+                    layer.clip.opacity.clamp(0.0, 1.0)
+                )
+            } else {
+                String::new()
+            };
             let layer_label = format!("playback_layer{index}");
             let composite_label = format!("playback_composite{index}");
             graph.push_str(&format!(
-                "[{}:v:0]setpts=(PTS-STARTPTS)/{speed:.4},fps={fps},scale={FRAME_WIDTH}:{FRAME_HEIGHT}:force_original_aspect_ratio=decrease,pad={FRAME_WIDTH}:{FRAME_HEIGHT}:(ow-iw)/2:(oh-ih)/2,{framing}{rotation},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{effect_filter}{title_filter},format=rgba{transition_filter},format=rgba[{layer_label}];[{}][{layer_label}]overlay=x=0:y=0:eof_action=pass:shortest=0:repeatlast=0,format=rgba[{composite_label}];",
+                "[{}:v:0]setpts=(PTS-STARTPTS)/{speed:.4},fps={fps},scale={FRAME_WIDTH}:{FRAME_HEIGHT}:force_original_aspect_ratio=decrease,pad={FRAME_WIDTH}:{FRAME_HEIGHT}:(ow-iw)/2:(oh-ih)/2,{framing}{rotation},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{effect_filter}{title_filter},format=rgba{opacity_filter}{transition_filter},format=rgba[{layer_label}];[{}][{layer_label}]overlay=x=0:y=0:eof_action=pass:shortest=0:repeatlast=0,format=rgba[{composite_label}];",
                 index, layer.clip.brightness, layer.clip.contrast, layer.clip.saturation, output_label
             ));
             output_label = composite_label;
@@ -578,10 +1448,18 @@ pub fn start_playback_decoder(
 
 fn apply_grade(rgba: &mut [u8], grade: ColorGrade) {
     for pixel in rgba.chunks_exact_mut(4) {
-        let mut rgb = [pixel[0] as f32 / 255.0, pixel[1] as f32 / 255.0, pixel[2] as f32 / 255.0];
-        for value in &mut rgb { *value = ((*value - 0.5) * grade.contrast + 0.5 + grade.brightness).clamp(0.0, 1.0); }
+        let mut rgb = [
+            pixel[0] as f32 / 255.0,
+            pixel[1] as f32 / 255.0,
+            pixel[2] as f32 / 255.0,
+        ];
+        for value in &mut rgb {
+            *value = ((*value - 0.5) * grade.contrast + 0.5 + grade.brightness).clamp(0.0, 1.0);
+        }
         let luma = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
-        for value in &mut rgb { *value = (luma + (*value - luma) * grade.saturation).clamp(0.0, 1.0); }
+        for value in &mut rgb {
+            *value = (luma + (*value - luma) * grade.saturation).clamp(0.0, 1.0);
+        }
         let luma = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
         for channel in 0..3 {
             let shadows = 1.0 - luma;
@@ -590,39 +1468,80 @@ fn apply_grade(rgba: &mut [u8], grade: ColorGrade) {
             rgb[channel] = (rgb[channel]
                 + grade.lift[channel] * shadows
                 + grade.gamma[channel] * midtones
-                + grade.gain[channel] * highlights).clamp(0.0, 1.0);
+                + grade.gain[channel] * highlights)
+                .clamp(0.0, 1.0);
             pixel[channel] = (rgb[channel] * 255.0).round() as u8;
         }
     }
 }
 
 fn escape_filter_path(path: &str) -> String {
-    path.replace('\\', "\\\\").replace('\'', "\\'").replace(':', "\\:").replace(',', "\\,")
+    path.replace('\\', "\\\\")
+        .replace('\'', "\\'")
+        .replace(':', "\\:")
+        .replace(',', "\\,")
 }
 
-fn timeline_content_duration(clips: &[Clip], media: &[Media], video_tracks: usize, audio_tracks: usize) -> f64 {
-    clips.iter()
-        .filter(|clip| media.iter().any(|asset| {
-            (clip.track < video_tracks && asset.id == clip.media_id && asset.has_video)
-                || (clip.track >= video_tracks && clip.track < video_tracks + audio_tracks && asset.id == clip.media_id && asset.has_audio)
-        }))
+fn timeline_content_duration(
+    clips: &[Clip],
+    media: &[Media],
+    video_tracks: usize,
+    audio_tracks: usize,
+) -> f64 {
+    clips
+        .iter()
+        .filter(|clip| {
+            media.iter().any(|asset| {
+                (clip.track < video_tracks && asset.id == clip.media_id && asset.has_video)
+                    || (clip.track >= video_tracks
+                        && clip.track < video_tracks + audio_tracks
+                        && asset.id == clip.media_id
+                        && asset.has_audio)
+            })
+        })
         .map(Clip::end)
         .fold(0.0_f64, f64::max)
 }
 
-fn select_overlay_video_clips<'a>(clips: &'a [Clip], media: &[Media], video_tracks: usize, duration: f64) -> Vec<&'a Clip> {
-    let mut overlays: Vec<&Clip> = clips.iter()
-        .filter(|clip| clip.track > 0 && clip.track < video_tracks && clip.start < duration && media.iter().any(|asset| asset.id == clip.media_id && asset.has_video))
+fn select_overlay_video_clips<'a>(
+    clips: &'a [Clip],
+    media: &[Media],
+    video_tracks: usize,
+    duration: f64,
+    tracks: &[TrackControl],
+) -> Vec<&'a Clip> {
+    let mut overlays: Vec<&Clip> = clips
+        .iter()
+        .filter(|clip| {
+            clip.track > 0
+                && clip.track < video_tracks
+                && clip.start < duration
+                && video_track_visible(tracks, clip.track, video_tracks)
+                && media
+                    .iter()
+                    .any(|asset| asset.id == clip.media_id && asset.has_video)
+        })
         .collect();
-    overlays.sort_by(|a, b| a.track.cmp(&b.track).then_with(|| a.start.total_cmp(&b.start)));
+    overlays.sort_by(|a, b| {
+        a.track
+            .cmp(&b.track)
+            .then_with(|| a.start.total_cmp(&b.start))
+    });
     overlays
 }
 
 #[cfg(test)]
 mod tests {
+    use super::{
+        apply_grade, effective_preview_path_in, escape_filter_path, export_progress_fraction,
+        ffmpeg_progress_ms, generate_proxy, normalize_track_controls, proxy_path_for_root,
+        publish_export_file, select_overlay_video_clips, timeline_content_duration,
+        track_audio_audible, video_track_visible, Clip, ColorGrade, EffectPreset, FrameRequest,
+        FrameRequestQueue, Media, PreviewTarget, RenderProfile, TrackControl, FRAME_HEIGHT,
+        FRAME_WIDTH,
+    };
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
-    use super::{apply_grade, escape_filter_path, publish_export_file, select_overlay_video_clips, timeline_content_duration, Clip, ColorGrade, EffectPreset, FrameRequest, FrameRequestQueue, Media, PreviewTarget, RenderProfile, FRAME_HEIGHT, FRAME_WIDTH};
 
     #[test]
     fn legacy_media_defaults_favorite_to_false() {
@@ -641,7 +1560,14 @@ mod tests {
     #[test]
     fn frame_request_queue_coalesces_each_monitor_and_closes_cleanly() {
         let queue = FrameRequestQueue::new();
-        let request = |target, at| FrameRequest { target, path: PathBuf::from("sample.mp4"), at, generation: at as u64, grade: None, layers: Vec::new() };
+        let request = |target, at| FrameRequest {
+            target,
+            path: PathBuf::from("sample.mp4"),
+            at,
+            generation: at as u64,
+            grade: None,
+            layers: Vec::new(),
+        };
         queue.push(request(PreviewTarget::Source, 1.0));
         queue.push(request(PreviewTarget::Source, 2.0));
         queue.push(request(PreviewTarget::Timeline, 3.0));
@@ -654,26 +1580,198 @@ mod tests {
 
     #[test]
     fn filter_path_escapes_filter_separators() {
-        assert_eq!(escape_filter_path("/tmp/a:b,c\\d'e.txt"), "/tmp/a\\:b\\,c\\\\d\\'e.txt");
+        assert_eq!(
+            escape_filter_path("/tmp/a:b,c\\d'e.txt"),
+            "/tmp/a\\:b\\,c\\\\d\\'e.txt"
+        );
+    }
+
+    #[test]
+    fn clip_link_group_round_trips_through_json() {
+        let mut clip = test_clip(3, 0, 0.0, 9);
+        assert_eq!(clip.link_group, None);
+        clip.link_group = Some(3);
+        let json = serde_json::to_string(&clip).unwrap();
+        assert!(json.contains("\"link_group\":3"));
+        let reloaded: Clip = serde_json::from_str(&json).unwrap();
+        assert_eq!(reloaded.link_group, Some(3));
+        assert_eq!(reloaded.id, 3);
+    }
+
+    #[test]
+    fn older_clip_shape_ignores_link_group_and_drops_it_on_resave() {
+        // Симуляция формы Clip в сборке ДО link_group (только обязательные
+        // поля без default). serde игнорирует незнакомое поле при чтении,
+        // но при сохранении оно теряется: round-trip через старую версию
+        // НЕ сохраняет связи — откат не является lossless.
+        #[derive(serde::Serialize, serde::Deserialize)]
+        struct LegacyClip {
+            id: u64,
+            media_id: u64,
+            track: usize,
+            start: f64,
+            source_in: f64,
+            duration: f64,
+            volume: f64,
+            scale: f64,
+            brightness: f64,
+            contrast: f64,
+            saturation: f64,
+            lift: [f64; 3],
+            gamma: [f64; 3],
+            gain: [f64; 3],
+            title: String,
+            title_size: u32,
+        }
+        let mut clip = test_clip(5, 0, 0.0, 9);
+        clip.link_group = Some(5);
+        let json = serde_json::to_string(&clip).unwrap();
+        let legacy: LegacyClip = serde_json::from_str(&json).unwrap();
+        assert_eq!((legacy.id, legacy.start, legacy.duration), (5, 0.0, 2.0));
+        let resaved = serde_json::to_string(&legacy).unwrap();
+        assert!(!resaved.contains("link_group"));
+        let reloaded: Clip = serde_json::from_str(&resaved).unwrap();
+        assert_eq!(reloaded.link_group, None);
+        assert_eq!((reloaded.id, reloaded.duration), (5, 2.0));
+    }
+
+    #[test]
+    fn frame_blackness_detects_black_frames() {
+        let black = [0u8, 0, 0, 255].repeat(200 * 200);
+        assert!(super::frame_is_effectively_black(&black));
+        let white = [255u8, 255, 255, 255].repeat(200 * 200);
+        assert!(!super::frame_is_effectively_black(&white));
+        let dim = [12u8, 12, 12, 255].repeat(200 * 200);
+        assert!(!super::frame_is_effectively_black(&dim));
+        assert!(!super::frame_is_effectively_black(&[]));
+        assert!(!super::frame_is_effectively_black(&[0, 0, 0]));
+        let mut mixed = [0u8, 0, 0, 255].repeat(200 * 200);
+        for px in mixed.chunks_exact_mut(4).skip(100 * 200) {
+            px[0] = 255;
+            px[1] = 255;
+            px[2] = 255;
+        }
+        assert!(!super::frame_is_effectively_black(&mixed));
+    }
+
+    #[test]
+    fn parse_loudnorm_report_reads_measured_values() {
+        let stderr = "[Parsed_loudnorm_0 @ 0x123] \n{\n\t\"input_i\" : \"-23.45\",\n\t\"input_tp\" : \"-3.20\",\n\t\"input_lra\" : \"7.30\"\n}\n";
+        let report = super::parse_loudnorm_report(stderr).unwrap();
+        assert!((report.integrated_lufs + 23.45).abs() < 1e-9);
+        assert!((report.true_peak_dbtp + 3.20).abs() < 1e-9);
+        assert!((report.lra_lu - 7.30).abs() < 1e-9);
+        assert!(super::parse_loudnorm_report("no json here").is_none());
+        assert!(super::parse_loudnorm_report("{\"input_i\" : \"-inf\"}").is_none());
+    }
+
+    #[test]
+    fn loudness_measurement_without_audio_is_an_error() {
+        let error = super::measure_timeline_loudness(&[], &[], 1, 1, &[], 1.0).unwrap_err();
+        assert!(error.contains("нет"), "{error}");
+    }
+
+    #[test]
+    fn export_video_encoder_args_switch_between_x264_and_vaapi() {
+        let software = super::export_video_encoder_args(false, RenderProfile::Fast);
+        assert_eq!(
+            software,
+            vec!["libx264", "-preset", "veryfast", "-crf", "22"]
+        );
+        let vaapi = super::export_video_encoder_args(true, RenderProfile::Fast);
+        assert_eq!(vaapi, vec!["h264_vaapi", "-qp", "22"]);
+        let vaapi_quality = super::export_video_encoder_args(true, RenderProfile::Quality);
+        assert_eq!(vaapi_quality, vec!["h264_vaapi", "-qp", "18"]);
+    }
+
+    #[test]
+    fn vaapi_detection_helpers_parse_output_and_scan_render_nodes() {
+        assert!(super::encoders_output_mentions_h264_vaapi(
+            " V..... h264_vaapi              VAAPI H.264 encoder\n"
+        ));
+        assert!(!super::encoders_output_mentions_h264_vaapi(
+            " V..... libx264                 libx264 H.264 encoder\n"
+        ));
+        let dir = std::env::temp_dir().join(format!("nexora-vaapi-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(super::vaapi_render_node_in(&dir).is_none());
+        std::fs::write(dir.join("card1"), "").unwrap();
+        std::fs::write(dir.join("renderD129"), "").unwrap();
+        std::fs::write(dir.join("renderD128"), "").unwrap();
+        let found = super::vaapi_render_node_in(&dir).unwrap();
+        assert!(found.ends_with("renderD128"), "{}", found.display());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ffmpeg_progress_parsing_and_fraction() {
+        assert_eq!(ffmpeg_progress_ms("out_time_ms=1500000"), Some(1_500_000));
+        assert_eq!(ffmpeg_progress_ms("  out_time_ms=42  "), Some(42));
+        assert_eq!(ffmpeg_progress_ms("out_time_ms=N/A"), None);
+        assert_eq!(ffmpeg_progress_ms("frame=42"), None);
+        assert_eq!(ffmpeg_progress_ms("progress=end"), None);
+        assert_eq!(export_progress_fraction(1_500_000, 3.0), 0.5);
+        assert_eq!(export_progress_fraction(9_000_000, 3.0), 1.0);
+        assert_eq!(export_progress_fraction(0, 3.0), 0.0);
+        assert_eq!(export_progress_fraction(100, 0.0), 0.0);
+        assert_eq!(export_progress_fraction(100, f64::NAN), 0.0);
     }
 
     fn test_clip(id: u64, track: usize, start: f64, media_id: u64) -> Clip {
         Clip {
-            id, media_id, track, start, source_in: 0.0, duration: 2.0, speed: 1.0,
-            volume: 1.0, scale: 1.0, transform_x: 0.0, transform_y: 0.0,
-            rotation: 0.0, brightness: 0.0, contrast: 1.0, saturation: 1.0, effect: EffectPreset::None, effect_intensity: 1.0,
-            lift: [0.0; 3], gamma: [0.0; 3], gain: [0.0; 3], title: String::new(), title_size: 64,
-            transition_in: false, transition_duration: 0.5,
+            id,
+            media_id,
+            track,
+            start,
+            source_in: 0.0,
+            duration: 2.0,
+            speed: 1.0,
+            volume: 1.0,
+            opacity: 1.0,
+            scale: 1.0,
+            transform_x: 0.0,
+            transform_y: 0.0,
+            transform_keys: Vec::new(),
+            rotation: 0.0,
+            brightness: 0.0,
+            contrast: 1.0,
+            saturation: 1.0,
+            effect: EffectPreset::None,
+            effect_intensity: 1.0,
+            lift: [0.0; 3],
+            gamma: [0.0; 3],
+            gain: [0.0; 3],
+            title: String::new(),
+            title_size: 64,
+            transition_in: false,
+            transition_duration: 0.5,
+            link_group: None,
         }
     }
 
     fn test_media(id: u64, has_video: bool) -> Media {
-        Media { id, path: PathBuf::from(format!("sample-{id}.mp4")), duration: 8.0, width: 1920, height: 1080, fps: 30.0, has_video, has_audio: true, favorite: false }
+        Media {
+            id,
+            path: PathBuf::from(format!("sample-{id}.mp4")),
+            duration: 8.0,
+            width: 1920,
+            height: 1080,
+            fps: 30.0,
+            has_video,
+            has_audio: true,
+            favorite: false,
+            is_image: false,
+        }
     }
 
     fn temp_export_test_dir() -> PathBuf {
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        std::env::temp_dir().join(format!("kadrix-export-test-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)))
+        std::env::temp_dir().join(format!(
+            "kadrix-export-test-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ))
     }
 
     #[test]
@@ -681,6 +1779,7 @@ mod tests {
         let json = r#"{"id":1,"media_id":2,"track":0,"start":0.0,"source_in":0.0,"duration":2.0,"speed":1.0,"volume":1.0,"scale":1.0,"transform_x":0.0,"transform_y":0.0,"rotation":0.0,"brightness":0.0,"contrast":1.0,"saturation":1.0,"lift":[0.0,0.0,0.0],"gamma":[0.0,0.0,0.0],"gain":[0.0,0.0,0.0],"title":"","title_size":64}"#;
         let clip: Clip = serde_json::from_str(json).unwrap();
         assert!(!clip.transition_in);
+        assert_eq!(clip.link_group, None);
         assert_eq!(clip.transition_duration, 0.5);
         assert_eq!(clip.effect, EffectPreset::None);
         assert_eq!(clip.effect_intensity, 1.0);
@@ -693,7 +1792,10 @@ mod tests {
         assert!(filter.contains("(4.0000-0.0000-t)/0.7500"));
         assert!(filter.starts_with(",volume='max(0,"));
         assert_eq!(super::audio_transition_gain_filter(3.0, 0.0, 0.0, 0.0), "");
-        assert_eq!(super::audio_transition_gain_filter(3.0, 0.0, f64::NAN, f64::INFINITY), "");
+        assert_eq!(
+            super::audio_transition_gain_filter(3.0, 0.0, f64::NAN, f64::INFINITY),
+            ""
+        );
     }
 
     #[test]
@@ -716,6 +1818,143 @@ mod tests {
     }
 
     #[test]
+    fn export_input_seek_splits_source_position() {
+        use super::{export_input_seek, EXPORT_SEEK_MARGIN};
+        assert_eq!(export_input_seek(0.0), (0.0, 0.0));
+        assert_eq!(export_input_seek(1.5), (0.0, 1.5));
+        assert_eq!(
+            export_input_seek(EXPORT_SEEK_MARGIN),
+            (0.0, EXPORT_SEEK_MARGIN)
+        );
+        assert_eq!(export_input_seek(25.0), (20.0, EXPORT_SEEK_MARGIN));
+        assert_eq!(export_input_seek(-3.0), (0.0, 0.0));
+        for source_in in [0.0, 2.5, 5.0, 5.01, 30.0, 3600.0] {
+            let (seek, trim_start) = export_input_seek(source_in);
+            assert!((seek + trim_start - source_in).abs() < 1e-9);
+            assert!(trim_start <= EXPORT_SEEK_MARGIN);
+        }
+    }
+
+    /// Диагностический benchmark экспорта: рендер 5-секундного клипа из
+    /// конца 30-секундного файла против клипа с начала того же файла.
+    /// Запуск: cargo test --release export_benchmark -- --ignored --nocapture
+    #[test]
+    #[ignore = "export benchmark requires ffmpeg; run with --ignored"]
+    fn export_benchmark_trim_from_late_position() {
+        use std::sync::atomic::AtomicBool;
+        use std::sync::{Arc, Mutex};
+        let ffmpeg_ok = std::process::Command::new("ffmpeg")
+            .arg("-version")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success());
+        if !ffmpeg_ok {
+            eprintln!("::warning title=EXPORTBENCH::ffmpeg unavailable, skipped");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("nexora-export-bench-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("source30.mp4");
+        let generated = std::process::Command::new("ffmpeg")
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=duration=30:size=1280x720:rate=30",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-crf",
+                "23",
+                "-pix_fmt",
+                "yuv420p",
+            ])
+            .arg(&source)
+            .status()
+            .unwrap();
+        assert!(generated.success(), "lavfi source generation failed");
+        let media = vec![Media {
+            id: 1,
+            path: source.clone(),
+            duration: 30.0,
+            width: 1280,
+            height: 720,
+            fps: 30.0,
+            has_video: true,
+            has_audio: false,
+            favorite: false,
+            is_image: false,
+        }];
+        let make_clip = |source_in: f64| Clip {
+            id: 1,
+            media_id: 1,
+            track: 0,
+            start: 0.0,
+            source_in,
+            duration: 5.0,
+            speed: 1.0,
+            volume: 1.0,
+            opacity: 1.0,
+            scale: 1.0,
+            transform_x: 0.0,
+            transform_y: 0.0,
+            transform_keys: Vec::new(),
+            rotation: 0.0,
+            brightness: 0.0,
+            contrast: 1.0,
+            saturation: 1.0,
+            effect: EffectPreset::None,
+            effect_intensity: 0.0,
+            lift: [0.0; 3],
+            gamma: [0.0; 3],
+            gain: [0.0; 3],
+            title: String::new(),
+            title_size: 64,
+            transition_in: true,
+            transition_duration: 0.0,
+            link_group: None,
+        };
+        let render = |source_in: f64, name: &str| -> (f64, u64) {
+            let destination = dir.join(name);
+            let started = std::time::Instant::now();
+            let result = super::render_mp4(
+                &[make_clip(source_in)],
+                &media,
+                1280,
+                720,
+                30,
+                1,
+                0,
+                &[],
+                1.0,
+                RenderProfile::Fast,
+                false,
+                &destination,
+                Arc::new(Mutex::new(None)),
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(|_: f64| {}),
+            );
+            let elapsed = started.elapsed().as_secs_f64();
+            result.unwrap();
+            let bytes = std::fs::metadata(&destination).unwrap().len();
+            assert!(bytes > 10_000, "rendered file too small: {bytes}");
+            (elapsed, bytes)
+        };
+        let (at_start, bytes_start) = render(0.0, "from_start.mp4");
+        let (late, bytes_late) = render(25.0, "from_25s.mp4");
+        eprintln!(
+            "::warning title=EXPORTBENCH::from_start={at_start:.3}s bytes={bytes_start} trim_from_25s={late:.3}s bytes={bytes_late}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn export_staging_path_is_a_unique_mp4_sibling() {
         let destination = PathBuf::from("/tmp/final-render.mp4");
         let first = super::export_staging_path(&destination);
@@ -723,7 +1962,10 @@ mod tests {
         assert_ne!(first, destination);
         assert_ne!(first, second);
         assert_eq!(first.parent(), destination.parent());
-        assert_eq!(first.extension().and_then(|extension| extension.to_str()), Some("mp4"));
+        assert_eq!(
+            first.extension().and_then(|extension| extension.to_str()),
+            Some("mp4")
+        );
     }
 
     #[test]
@@ -768,7 +2010,16 @@ mod tests {
 
     #[test]
     fn effect_presets_serialize_stably_and_have_safe_filters() {
-        let effects = [EffectPreset::None, EffectPreset::Monochrome, EffectPreset::WarmFilm, EffectPreset::CoolTone, EffectPreset::Vintage, EffectPreset::Vignette, EffectPreset::Sharpen, EffectPreset::SoftFocus];
+        let effects = [
+            EffectPreset::None,
+            EffectPreset::Monochrome,
+            EffectPreset::WarmFilm,
+            EffectPreset::CoolTone,
+            EffectPreset::Vintage,
+            EffectPreset::Vignette,
+            EffectPreset::Sharpen,
+            EffectPreset::SoftFocus,
+        ];
         for effect in effects {
             let json = serde_json::to_string(&effect).unwrap();
             let decoded: EffectPreset = serde_json::from_str(&json).unwrap();
@@ -787,73 +2038,839 @@ mod tests {
 
     #[test]
     fn video_duration_includes_all_video_tracks_but_not_audio_clips() {
-        let clips = [test_clip(1, 0, 0.0, 1), test_clip(2, 2, 6.0, 1), test_clip(3, 1, 20.0, 2)];
+        let clips = [
+            test_clip(1, 0, 0.0, 1),
+            test_clip(2, 2, 6.0, 1),
+            test_clip(3, 1, 20.0, 2),
+        ];
         let media = [test_media(1, true), test_media(2, false)];
         assert_eq!(timeline_content_duration(&clips, &media, 3, 1), 8.0);
     }
 
     #[test]
     fn content_duration_includes_audio_only_tracks() {
-        let clips = [test_clip(1, 0, 0.0, 1), test_clip(2, 2, 6.0, 2), test_clip(3, 3, 20.0, 2)];
+        let clips = [
+            test_clip(1, 0, 0.0, 1),
+            test_clip(2, 2, 6.0, 2),
+            test_clip(3, 3, 20.0, 2),
+        ];
         let media = [test_media(1, true), test_media(2, false)];
         assert_eq!(timeline_content_duration(&clips, &media, 2, 2), 22.0);
     }
 
     #[test]
+    fn probe_ignores_attached_picture_cover_art() {
+        let data: serde_json::Value = serde_json::from_str(r#"{"format":{"duration":"184.2"},"streams":[{"codec_type":"audio","duration":"184.2"},{"codec_type":"video","width":500,"height":500,"r_frame_rate":"0/0","disposition":{"attached_pic":1}}]}"#).unwrap();
+        let media = super::parse_probe_json(7, &PathBuf::from("song.mp3"), &data).unwrap();
+        assert!(media.has_audio);
+        assert!(!media.has_video);
+        assert_eq!(media.width, 0);
+        assert_eq!(media.height, 0);
+        assert_eq!(media.duration, 184.2);
+    }
+
+    #[test]
+    fn probe_falls_back_to_stream_duration_and_first_video_stream() {
+        let data: serde_json::Value = serde_json::from_str(r#"{"streams":[{"codec_type":"video","width":1280,"height":720,"r_frame_rate":"0/0","avg_frame_rate":"25/1","duration":"12.5"},{"codec_type":"video","width":640,"height":360,"r_frame_rate":"30/1","duration":"12.5"},{"codec_type":"audio","duration":"12.4"}]}"#).unwrap();
+        let media = super::parse_probe_json(3, &PathBuf::from("clip.mkv"), &data).unwrap();
+        assert!(media.has_video && media.has_audio);
+        assert_eq!((media.width, media.height), (1280, 720));
+        assert_eq!(media.fps, 25.0);
+        assert_eq!(media.duration, 12.5);
+    }
+
+    #[test]
+    fn probe_rejects_missing_streams_and_zero_duration() {
+        let no_streams: serde_json::Value =
+            serde_json::from_str(r#"{"format":{"duration":"3.0"}}"#).unwrap();
+        assert!(super::parse_probe_json(1, &PathBuf::from("x.mp4"), &no_streams).is_err());
+        let zero_duration: serde_json::Value =
+            serde_json::from_str(r#"{"streams":[{"codec_type":"audio","duration":"0"}]}"#).unwrap();
+        assert!(super::parse_probe_json(1, &PathBuf::from("x.mp3"), &zero_duration).is_err());
+    }
+
+    #[test]
+    fn probe_marks_still_images_but_not_cover_art() {
+        let data: serde_json::Value = serde_json::from_str(r#"{"format":{"duration":"0.04"},"streams":[{"codec_type":"video","width":4000,"height":3000,"r_frame_rate":"25/1"}]}"#).unwrap();
+        let media = super::parse_probe_json(9, &PathBuf::from("photo.PNG"), &data).unwrap();
+        assert!(media.is_image);
+        assert!(media.has_video && !media.has_audio);
+        assert_eq!((media.width, media.height), (4000, 3000));
+        let video = super::parse_probe_json(10, &PathBuf::from("clip.mp4"), &data).unwrap();
+        assert!(!video.is_image);
+        assert!(super::path_looks_like_image(&PathBuf::from("a.JPEG")));
+        assert!(!super::path_looks_like_image(&PathBuf::from("a.mp4")));
+    }
+
+    #[test]
+    fn still_image_target_size_fits_box_with_even_sides() {
+        use super::still_image_target_size;
+        assert_eq!(still_image_target_size(4000, 3000), (960, 720));
+        assert_eq!(still_image_target_size(1920, 1080), (1280, 720));
+        assert_eq!(still_image_target_size(640, 480), (960, 720));
+        assert_eq!(still_image_target_size(0, 0), (1280, 720));
+        assert_eq!(still_image_target_size(1000, 333), (1280, 426));
+    }
+
+    fn keyframed_test_clip() -> Clip {
+        Clip {
+            id: 1,
+            media_id: 1,
+            track: 0,
+            start: 0.0,
+            source_in: 0.0,
+            duration: 4.0,
+            speed: 1.0,
+            volume: 1.0,
+            opacity: 1.0,
+            scale: 1.0,
+            transform_x: 10.0,
+            transform_y: 20.0,
+            transform_keys: Vec::new(),
+            rotation: 0.0,
+            brightness: 0.0,
+            contrast: 1.0,
+            saturation: 1.0,
+            effect: EffectPreset::None,
+            effect_intensity: 0.0,
+            lift: [0.0; 3],
+            gamma: [0.0; 3],
+            gain: [0.0; 3],
+            title: String::new(),
+            title_size: 64,
+            transition_in: false,
+            transition_duration: 0.0,
+            link_group: None,
+        }
+    }
+
+    #[test]
+    fn transform_position_interpolates_keys_and_holds_ends() {
+        let mut clip = keyframed_test_clip();
+        assert_eq!(super::transform_position_at(&clip, 1.0), (10.0, 20.0));
+        clip.transform_keys = vec![
+            super::TransformKey {
+                time: 1.0,
+                x: 0.0,
+                y: 0.0,
+            },
+            super::TransformKey {
+                time: 3.0,
+                x: 100.0,
+                y: 50.0,
+            },
+        ];
+        assert_eq!(super::transform_position_at(&clip, 0.0), (0.0, 0.0));
+        assert_eq!(super::transform_position_at(&clip, 1.0), (0.0, 0.0));
+        assert_eq!(super::transform_position_at(&clip, 2.0), (50.0, 25.0));
+        assert_eq!(super::transform_position_at(&clip, 3.0), (100.0, 50.0));
+        assert_eq!(super::transform_position_at(&clip, 99.0), (100.0, 50.0));
+    }
+
+    #[test]
+    fn transform_key_upsert_sorts_replaces_and_removes() {
+        let mut keys = Vec::new();
+        super::upsert_transform_key(
+            &mut keys,
+            super::TransformKey {
+                time: 2.0,
+                x: 1.0,
+                y: 2.0,
+            },
+        );
+        super::upsert_transform_key(
+            &mut keys,
+            super::TransformKey {
+                time: 0.5,
+                x: 3.0,
+                y: 4.0,
+            },
+        );
+        assert_eq!(
+            keys.iter().map(|key| key.time).collect::<Vec<_>>(),
+            vec![0.5, 2.0]
+        );
+        super::upsert_transform_key(
+            &mut keys,
+            super::TransformKey {
+                time: 2.005,
+                x: 9.0,
+                y: 9.0,
+            },
+        );
+        assert_eq!(keys.len(), 2);
+        assert_eq!((keys[1].x, keys[1].y), (9.0, 9.0));
+        super::remove_transform_key(&mut keys, 0);
+        assert_eq!(keys.len(), 1);
+        super::remove_transform_key(&mut keys, 42);
+        assert_eq!(keys.len(), 1);
+    }
+
+    #[test]
+    fn expand_keyframed_clip_covers_range_with_midpoint_positions() {
+        let mut clip = keyframed_test_clip();
+        clip.start = 10.0;
+        clip.source_in = 2.0;
+        clip.speed = 2.0;
+        clip.duration = 4.0;
+        clip.transition_in = true;
+        clip.transform_keys = vec![
+            super::TransformKey {
+                time: 0.0,
+                x: -100.0,
+                y: 0.0,
+            },
+            super::TransformKey {
+                time: 2.0,
+                x: 0.0,
+                y: 10.0,
+            },
+            super::TransformKey {
+                time: 4.0,
+                x: 100.0,
+                y: 20.0,
+            },
+        ];
+        let subs = super::expand_transform_keyframe_clips(&clip);
+        assert_eq!(subs.len(), 2);
+        assert_eq!(
+            (subs[0].start, subs[0].duration, subs[0].source_in),
+            (10.0, 2.0, 2.0)
+        );
+        assert_eq!((subs[0].transform_x, subs[0].transform_y), (-50.0, 5.0));
+        assert!(subs[0].transition_in);
+        assert_eq!(
+            (subs[1].start, subs[1].duration, subs[1].source_in),
+            (12.0, 2.0, 6.0)
+        );
+        assert_eq!((subs[1].transform_x, subs[1].transform_y), (50.0, 15.0));
+        assert!(!subs[1].transition_in);
+        assert!(subs.iter().all(|sub| sub.transform_keys.is_empty()));
+    }
+
+    #[test]
+    fn transform_offset_px_scales_from_reference_canvas() {
+        use super::transform_offset_px;
+        // Превью-канвас — эталон: значение проходит как есть.
+        assert_eq!(transform_offset_px(-50.0, 640.0, 640.0), -50.0);
+        assert_eq!(transform_offset_px(-50.0, 360.0, 360.0), -50.0);
+        // Экспорт 1920x1080: те же относительные −50 px эталона.
+        assert_eq!(transform_offset_px(-50.0, 1920.0, 640.0), -150.0);
+        assert_eq!(transform_offset_px(-50.0, 1080.0, 360.0), -150.0);
+        assert_eq!(transform_offset_px(0.0, 1920.0, 640.0), 0.0);
+        assert_eq!(transform_offset_px(100.0, 640.0, 0.0), 0.0);
+    }
+
+    #[test]
+    fn transform_window_covers_canvas_within_zoom_margin() {
+        use super::transform_crop_origin;
+        // Канвас превью 640x360, scale 1.25: слой 800x450, запас по X — 80 px.
+        // Сдвиг −50 px целиком внутри запаса: окно покрыто слоем полностью.
+        let (ox, oy) = transform_crop_origin(640.0, 360.0, 800.0, 450.0, -50.0, 0.0);
+        assert_eq!((ox, oy), (770.0, 405.0));
+        assert!(ox >= 640.0 && ox + 640.0 <= 640.0 + 800.0);
+        assert!(oy >= 360.0 && oy + 360.0 <= 360.0 + 450.0);
+        // Сдвиг больше запаса (старая процентная ошибка давала −320 px при
+        // −50%): справа законно появляется пустота трансформации.
+        let (ox_far, _) = transform_crop_origin(640.0, 360.0, 800.0, 450.0, -320.0, 0.0);
+        assert!(ox_far + 640.0 > 640.0 + 800.0);
+        // Без масштаба любой сдвиг открывает край ровно на величину сдвига.
+        let (ox_plain, _) = transform_crop_origin(640.0, 360.0, 640.0, 360.0, -50.0, 0.0);
+        assert_eq!(ox_plain + 640.0 - (640.0 + 640.0), 50.0);
+    }
+
+    #[test]
+    fn synthetic_preview_transform_keeps_full_frame() {
+        let ffmpeg_ok = std::process::Command::new("ffmpeg")
+            .arg("-version")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success());
+        if !ffmpeg_ok {
+            eprintln!("ffmpeg unavailable, synthetic preview test skipped");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("nexora-synth-preview-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("red.mp4");
+        let generated = std::process::Command::new("ffmpeg")
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=red:s=1280x720:r=25:d=1",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-crf",
+                "12",
+                "-pix_fmt",
+                "yuv420p",
+            ])
+            .arg(&source)
+            .status()
+            .unwrap();
+        assert!(generated.success(), "lavfi red source generation failed");
+        let make_clip = |transform_x: f64, scale: f64| Clip {
+            id: 1,
+            media_id: 1,
+            track: 0,
+            start: 0.0,
+            source_in: 0.0,
+            duration: 1.0,
+            speed: 1.0,
+            volume: 1.0,
+            opacity: 1.0,
+            scale,
+            transform_x,
+            transform_y: 0.0,
+            transform_keys: Vec::new(),
+            rotation: 0.0,
+            brightness: 0.0,
+            contrast: 1.0,
+            saturation: 1.0,
+            effect: EffectPreset::None,
+            effect_intensity: 1.0,
+            lift: [0.0; 3],
+            gamma: [0.0; 3],
+            gain: [0.0; 3],
+            title: String::new(),
+            title_size: 64,
+            transition_in: false,
+            transition_duration: 0.5,
+            link_group: None,
+        };
+        let layer = |clip: Clip| super::PreviewLayer {
+            path: source.clone(),
+            source_at: 0.0,
+            clip,
+            transition_gain: 1.0,
+            fade_in: 0.0,
+            fade_out: 0.0,
+            elapsed: 0.0,
+        };
+        let pixel = |frame: &[u8], x: usize, y: usize| {
+            let i = (y * FRAME_WIDTH + x) * 4;
+            (frame[i], frame[i + 1], frame[i + 2], frame[i + 3])
+        };
+        let assert_red = |frame: &[u8], x: usize, y: usize, ctx: &str| {
+            let (r, g, b, a) = pixel(frame, x, y);
+            assert!(
+                a > 200 && r > 150 && g < 100 && b < 100,
+                "{ctx}: pixel {x},{y} = r{r} g{g} b{b} a{a}"
+            );
+        };
+        // Прямой декод источника: края кадра красные (сам источник исправен).
+        let direct = super::decode_frame(&source, 0.0).unwrap();
+        assert_red(&direct, 637, 180, "decode_frame right edge");
+        // Регрессия скриншота: scale 1.25, X −50 px — весь кадр красный,
+        // включая правый и нижний края (запас масштаба это покрывает).
+        let frame = super::compose_preview_frame(&[layer(make_clip(-50.0, 1.25))]).unwrap();
+        assert_eq!(frame.len(), FRAME_WIDTH * FRAME_HEIGHT * 4);
+        for (x, y) in [(2, 180), (320, 180), (637, 180), (320, 2), (320, 357)] {
+            assert_red(&frame, x, y, "transformed preview");
+        }
+        // Сдвиг за пределы запаса масштаба: справа пустота трансформации —
+        // чёрный цвет, и тест её видит (контроль чувствительности проверки).
+        let shifted = super::compose_preview_frame(&[layer(make_clip(-640.0, 1.25))]).unwrap();
+        let (r, g, b, _) = pixel(&shifted, 637, 180);
+        assert!(
+            r < 40 && g < 40 && b < 40,
+            "expected transform void at right edge, got r{r} g{g} b{b}"
+        );
+        assert_red(&shifted, 2, 180, "shifted preview left edge");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn export_audio_format_forces_stereo_48000() {
+        assert_eq!(
+            super::EXPORT_STEREO_AUDIO,
+            "aformat=sample_rates=48000:channel_layouts=stereo"
+        );
+    }
+
+    #[test]
+    fn track_control_visibility_and_audibility_matrix() {
+        // tracks: V1, V2, A1, A2 — все нейтральные.
+        let plain = vec![TrackControl::default(); 4];
+        assert!(video_track_visible(&plain, 0, 2) && video_track_visible(&plain, 1, 2));
+        assert!(track_audio_audible(&plain, 0, 2) && track_audio_audible(&plain, 2, 2));
+        // Скрытие V2 не влияет на его звук и на V1.
+        let mut hidden = plain.clone();
+        hidden[1].hidden = true;
+        assert!(!video_track_visible(&hidden, 1, 2));
+        assert!(video_track_visible(&hidden, 0, 2));
+        assert!(track_audio_audible(&hidden, 1, 2));
+        // Video-solo: V2 скрывает V1 (но не выключает звук V1).
+        let mut video_solo = plain.clone();
+        video_solo[1].solo = true;
+        assert!(!video_track_visible(&video_solo, 0, 2));
+        assert!(video_track_visible(&video_solo, 1, 2));
+        assert!(track_audio_audible(&video_solo, 0, 2));
+        // Audio-solo на A1: слышна только A1; встроенный звук V1/V2 молчит.
+        let mut audio_solo = plain.clone();
+        audio_solo[2].solo = true;
+        assert!(track_audio_audible(&audio_solo, 2, 2));
+        assert!(!track_audio_audible(&audio_solo, 3, 2));
+        assert!(!track_audio_audible(&audio_solo, 0, 2));
+        // Mute всегда побеждает (даже против solo на той же дорожке).
+        let mut muted_solo = plain.clone();
+        muted_solo[2].solo = true;
+        muted_solo[2].muted = true;
+        assert!(!track_audio_audible(&muted_solo, 2, 2));
+        // Отсутствующие записи — нейтральные настройки.
+        assert!(video_track_visible(&[], 0, 1));
+        assert!(track_audio_audible(&[], 5, 1));
+        // Нормализация: паддинг и обрезка без изменения сохранённых флагов.
+        let padded = normalize_track_controls(
+            vec![TrackControl {
+                locked: true,
+                ..Default::default()
+            }],
+            3,
+        );
+        assert_eq!(padded.len(), 3);
+        assert!(padded[0].locked && !padded[1].locked && !padded[2].muted);
+        let trimmed = normalize_track_controls(vec![TrackControl::default(); 5], 2);
+        assert_eq!(trimmed.len(), 2);
+        // Сериализация/старые формы: отсутствующие поля = false.
+        let decoded: TrackControl = serde_json::from_str("{}").unwrap();
+        assert_eq!(decoded, TrackControl::default());
+    }
+
+    #[test]
+    fn audible_volume_multiplies_clip_track_and_master() {
+        use super::audible_volume;
+        let mut clip = test_clip(1, 1, 0.0, 7);
+        clip.volume = 0.5;
+        let tracks = vec![
+            TrackControl::default(),
+            TrackControl {
+                volume: 0.8,
+                ..Default::default()
+            },
+        ];
+        assert!((audible_volume(&clip, &tracks, 1.5) - 0.6).abs() < 1e-12);
+        assert_eq!(audible_volume(&clip, &[], 1.0), 0.5);
+        assert_eq!(TrackControl::default().volume, 1.0);
+        let decoded: TrackControl = serde_json::from_str("{}").unwrap();
+        assert_eq!(decoded.volume, 1.0);
+    }
+
+    #[test]
+    fn proxy_path_is_deterministic_in_cache_root_and_falls_back_to_original() {
+        let base = temp_export_test_dir();
+        let root = base.join("proxies");
+        let source = PathBuf::from("/media/original/clip one.mp4");
+        let first = proxy_path_for_root(&root, &source);
+        let second = proxy_path_for_root(&root, &source);
+        assert_eq!(first, second);
+        assert_eq!(first.parent(), Some(root.as_path()));
+        assert_ne!(
+            first,
+            proxy_path_for_root(&root, &PathBuf::from("/media/original/other.mp4"))
+        );
+        let asset = Media {
+            id: 3,
+            path: source.clone(),
+            duration: 10.0,
+            width: 1920,
+            height: 1080,
+            fps: 25.0,
+            has_video: true,
+            has_audio: true,
+            favorite: false,
+            is_image: false,
+        };
+        // Прокси ещё нет — fallback на оригинал, даже при включённом тогле.
+        assert_eq!(effective_preview_path_in(&asset, true, &root), source);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(&first, b"proxy").unwrap();
+        assert_eq!(effective_preview_path_in(&asset, true, &root), first);
+        // Тогл выключен — всегда оригинал.
+        assert_eq!(effective_preview_path_in(&asset, false, &root), source);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn cancelled_proxy_generation_preserves_source_and_leaves_no_files() {
+        let directory = temp_export_test_dir();
+        std::fs::create_dir_all(&directory).unwrap();
+        let source = directory.join("original.mp4");
+        std::fs::write(&source, b"original bytes").unwrap();
+        let destination = directory.join("cache").join("proxy.mp4");
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let progress: std::sync::Arc<dyn Fn(f64) + Send + Sync> = std::sync::Arc::new(|_| {});
+        let result = generate_proxy(&source, 10.0, &destination, &cancel, &progress);
+        let error = result.expect_err("предварительно отменённая генерация должна отказать");
+        assert!(error.contains("отменена"), "{error}");
+        assert!(!destination.exists());
+        assert_eq!(std::fs::read(&source).unwrap(), b"original bytes");
+        let cache_entries = std::fs::read_dir(destination.parent().unwrap())
+            .map(|entries| entries.count())
+            .unwrap_or(0);
+        assert_eq!(
+            cache_entries, 0,
+            "после отмены не должно остаться временных файлов"
+        );
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
     fn overlay_clips_are_sorted_by_track_then_time_and_invalid_tracks_are_skipped() {
-        let clips = [test_clip(1, 2, 4.0, 1), test_clip(2, 1, 5.0, 1), test_clip(3, 1, 1.0, 1), test_clip(4, 3, 0.0, 1), test_clip(5, 1, 0.0, 2)];
+        let clips = [
+            test_clip(1, 2, 4.0, 1),
+            test_clip(2, 1, 5.0, 1),
+            test_clip(3, 1, 1.0, 1),
+            test_clip(4, 3, 0.0, 1),
+            test_clip(5, 1, 0.0, 2),
+        ];
         let media = [test_media(1, true), test_media(2, false)];
-        let overlays = select_overlay_video_clips(&clips, &media, 3, 10.0);
-        assert_eq!(overlays.iter().map(|clip| clip.id).collect::<Vec<_>>(), vec![3, 2, 1]);
+        let overlays = select_overlay_video_clips(&clips, &media, 3, 10.0, &[]);
+        assert_eq!(
+            overlays.iter().map(|clip| clip.id).collect::<Vec<_>>(),
+            vec![3, 2, 1]
+        );
     }
 }
 
 struct TempFileCleanup(Vec<PathBuf>);
 
 impl Drop for TempFileCleanup {
-    fn drop(&mut self) { for path in self.0.drain(..) { let _ = std::fs::remove_file(path); } }
+    fn drop(&mut self) {
+        for path in self.0.drain(..) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
 }
 
 fn export_staging_path(destination: &Path) -> PathBuf {
     static NEXT_EXPORT_ID: AtomicU64 = AtomicU64::new(0);
     let sequence = NEXT_EXPORT_ID.fetch_add(1, Ordering::Relaxed);
     let staged_name = format!(".nexora-export-{}-{sequence}.tmp.mp4", std::process::id());
-    destination.parent().unwrap_or_else(|| Path::new(".")).join(staged_name)
+    destination
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(staged_name)
 }
 
 fn reserve_export_staging_file(destination: &Path) -> std::io::Result<PathBuf> {
     for _ in 0..100 {
         let candidate = export_staging_path(destination);
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&candidate) {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
             Ok(_) => return Ok(candidate),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(error),
         }
     }
-    Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "не удалось зарезервировать уникальный временный файл экспорта"))
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "не удалось зарезервировать уникальный временный файл экспорта",
+    ))
 }
 
 fn publish_export_file(staged: &Path, destination: &Path) -> std::io::Result<()> {
     std::fs::rename(staged, destination)
 }
 
-pub fn render_mp4(clips: &[Clip], media: &[Media], width: u32, height: u32, fps: u32, video_tracks: usize, audio_tracks: usize, profile: RenderProfile, destination: &Path, process_slot: Arc<Mutex<Option<Child>>>, cancel: Arc<AtomicBool>) -> Result<String, String> {
+/// Все аудиосегменты экспорта приводятся к одной раскладке: concat и amix
+/// требуют совпадающих формата и channel layout у всех входов, иначе
+/// mono-клип рядом со stereo-клипом ломает рендер.
+const EXPORT_STEREO_AUDIO: &str = "aformat=sample_rates=48000:channel_layouts=stereo";
+
+/// Разбор строки ffmpeg `-progress` (`out_time_ms=1234567`, микросекунды).
+fn ffmpeg_progress_ms(line: &str) -> Option<u64> {
+    line.trim()
+        .strip_prefix("out_time_ms=")?
+        .trim()
+        .parse()
+        .ok()
+}
+
+fn export_progress_fraction(out_time_ms: u64, duration: f64) -> f64 {
+    if duration > 0.0 && duration.is_finite() {
+        (out_time_ms as f64 / 1_000_000.0 / duration).clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+/// Запас для точного input-seek при экспорте: ffmpeg с `-ss` перед `-i`
+/// прыгает к ключевому кадру не позже точки и отбрасывает кадры до неё;
+/// точную границу внутри фильтра задаёт trim/atrim с относительным
+/// стартом (метки времени после input-seek начинаются от точки seek).
+const EXPORT_SEEK_MARGIN: f64 = 5.0;
+
+/// Возвращает (позиция input-seek, относительный старт trim) для клипа,
+/// начинающегося в source_in исходника. Для коротких source_in seek не
+/// нужен: (0.0, source_in). Инвариант: seek + trim_start == source_in.
+fn export_input_seek(source_in: f64) -> (f64, f64) {
+    let source_in = source_in.max(0.0);
+    if source_in > EXPORT_SEEK_MARGIN {
+        (source_in - EXPORT_SEEK_MARGIN, EXPORT_SEEK_MARGIN)
+    } else {
+        (0.0, source_in)
+    }
+}
+
+fn push_export_input(args: &mut Vec<String>, path: &Path, source_in: f64) -> f64 {
+    if path_looks_like_image(path) {
+        push_image_loop_args(args);
+    }
+    let (seek, trim_start) = export_input_seek(source_in);
+    if seek > 0.0 {
+        args.push("-ss".into());
+        args.push(format!("{seek:.4}"));
+    }
+    args.push("-i".into());
+    args.push(path.to_string_lossy().into_owned());
+    trim_start
+}
+
+/// Аргументы видеокодера экспорта: программный libx264 или h264_vaapi.
+/// У VA-API вместо CRF используется постоянный QP с тем же значением.
+fn export_video_encoder_args(use_vaapi: bool, profile: RenderProfile) -> Vec<String> {
+    if use_vaapi {
+        vec!["h264_vaapi".into(), "-qp".into(), profile.crf().to_string()]
+    } else {
+        vec![
+            "libx264".into(),
+            "-preset".into(),
+            profile.encoder_preset().into(),
+            "-crf".into(),
+            profile.crf().to_string(),
+        ]
+    }
+}
+
+fn first_vaapi_render_node() -> Option<PathBuf> {
+    vaapi_render_node_in(Path::new("/dev/dri"))
+}
+
+/// Первый рендер-узел DRM (`renderD*`) в каталоге; выбор по имени файла.
+fn vaapi_render_node_in(dir: &Path) -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .map(|name| name.to_string_lossy().starts_with("renderD"))
+                .unwrap_or(false)
+        })
+        .collect();
+    candidates.sort();
+    candidates.into_iter().next()
+}
+
+fn encoders_output_mentions_h264_vaapi(text: &str) -> bool {
+    text.lines().any(|line| line.contains("h264_vaapi"))
+}
+
+fn ffmpeg_supports_h264_vaapi() -> bool {
+    let Ok(output) = Command::new("ffmpeg")
+        .args(["-hide_banner", "-encoders"])
+        .output()
+    else {
+        return false;
+    };
+    encoders_output_mentions_h264_vaapi(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// Доступен ли аппаратный энкодер h264_vaapi: нужны рендер-узел DRM
+/// и поддержка энкодера в системном FFmpeg.
+pub fn vaapi_encode_available() -> bool {
+    first_vaapi_render_node().is_some() && ffmpeg_supports_h264_vaapi()
+}
+
+/// Результат офлайн-замера громкости таймлайна (ffmpeg loudnorm).
+#[derive(Clone, Copy, Debug)]
+pub struct LoudnessReport {
+    /// Интегрированная громкость, LUFS.
+    pub integrated_lufs: f64,
+    /// Истинный пик, dBTP.
+    pub true_peak_dbtp: f64,
+    /// Диапазон громкости (LRA), LU.
+    pub lra_lu: f64,
+}
+
+fn parse_loudnorm_report(stderr: &str) -> Option<LoudnessReport> {
+    let start = stderr.rfind('{')?;
+    let block = &stderr[start..];
+    let end = block.find('}')?;
+    let json = &block[..=end];
+    let get = |key: &str| -> Option<f64> {
+        let needle = format!("\"{key}\"");
+        let after = json.split(&needle).nth(1)?;
+        let number: String = after
+            .chars()
+            .skip_while(|c| !c.is_ascii_digit() && *c != '-' && *c != '.')
+            .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-')
+            .collect();
+        number.parse().ok()
+    };
+    Some(LoudnessReport {
+        integrated_lufs: get("input_i")?,
+        true_peak_dbtp: get("input_tp")?,
+        lra_lu: get("input_lra")?,
+    })
+}
+
+/// Офлайн-замер громкости аудиомикса таймлайна: строится та же аудиосхема,
+/// что в экспорте (видимые/нескрытые дорожки, mute/solo, громкости клипов,
+/// дорожек и мастера), микс пропускается через loudnorm в один проход.
+pub fn measure_timeline_loudness(
+    clips: &[Clip],
+    media: &[Media],
+    video_tracks: usize,
+    audio_tracks: usize,
+    tracks: &[TrackControl],
+    master_volume: f64,
+) -> Result<LoudnessReport, String> {
+    let duration = timeline_content_duration(clips, media, video_tracks, audio_tracks);
+    if duration <= 0.001 {
+        return Err("На таймлайне нет содержимого для замера.".to_owned());
+    }
+    let mut args: Vec<String> = vec!["-hide_banner".into(), "-loglevel".into(), "info".into()];
+    let mut graph = String::new();
+    let mut labels: Vec<String> = Vec::new();
+    let mut input_count = 0_usize;
+    for clip in clips {
+        if clip.duration <= 0.0 || clip.start >= duration {
+            continue;
+        }
+        let Some(asset) = media
+            .iter()
+            .find(|asset| asset.id == clip.media_id && asset.has_audio)
+        else {
+            continue;
+        };
+        if !track_audio_audible(tracks, clip.track, video_tracks) {
+            continue;
+        }
+        let volume = audible_volume(clip, tracks, master_volume);
+        if volume <= 0.0001 {
+            continue;
+        }
+        let input_id = input_count;
+        input_count += 1;
+        let trim_start = push_export_input(&mut args, &asset.path, clip.source_in);
+        let label = format!("meas{input_id}");
+        let delay = (clip.start.max(0.0) * 1000.0) as u64;
+        let speed = clip.speed.clamp(0.5, 2.0);
+        graph.push_str(&format!("[{input_id}:a:0]atrim=start={trim_start:.4}:duration={:.4},asetpts=PTS-STARTPTS,atempo={speed:.4},aresample=48000,{EXPORT_STEREO_AUDIO},volume={volume:.4},adelay={delay}|{delay},apad,atrim=duration={duration:.4}[{label}];", clip.duration * clip.speed));
+        labels.push(format!("[{label}]"));
+    }
+    if labels.is_empty() {
+        return Err("На таймлайне нет слышимого аудио для замера.".to_owned());
+    }
+    if labels.len() == 1 {
+        graph.push_str(&format!("{}anull[aout];", labels[0]));
+    } else {
+        graph.push_str(&format!(
+            "{}amix=inputs={}:duration=longest:dropout_transition=0:normalize=0[aout];",
+            labels.concat(),
+            labels.len()
+        ));
+    }
+    graph.push_str("[aout]loudnorm=I=-16:TP=-1.5:LRA=11:print_format=json[lnout]");
+    args.extend([
+        "-filter_complex".into(),
+        graph,
+        "-map".into(),
+        "[lnout]".into(),
+        "-f".into(),
+        "null".into(),
+        "-".into(),
+    ]);
+    let output = Command::new("ffmpeg")
+        .args(&args)
+        .output()
+        .map_err(|error| format!("не удалось запустить ffmpeg: {error}"))?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let Some(report) = parse_loudnorm_report(&stderr) else {
+        let tail: Vec<&str> = stderr.lines().rev().take(4).collect();
+        return Err(format!(
+            "не удалось разобрать результат loudnorm: {}",
+            tail.join(" | ")
+        ));
+    };
+    Ok(report)
+}
+
+pub fn render_mp4(
+    clips: &[Clip],
+    media: &[Media],
+    width: u32,
+    height: u32,
+    fps: u32,
+    video_tracks: usize,
+    audio_tracks: usize,
+    tracks: &[TrackControl],
+    master_volume: f64,
+    profile: RenderProfile,
+    use_vaapi: bool,
+    destination: &Path,
+    process_slot: Arc<Mutex<Option<Child>>>,
+    cancel: Arc<AtomicBool>,
+    progress: Arc<dyn Fn(f64) + Send + Sync>,
+) -> Result<String, String> {
     let width = width.clamp(320, 7680);
     let height = height.clamp(320, 4320);
     let fps = fps.clamp(1, 120);
-    let mut video_clips: Vec<&Clip> = clips.iter()
-        .filter(|clip| clip.track == 0 && media.iter().any(|asset| asset.id == clip.media_id && asset.has_video))
+    // VA-API включается только при реальном наличии рендер-узла DRM и
+    // энкодера h264_vaapi в системном FFmpeg; иначе — программный libx264.
+    let vaapi_device = if use_vaapi {
+        first_vaapi_render_node().filter(|_| ffmpeg_supports_h264_vaapi())
+    } else {
+        None
+    };
+    let use_vaapi = vaapi_device.is_some();
+    let mut video_clips: Vec<Clip> = clips
+        .iter()
+        .filter(|clip| {
+            clip.track == 0
+                && media
+                    .iter()
+                    .any(|asset| asset.id == clip.media_id && asset.has_video)
+        })
+        .flat_map(expand_transform_keyframe_clips)
         .collect();
     video_clips.sort_by(|a, b| a.start.total_cmp(&b.start));
     let duration = timeline_content_duration(clips, media, video_tracks, audio_tracks);
-    if duration <= 0.001 { return Err("На видеодорожках нет видеоклипов.".to_owned()); }
+    if duration <= 0.001 {
+        return Err("На видеодорожках нет видеоклипов.".to_owned());
+    }
 
-    let mut args: Vec<String> = vec!["-hide_banner".into(), "-loglevel".into(), "error".into(), "-y".into()];
+    let mut args: Vec<String> = vec![
+        "-hide_banner".into(),
+        "-loglevel".into(),
+        "error".into(),
+        "-progress".into(),
+        "pipe:2".into(),
+        "-y".into(),
+    ];
+    if let Some(device) = &vaapi_device {
+        args.push("-vaapi_device".into());
+        args.push(device.to_string_lossy().into_owned());
+    }
     let mut graph = String::new();
     let mut concat_pairs: Vec<String> = Vec::new();
     let mut input_count = 0_usize;
-    let staged_destination = reserve_export_staging_file(destination)
-        .map_err(|error| format!("не удалось создать временный файл экспорта рядом с назначением: {error}"))?;
+    let staged_destination = reserve_export_staging_file(destination).map_err(|error| {
+        format!("не удалось создать временный файл экспорта рядом с назначением: {error}")
+    })?;
     let mut temp_files = TempFileCleanup(vec![staged_destination.clone()]);
     let mut timeline_end = 0.0_f64;
     let mut segment_id = 0_usize;
@@ -872,24 +2889,72 @@ pub fn render_mp4(clips: &[Clip], media: &[Media], width: u32, height: u32, fps:
             segment_id += 1;
         }
 
-        let asset = media.iter().find(|asset| asset.id == clip.media_id).ok_or("Источник клипа не найден.")?;
-        if !asset.has_video { continue; }
+        let asset = media
+            .iter()
+            .find(|asset| asset.id == clip.media_id)
+            .ok_or("Источник клипа не найден.")?;
+        if !asset.has_video {
+            continue;
+        }
+        // Скрытая V1: картинка — чёрный сегмент той же длительности, звук
+        // клипа сохраняется (если дорожка не muted и нет чужого audio-соло).
+        if !video_track_visible(tracks, clip.track, video_tracks) {
+            let v = format!("gapv{segment_id}");
+            let a = format!("gapa{segment_id}");
+            graph.push_str(&format!(
+                "color=c=black:s={width}x{height}:r={fps}:d={:.4},format=yuv420p[{v}];",
+                clip.duration
+            ));
+            if asset.has_audio {
+                let hidden_input = input_count;
+                input_count += 1;
+                let audio_trim_start = push_export_input(&mut args, &asset.path, clip.source_in);
+                let effective_volume = if track_audio_audible(tracks, clip.track, video_tracks) {
+                    audible_volume(clip, tracks, master_volume)
+                } else {
+                    0.0
+                };
+                graph.push_str(&format!("[{hidden_input}:a:0]atrim=start={:.4}:duration={:.4},asetpts=PTS-STARTPTS,atempo={:.4},aresample=48000,{EXPORT_STEREO_AUDIO},apad,atrim=duration={:.4},volume={:.4}[{a}];", audio_trim_start, clip.duration * clip.speed, clip.speed.clamp(0.5, 2.0), clip.duration, effective_volume));
+            } else {
+                graph.push_str(&format!(
+                    "anullsrc=r=48000:cl=stereo,atrim=duration={:.4}[{a}];",
+                    clip.duration
+                ));
+            }
+            concat_pairs.push(format!("[{v}][{a}]"));
+            timeline_end = clip.end();
+            segment_id += 1;
+            continue;
+        }
         let input_id = input_count;
         input_count += 1;
-        args.push("-i".into());
-        args.push(asset.path.to_string_lossy().into_owned());
+        let trim_start = push_export_input(&mut args, &asset.path, clip.source_in);
         let video_label = format!("v{segment_id}");
         let audio_label = format!("a{segment_id}");
-        let framing = if clip.scale > 1.0 {
+        let has_transform = clip.rotation.abs() > 0.01
+            || clip.transform_x.abs() > 0.01
+            || clip.transform_y.abs() > 0.01;
+        let framing = if has_transform {
+            format!(
+                "scale=trunc(iw*{:.4}/2)*2:trunc(ih*{:.4}/2)*2",
+                clip.scale, clip.scale
+            )
+        } else if clip.scale > 1.0 {
             format!("scale=trunc(iw*{:.4}/2)*2:trunc(ih*{:.4}/2)*2,crop={width}:{height}:(iw-ow)/2:(ih-oh)/2", clip.scale, clip.scale)
         } else {
             format!("scale=trunc(iw*{:.4}/2)*2:trunc(ih*{:.4}/2)*2,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2", clip.scale, clip.scale)
         };
-        let rotation = if clip.rotation.abs() > 0.01 || clip.transform_x.abs() > 0.01 || clip.transform_y.abs() > 0.01 {
-            let offset_x = clip.transform_x * width as f64 / 100.0;
-            let offset_y = clip.transform_y * height as f64 / 100.0;
-            format!(",pad={}:{}:{}:{}:black,rotate={:.5}*PI/180:ow={}:oh={}:c=black@0,crop={}:{}:{:.2}:{:.2}", width * 3, height * 3, width, height, clip.rotation, width * 3, height * 3, width, height, width as f64 - offset_x, height as f64 - offset_y)
-        } else { String::new() };
+        let rotation = if has_transform {
+            transform_block(
+                width,
+                height,
+                clip.rotation,
+                transform_offset_px(clip.transform_x, width as f64, TRANSFORM_REFERENCE_WIDTH),
+                transform_offset_px(clip.transform_y, height as f64, TRANSFORM_REFERENCE_HEIGHT),
+            )
+        } else {
+            String::new()
+        };
         let balance = format!(
             "colorbalance=rs={:.4}:gs={:.4}:bs={:.4}:rm={:.4}:gm={:.4}:bm={:.4}:rh={:.4}:gh={:.4}:bh={:.4}",
             clip.lift[0], clip.lift[1], clip.lift[2], clip.gamma[0], clip.gamma[1], clip.gamma[2], clip.gain[0], clip.gain[1], clip.gain[2]
@@ -898,33 +2963,78 @@ pub fn render_mp4(clips: &[Clip], media: &[Media], width: u32, height: u32, fps:
         let title_filter = if clip.title.trim().is_empty() {
             String::new()
         } else {
-            let title_path = std::env::temp_dir().join(format!("kadrix-title-{}-{segment_id}.txt", std::process::id()));
-            std::fs::write(&title_path, clip.title.as_bytes()).map_err(|error| format!("не удалось создать файл титра: {error}"))?;
+            let title_path = std::env::temp_dir().join(format!(
+                "kadrix-title-{}-{segment_id}.txt",
+                std::process::id()
+            ));
+            std::fs::write(&title_path, clip.title.as_bytes())
+                .map_err(|error| format!("не удалось создать файл титра: {error}"))?;
             temp_files.0.push(title_path.clone());
             let path = escape_filter_path(&title_path.to_string_lossy());
             let font = [
                 "/usr/share/fonts/TTF/DejaVuSans.ttf",
                 "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
                 "/usr/share/fonts/noto/NotoSans-Regular.ttf",
-            ].iter().find(|candidate| Path::new(candidate).exists()).map(|font| format!("fontfile='{font}':")).unwrap_or_default();
+            ]
+            .iter()
+            .find(|candidate| Path::new(candidate).exists())
+            .map(|font| format!("fontfile='{font}':"))
+            .unwrap_or_default();
             format!(",drawtext={font}textfile='{path}':fontcolor=white:fontsize={}:x=(w-text_w)/2:y=h*0.78:box=1:boxcolor=black@0.45:boxborderw=12:expansion=none", clip.title_size.clamp(12, 180))
         };
-        let has_previous = video_clips.iter().any(|previous| previous.id != clip.id && (previous.end() - clip.start).abs() <= 0.02);
-        let fade_in = if clip.transition_in && has_previous { clip.transition_duration.min(clip.duration * 0.5).max(0.01) } else { 0.0 };
-        let fade_out = video_clips.iter().find(|next| next.transition_in && (next.start - clip.end()).abs() <= 0.02)
-            .map(|next| next.transition_duration.min(clip.duration * 0.5).max(0.01)).unwrap_or(0.0);
+        let has_previous = video_clips
+            .iter()
+            .any(|previous| previous.id != clip.id && (previous.end() - clip.start).abs() <= 0.02);
+        let fade_in = if clip.transition_in && has_previous {
+            clip.transition_duration.min(clip.duration * 0.5).max(0.01)
+        } else {
+            0.0
+        };
+        let fade_out = video_clips
+            .iter()
+            .find(|next| next.transition_in && (next.start - clip.end()).abs() <= 0.02)
+            .map(|next| next.transition_duration.min(clip.duration * 0.5).max(0.01))
+            .unwrap_or(0.0);
         let mut transition_filter = String::new();
-        if fade_in > 0.0 { transition_filter.push_str(&format!(",fade=t=in:st=0:d={fade_in:.4}:color=black")); }
-        if fade_out > 0.0 { transition_filter.push_str(&format!(",fade=t=out:st={:.4}:d={fade_out:.4}:color=black", (clip.duration - fade_out).max(0.0))); }
+        if fade_in > 0.0 {
+            transition_filter.push_str(&format!(",fade=t=in:st=0:d={fade_in:.4}:color=black"));
+        }
+        if fade_out > 0.0 {
+            transition_filter.push_str(&format!(
+                ",fade=t=out:st={:.4}:d={fade_out:.4}:color=black",
+                (clip.duration - fade_out).max(0.0)
+            ));
+        }
+        let opacity = clip.opacity.clamp(0.0, 1.0);
+        let video_tail = if opacity < 0.999 {
+            format!(
+                ",fps={fps},format=rgba,colorchannelmixer=aa={opacity:.4},format=yuva420p[vop{segment_id}];color=c=black:s={width}x{height}:r={fps}:d={:.4},format=rgba[vbase{segment_id}];[vbase{segment_id}][vop{segment_id}]overlay=0:0:eof_action=pass:shortest=1[{video_label}];",
+                clip.duration
+            )
+        } else {
+            format!(",fps={fps},format=yuv420p[{video_label}];")
+        };
         graph.push_str(&format!(
-            "[{input_id}:v:0]trim=start={:.4}:duration={:.4},setpts=(PTS-STARTPTS)/{:.4},scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,{framing}{rotation},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{effect_filter}{transition_filter}{title_filter},fps={fps},format=yuv420p[{video_label}];",
-            clip.source_in, clip.duration * clip.speed, clip.speed, clip.brightness, clip.contrast, clip.saturation
+            "[{input_id}:v:0]trim=start={:.4}:duration={:.4},setpts=(PTS-STARTPTS)/{:.4},scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,{framing}{rotation},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{effect_filter}{transition_filter}{title_filter}{video_tail}",
+            trim_start, clip.duration * clip.speed, clip.speed, clip.brightness, clip.contrast, clip.saturation
         ));
         if asset.has_audio {
-            let audio_transition = if clip.track == 0 { audio_transition_gain_filter(clip.duration, 0.0, fade_in, fade_out) } else { String::new() };
-            graph.push_str(&format!("[{input_id}:a:0]atrim=start={:.4}:duration={:.4},asetpts=PTS-STARTPTS,atempo={:.4},aresample=48000,apad,atrim=duration={:.4},volume={:.4}{audio_transition}[{audio_label}];", clip.source_in, clip.duration * clip.speed, clip.speed.clamp(0.5, 2.0), clip.duration, clip.volume));
+            let audio_transition = if clip.track == 0 {
+                audio_transition_gain_filter(clip.duration, 0.0, fade_in, fade_out)
+            } else {
+                String::new()
+            };
+            let effective_volume = if track_audio_audible(tracks, clip.track, video_tracks) {
+                audible_volume(clip, tracks, master_volume)
+            } else {
+                0.0
+            };
+            graph.push_str(&format!("[{input_id}:a:0]atrim=start={:.4}:duration={:.4},asetpts=PTS-STARTPTS,atempo={:.4},aresample=48000,{EXPORT_STEREO_AUDIO},apad,atrim=duration={:.4},volume={:.4}{audio_transition}[{audio_label}];", trim_start, clip.duration * clip.speed, clip.speed.clamp(0.5, 2.0), clip.duration, effective_volume));
         } else {
-            graph.push_str(&format!("anullsrc=r=48000:cl=stereo,atrim=duration={:.4}[{audio_label}];", clip.duration));
+            graph.push_str(&format!(
+                "anullsrc=r=48000:cl=stereo,atrim=duration={:.4}[{audio_label}];",
+                clip.duration
+            ));
         }
         concat_pairs.push(format!("[{video_label}][{audio_label}]"));
         timeline_end = clip.end();
@@ -941,28 +3051,46 @@ pub fn render_mp4(clips: &[Clip], media: &[Media], width: u32, height: u32, fps:
             graph.push_str(&format!("color=c=black:s={width}x{height}:r={fps}:d={tail:.4},format=yuv420p[{v}];anullsrc=r=48000:cl=stereo,atrim=duration={tail:.4}[{a}];"));
             concat_pairs.push(format!("[{v}][{a}]"));
         }
-        graph.push_str(&format!("{}concat=n={}:v=1:a=1[vcat][acat];", concat_pairs.concat(), concat_pairs.len()));
+        graph.push_str(&format!(
+            "{}concat=n={}:v=1:a=1[vcat][acat];",
+            concat_pairs.concat(),
+            concat_pairs.len()
+        ));
     }
-    let overlay_video_clips = select_overlay_video_clips(clips, media, video_tracks, duration);
+    let overlay_video_clips: Vec<Clip> =
+        select_overlay_video_clips(clips, media, video_tracks, duration, tracks)
+            .into_iter()
+            .flat_map(expand_transform_keyframe_clips)
+            .collect();
     let mut video_output_label = "vcat".to_owned();
     for (n, clip) in overlay_video_clips.iter().enumerate() {
-        let asset = media.iter().find(|asset| asset.id == clip.media_id && asset.has_video).ok_or("Видеофайл на верхней дорожке не найден.")?;
+        let asset = media
+            .iter()
+            .find(|asset| asset.id == clip.media_id && asset.has_video)
+            .ok_or("Видеофайл на верхней дорожке не найден.")?;
         let visible_start = clip.start.max(0.0);
         let visible_end = clip.end().min(duration);
         let visible_duration = (visible_end - visible_start).max(0.0);
-        if visible_duration <= 0.001 { continue; }
+        if visible_duration <= 0.001 {
+            continue;
+        }
         let speed = clip.speed.clamp(0.25, 4.0);
         let source_start = clip.source_in + (visible_start - clip.start).max(0.0) * speed;
         let source_duration = visible_duration * speed;
         let input_id = input_count;
         input_count += 1;
-        args.push("-i".into());
-        args.push(asset.path.to_string_lossy().into_owned());
+        let trim_start = push_export_input(&mut args, &asset.path, source_start);
 
         let scale = clip.scale.clamp(0.05, 4.0);
         let scaled_width = ((width as f64 * scale / 2.0).round() as u32 * 2).max(2);
         let scaled_height = ((height as f64 * scale / 2.0).round() as u32 * 2).max(2);
-        let framing = if scale > 1.0 {
+        let has_transform = clip.rotation.abs() > 0.01
+            || clip.transform_x.abs() > 0.01
+            || clip.transform_y.abs() > 0.01;
+        let framing = if has_transform {
+            let mode = if scale > 1.0 { "increase" } else { "decrease" };
+            format!("scale={scaled_width}:{scaled_height}:force_original_aspect_ratio={mode}")
+        } else if scale > 1.0 {
             format!("scale={scaled_width}:{scaled_height}:force_original_aspect_ratio=increase,crop={width}:{height}")
         } else {
             format!("scale={scaled_width}:{scaled_height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black@0")
@@ -971,112 +3099,253 @@ pub fn render_mp4(clips: &[Clip], media: &[Media], width: u32, height: u32, fps:
             "colorbalance=rs={:.4}:gs={:.4}:bs={:.4}:rm={:.4}:gm={:.4}:bm={:.4}:rh={:.4}:gh={:.4}:bh={:.4}",
             clip.lift[0], clip.lift[1], clip.lift[2], clip.gamma[0], clip.gamma[1], clip.gamma[2], clip.gain[0], clip.gain[1], clip.gain[2]
         );
-        let rotation = if clip.rotation.abs() > 0.01 || clip.transform_x.abs() > 0.01 || clip.transform_y.abs() > 0.01 {
-            let offset_x = clip.transform_x * width as f64 / 100.0;
-            let offset_y = clip.transform_y * height as f64 / 100.0;
-            format!(",pad={}:{}:{}:{}:color=black@0,rotate={:.5}*PI/180:ow={}:oh={}:c=black@0,crop={}:{}:{:.2}:{:.2}", width * 3, height * 3, width, height, clip.rotation, width * 3, height * 3, width, height, width as f64 - offset_x, height as f64 - offset_y)
-        } else { String::new() };
+        let rotation = if has_transform {
+            transform_block(
+                width,
+                height,
+                clip.rotation,
+                transform_offset_px(clip.transform_x, width as f64, TRANSFORM_REFERENCE_WIDTH),
+                transform_offset_px(clip.transform_y, height as f64, TRANSFORM_REFERENCE_HEIGHT),
+            )
+        } else {
+            String::new()
+        };
         let effect_filter = clip.effect.ffmpeg_filter(clip.effect_intensity);
         let title_filter = if clip.title.trim().is_empty() {
             String::new()
         } else {
-            let title_path = std::env::temp_dir().join(format!("kadrix-title-overlay-{}-{n}.txt", std::process::id()));
-            std::fs::write(&title_path, clip.title.as_bytes()).map_err(|error| format!("не удалось создать файл титра: {error}"))?;
+            let title_path = std::env::temp_dir().join(format!(
+                "kadrix-title-overlay-{}-{n}.txt",
+                std::process::id()
+            ));
+            std::fs::write(&title_path, clip.title.as_bytes())
+                .map_err(|error| format!("не удалось создать файл титра: {error}"))?;
             temp_files.0.push(title_path.clone());
             let path = escape_filter_path(&title_path.to_string_lossy());
-            let font = ["/usr/share/fonts/TTF/DejaVuSans.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/noto/NotoSans-Regular.ttf"]
-                .iter().find(|candidate| Path::new(candidate).exists()).map(|font| format!("fontfile='{font}':")).unwrap_or_default();
+            let font = [
+                "/usr/share/fonts/TTF/DejaVuSans.ttf",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+            ]
+            .iter()
+            .find(|candidate| Path::new(candidate).exists())
+            .map(|font| format!("fontfile='{font}':"))
+            .unwrap_or_default();
             format!(",drawtext={font}textfile='{path}':fontcolor=white:fontsize={}:x=(w-text_w)/2:y=h*0.78:box=1:boxcolor=black@0.45:boxborderw=12:expansion=none", clip.title_size.clamp(12, 180))
+        };
+        let opacity_filter = if clip.opacity < 0.999 {
+            format!(",colorchannelmixer=aa={:.4}", clip.opacity.clamp(0.0, 1.0))
+        } else {
+            String::new()
         };
         let overlay_label = format!("video_overlay{n}");
         let next_video_label = format!("video_composite{n}");
         graph.push_str(&format!(
-            "[{input_id}:v:0]trim=start={source_start:.4}:duration={source_duration:.4},setpts=(PTS-STARTPTS)/{speed:.4}+{visible_start:.4}/TB,format=rgba,{framing}{rotation},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{effect_filter}{title_filter},fps={fps},format=yuva420p[{overlay_label}];[{video_output_label}][{overlay_label}]overlay=x=0:y=0:eof_action=pass:shortest=0:repeatlast=0:enable='between(t,{visible_start:.4},{visible_end:.4})'[{next_video_label}];",
+            "[{input_id}:v:0]trim=start={trim_start:.4}:duration={source_duration:.4},setpts=(PTS-STARTPTS)/{speed:.4}+{visible_start:.4}/TB,format=rgba{opacity_filter},{framing}{rotation},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{effect_filter}{title_filter},fps={fps},format=yuva420p[{overlay_label}];[{video_output_label}][{overlay_label}]overlay=x=0:y=0:eof_action=pass:shortest=0:repeatlast=0:enable='between(t,{visible_start:.4},{visible_end:.4})'[{next_video_label}];",
             clip.brightness, clip.contrast, clip.saturation
         ));
         video_output_label = next_video_label;
     }
 
-    let overlay_clips: Vec<&Clip> = clips.iter().filter(|clip| clip.track > 0 && clip.start < duration && media.iter().any(|asset| asset.id == clip.media_id && asset.has_audio)).collect();
+    let overlay_clips: Vec<&Clip> = clips
+        .iter()
+        .filter(|clip| {
+            clip.track > 0
+                && clip.start < duration
+                && track_audio_audible(tracks, clip.track, video_tracks)
+                && media
+                    .iter()
+                    .any(|asset| asset.id == clip.media_id && asset.has_audio)
+        })
+        .collect();
     let mut overlay_labels = Vec::new();
     for (n, clip) in overlay_clips.iter().enumerate() {
-        let asset = media.iter().find(|asset| asset.id == clip.media_id && asset.has_audio).ok_or("Аудиоисточник не найден.")?;
+        let asset = media
+            .iter()
+            .find(|asset| asset.id == clip.media_id && asset.has_audio)
+            .ok_or("Аудиоисточник не найден.")?;
         let input_id = input_count;
         input_count += 1;
-        args.push("-i".into());
-        args.push(asset.path.to_string_lossy().into_owned());
+        let trim_start = push_export_input(&mut args, &asset.path, clip.source_in);
         let label = format!("mix{n}");
         let delay = (clip.start.max(0.0) * 1000.0) as u64;
         let speed = clip.speed.clamp(0.5, 2.0);
-        graph.push_str(&format!("[{input_id}:a:0]atrim=start={:.4}:duration={:.4},asetpts=PTS-STARTPTS,atempo={speed:.4},aresample=48000,volume={:.4},adelay={delay}|{delay},apad,atrim=duration={duration:.4}[{label}];", clip.source_in, clip.duration * clip.speed, clip.volume));
+        let overlay_volume = audible_volume(clip, tracks, master_volume);
+        graph.push_str(&format!("[{input_id}:a:0]atrim=start={:.4}:duration={:.4},asetpts=PTS-STARTPTS,atempo={speed:.4},aresample=48000,{EXPORT_STEREO_AUDIO},volume={:.4},adelay={delay}|{delay},apad,atrim=duration={duration:.4}[{label}];", trim_start, clip.duration * clip.speed, overlay_volume));
         overlay_labels.push(format!("[{label}]"));
     }
 
     if overlay_labels.is_empty() {
         graph.push_str("[acat]anull[aout]");
     } else {
-        graph.push_str(&format!("[acat]{}amix=inputs={}:duration=first:dropout_transition=0:normalize=0[aout]", overlay_labels.concat(), overlay_labels.len() + 1));
+        graph.push_str(&format!(
+            "[acat]{}amix=inputs={}:duration=first:dropout_transition=0:normalize=0[aout]",
+            overlay_labels.concat(),
+            overlay_labels.len() + 1
+        ));
     }
-    args.extend(["-filter_complex".into(), graph, "-map".into(), format!("[{video_output_label}]"), "-map".into(), "[aout]".into(), "-c:v".into(), "libx264".into(), "-preset".into(), profile.encoder_preset().into(), "-crf".into(), profile.crf().to_string(), "-c:a".into(), "aac".into(), "-b:a".into(), "192k".into(), "-movflags".into(), "+faststart".into(), staged_destination.to_string_lossy().into_owned()]);
-    if cancel.load(Ordering::Acquire) { return Err("Рендер отменён.".into()); }
-    let spawned = Command::new("ffmpeg").args(args).stdout(Stdio::null()).stderr(Stdio::piped()).spawn();
+    let video_map_label = if use_vaapi {
+        graph.push_str(&format!(
+            "[{video_output_label}]format=nv12,hwupload[vout];"
+        ));
+        "vout".to_owned()
+    } else {
+        video_output_label.clone()
+    };
+    let mut output_args: Vec<String> = vec![
+        "-filter_complex".into(),
+        graph,
+        "-map".into(),
+        format!("[{video_map_label}]"),
+        "-map".into(),
+        "[aout]".into(),
+        "-c:v".into(),
+    ];
+    output_args.extend(export_video_encoder_args(use_vaapi, profile));
+    output_args.extend([
+        "-c:a".into(),
+        "aac".into(),
+        "-b:a".into(),
+        "192k".into(),
+        "-movflags".into(),
+        "+faststart".into(),
+        staged_destination.to_string_lossy().into_owned(),
+    ]);
+    args.extend(output_args);
+    if cancel.load(Ordering::Acquire) {
+        return Err("Рендер отменён.".into());
+    }
+    let spawned = Command::new("ffmpeg")
+        .args(args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn();
     let mut status = None;
     let mut launch_error = None;
     let mut error_log = String::new();
     match spawned {
         Ok(mut child) => {
             let stderr = child.stderr.take();
-            let stderr_reader = thread::spawn(move || {
-                let Some(mut stderr) = stderr else { return String::new(); };
-                let mut kept = Vec::with_capacity(64 * 1024);
-                let mut buffer = [0_u8; 4096];
-                loop {
-                    match stderr.read(&mut buffer) {
-                        Ok(0) | Err(_) => break,
-                        Ok(count) => {
-                            let remaining = (64_usize * 1024).saturating_sub(kept.len());
-                            kept.extend_from_slice(&buffer[..count.min(remaining)]);
+            let stderr_reader = {
+                let progress = progress.clone();
+                let progress_duration = duration;
+                thread::spawn(move || {
+                    let Some(mut stderr) = stderr else {
+                        return String::new();
+                    };
+                    let mut kept = Vec::with_capacity(64 * 1024);
+                    let mut pending = String::new();
+                    let mut buffer = [0_u8; 4096];
+                    loop {
+                        match stderr.read(&mut buffer) {
+                            Ok(0) | Err(_) => break,
+                            Ok(count) => {
+                                let chunk = &buffer[..count];
+                                let remaining = (64_usize * 1024).saturating_sub(kept.len());
+                                kept.extend_from_slice(&chunk[..count.min(remaining)]);
+                                pending.push_str(&String::from_utf8_lossy(chunk));
+                                if let Some(last_nl) = pending.rfind('\n') {
+                                    for line in pending[..=last_nl].lines() {
+                                        if let Some(ms) = ffmpeg_progress_ms(line) {
+                                            progress(export_progress_fraction(
+                                                ms,
+                                                progress_duration,
+                                            ));
+                                        }
+                                    }
+                                    pending.drain(..=last_nl);
+                                }
+                            }
                         }
                     }
-                }
-                String::from_utf8_lossy(&kept).into_owned()
-            });
+                    String::from_utf8_lossy(&kept).into_owned()
+                })
+            };
             let child_id = child.id();
             match process_slot.lock() {
                 Ok(mut active) => *active = Some(child),
-                Err(_) => { let mut child = child; let _ = child.kill(); let _ = child.wait(); launch_error = Some("не удалось сохранить дескриптор процесса рендера".into()); }
+                Err(_) => {
+                    let mut child = child;
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    launch_error = Some("не удалось сохранить дескриптор процесса рендера".into());
+                }
             }
-            if launch_error.is_none() { loop {
-                if cancel.load(Ordering::Acquire) {
-                    if let Ok(mut active) = process_slot.lock() {
-                        if let Some(mut child) = active.take() { let _ = child.kill(); let _ = child.wait(); }
+            if launch_error.is_none() {
+                loop {
+                    if cancel.load(Ordering::Acquire) {
+                        if let Ok(mut active) = process_slot.lock() {
+                            if let Some(mut child) = active.take() {
+                                let _ = child.kill();
+                                let _ = child.wait();
+                            }
+                        }
+                        break;
                     }
-                    break;
+                    let result = if let Ok(mut active) = process_slot.lock() {
+                        match active.as_mut() {
+                            Some(child) => child.try_wait(),
+                            None => Ok(None),
+                        }
+                    } else {
+                        Err(std::io::Error::other(
+                            "не удалось проверить процесс рендера",
+                        ))
+                    };
+                    match result {
+                        Ok(Some(exit)) => {
+                            status = Some(exit);
+                            if let Ok(mut active) = process_slot.lock() {
+                                active.take();
+                            }
+                            break;
+                        }
+                        Ok(None) => thread::sleep(Duration::from_millis(80)),
+                        Err(error) => {
+                            launch_error = Some(error.to_string());
+                            if let Ok(mut active) = process_slot.lock() {
+                                if let Some(mut child) = active.take() {
+                                    let _ = child.kill();
+                                    let _ = child.wait();
+                                }
+                            }
+                            break;
+                        }
+                    }
                 }
-                let result = if let Ok(mut active) = process_slot.lock() {
-                    match active.as_mut() { Some(child) => child.try_wait(), None => Ok(None) }
-                } else { Err(std::io::Error::other("не удалось проверить процесс рендера")) };
-                match result {
-                    Ok(Some(exit)) => { status = Some(exit); if let Ok(mut active) = process_slot.lock() { active.take(); } break; }
-                    Ok(None) => thread::sleep(Duration::from_millis(80)),
-                    Err(error) => { launch_error = Some(error.to_string()); if let Ok(mut active) = process_slot.lock() { if let Some(mut child) = active.take() { let _ = child.kill(); let _ = child.wait(); } } break; }
-                }
-            }}
+            }
             error_log = stderr_reader.join().unwrap_or_default();
             if let Ok(mut active) = process_slot.lock() {
                 if active.as_ref().map(Child::id) == Some(child_id) {
-                    if let Some(mut child) = active.take() { let _ = child.kill(); let _ = child.wait(); }
+                    if let Some(mut child) = active.take() {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                    }
                 }
             }
         }
         Err(error) => launch_error = Some(error.to_string()),
     }
-    if cancel.load(Ordering::Acquire) { return Err("Экспорт отменён; предыдущий файл не изменён.".into()); }
-    if let Some(error) = launch_error { return Err(format!("не удалось выполнить ffmpeg: {error}")); }
-    if !status.map(|exit| exit.success()).unwrap_or(false) {
-        return Err(format!("экспорт ffmpeg завершился с ошибкой: {}", error_log.trim()));
+    if cancel.load(Ordering::Acquire) {
+        return Err("Экспорт отменён; предыдущий файл не изменён.".into());
     }
-    publish_export_file(&staged_destination, destination)
-        .map_err(|error| format!("экспорт создан, но не удалось безопасно заменить итоговый файл: {error}"))?;
-    Ok(format!("Экспорт завершён: {} · {}×{} · {} FPS", destination.display(), width, height, fps))
+    if let Some(error) = launch_error {
+        return Err(format!("не удалось выполнить ffmpeg: {error}"));
+    }
+    if !status.map(|exit| exit.success()).unwrap_or(false) {
+        return Err(format!(
+            "экспорт ffmpeg завершился с ошибкой: {}",
+            error_log.trim()
+        ));
+    }
+    publish_export_file(&staged_destination, destination).map_err(|error| {
+        format!("экспорт создан, но не удалось безопасно заменить итоговый файл: {error}")
+    })?;
+    Ok(format!(
+        "Экспорт завершён: {} · {}×{} · {} FPS",
+        destination.display(),
+        width,
+        height,
+        fps
+    ))
 }

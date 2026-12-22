@@ -17,14 +17,51 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - name: Install rustfmt
+        run: rustup component add rustfmt
+      - name: TEMPORARY fmt diff
+        run: |
+          set +e
+          cargo fmt --all -- --check > /tmp/fmt.log 2>&1
+          python3 - /tmp/fmt.log <<'PY'
+          import pathlib, sys
+          text = pathlib.Path(sys.argv[1]).read_text(errors="replace")
+          lines = [ln for ln in text.splitlines() if ln.strip()]
+          body = "\n".join(lines[:700])
+          encoded = body.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+          print("::error title=Fmt diffs::" + encoded)
+          PY
+      - name: Check formatting
+        run: cargo fmt --all -- --check
       - name: Install native GUI build dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y pkg-config libx11-dev libxkbcommon-dev libxkbcommon-x11-0 \
             libwayland-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev \
-            libxcb-xfixes0-dev libgl1-mesa-dev libegl1-mesa-dev
+            libxcb-xfixes0-dev libgl1-mesa-dev libegl1-mesa-dev ffmpeg
       - name: Check application
-        run: cargo check
+        run: |
+          set +e
+          cargo check > /tmp/kadrix-cargo-check.log 2>&1
+          result=$?
+          cat /tmp/kadrix-cargo-check.log
+          if [ "$result" -ne 0 ]; then
+            python3 - /tmp/kadrix-cargo-check.log <<'PY'
+          import pathlib, re, sys
+          lines = pathlib.Path(sys.argv[1]).read_text(errors="replace").splitlines()
+          lines = [re.sub(r"\x1b\[[0-9;]*m", "", line) for line in lines]
+          marks = [i for i, line in enumerate(lines) if re.search(r"error\[E|error:", line, re.I)]
+          selected = sorted({j for i in marks for j in range(max(0, i - 4), min(len(lines), i + 7))})
+          text = "\n".join(lines[j] for j in selected[-160:])
+          encoded = text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+          print("::error title=Check diagnostics::" + encoded)
+          PY
+          fi
+          exit "$result"
+      - name: Install clippy
+        run: rustup component add clippy
+      - name: Run clippy
+        run: cargo clippy --all-targets
       - name: Run unit tests
         run: |
           set +e
@@ -44,6 +81,9 @@ jobs:
           PY
           fi
           exit "$result"
+      - name: Export benchmark (diagnostic, non-blocking)
+        continue-on-error: true
+        run: cargo test --release export_benchmark_trim_from_late_position -- --ignored --nocapture
       - name: Build release application
         run: |
           set +e
