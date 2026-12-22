@@ -298,6 +298,19 @@ fn shift_audio_tracks_for_video_insertion(
     }
 }
 
+/// Зум таймлайна на диапазон: возвращает (смещение, новый зум) так, чтобы
+/// диапазон start..end заполнил ширину вида; None при пустом диапазоне.
+/// Базовый масштаб — 9 px/s при zoom=1 (как в остальном таймлайне).
+fn zoom_range(start: f64, end: f64, view_width_px: f32) -> Option<(f64, f32)> {
+    let from = start.min(end).max(0.0);
+    let span = end.max(start) - from;
+    if span <= 0.0 || view_width_px <= 0.0 {
+        return None;
+    }
+    let zoom = (view_width_px as f64 / span / 9.0).clamp(0.25, 20.0) as f32;
+    Some((from, zoom))
+}
+
 fn timeline_time_at_x(
     pointer_x: f32,
     origin_x: f32,
@@ -692,6 +705,15 @@ enum TrimTool {
     Roll,
     Slip,
     Slide,
+    Hand,
+    Zoom,
+}
+
+/// Drag управления видом таймлайна для инструментов Hand/Zoom.
+#[derive(Clone, Copy)]
+enum ViewDrag {
+    Pan { last_x: f32 },
+    Zoom { start_x: f32, start_time: f64 },
 }
 
 impl TrimTool {
@@ -701,6 +723,8 @@ impl TrimTool {
             Self::Roll => "Roll",
             Self::Slip => "Slip",
             Self::Slide => "Slide",
+            Self::Hand => "Рука",
+            Self::Zoom => "Масштаб",
         }
     }
 }
@@ -1651,6 +1675,7 @@ struct KadrixApp {
     renaming_bin: bool,
     rename_bin_text: String,
     pending_delete_bin: bool,
+    view_drag: Option<ViewDrag>,
     pending_browser_insert: HashMap<PathBuf, f64>,
     pending_drag_path: Option<PathBuf>,
     pending_drop_positions: HashMap<PathBuf, (usize, f64)>,
@@ -1972,6 +1997,7 @@ impl Default for KadrixApp {
             renaming_bin: false,
             rename_bin_text: String::new(),
             pending_delete_bin: false,
+            view_drag: None,
             pending_browser_insert: HashMap::new(),
             pending_drag_path: None,
             pending_drop_positions: HashMap::new(),
@@ -4980,6 +5006,7 @@ impl KadrixApp {
         };
         let delta = delta_frames as f64 / self.fps.max(1) as f64;
         let result = match kind {
+            TrimTool::Hand | TrimTool::Zoom => return,
             TrimTool::Roll => {
                 let left_id = if right_neighbor_clip(&self.clips, &clip).is_some() {
                     clip.id
@@ -6704,15 +6731,24 @@ impl KadrixApp {
             }
             ui.separator();
             ui.label("Инструмент:");
-            for tool in [TrimTool::Selection, TrimTool::Roll, TrimTool::Slip, TrimTool::Slide] {
+            for tool in [
+                TrimTool::Selection,
+                TrimTool::Roll,
+                TrimTool::Slip,
+                TrimTool::Slide,
+                TrimTool::Hand,
+                TrimTool::Zoom,
+            ] {
                 if ui.selectable_label(self.trim_tool == tool, tool.label()).on_hover_text(match tool {
                     TrimTool::Selection => "Выбор: перемещение тела клипа и триммы краями (V)",
                     TrimTool::Roll => "Roll: перетаскивание у стыка двигает стык, суммарная длина сохраняется (R; Alt+←/→ — на кадр)",
                     TrimTool::Slip => "Slip: перетаскивание тела меняет исходное окно без сдвига клипа (Y; Ctrl+←/→ — на кадр)",
                     TrimTool::Slide => "Slide: перетаскивание тела двигает клип и соседей без зазоров (T; Shift+←/→ — на кадр)",
+                    TrimTool::Hand => "Рука: перетаскивание сдвигает вид таймлайна, клипы не правятся (H)",
+                    TrimTool::Zoom => "Масштаб: протяжка выделяет диапазон и увеличивает его; Esc отменяет (Z)",
                 }).clicked() { self.trim_tool = tool; }
             }
-            if self.trim_tool != TrimTool::Selection {
+            if matches!(self.trim_tool, TrimTool::Roll | TrimTool::Slip | TrimTool::Slide) {
                 let kind = self.trim_tool;
                 if ui.small_button("−1 кадр").on_hover_text(format!("Применить {} на один кадр назад к выбранному клипу", kind.label())).clicked() { self.apply_trim_delta(kind, -1); }
                 if ui.small_button("+1 кадр").on_hover_text(format!("Применить {} на один кадр вперёд к выбранному клипу", kind.label())).clicked() { self.apply_trim_delta(kind, 1); }
@@ -7710,9 +7746,10 @@ impl KadrixApp {
                 Color32::WHITE,
             );
         }
+        let clips_draggable = !matches!(self.trim_tool, TrimTool::Hand | TrimTool::Zoom);
         if let Some((clip_id, clip_rect, _)) = hit_rects
             .iter()
-            .find(|(_, _, clip_response)| clip_response.drag_started())
+            .find(|(_, _, clip_response)| clip_response.drag_started() && clips_draggable)
         {
             if let Some(pointer) = ui.ctx().input(|input| input.pointer.interact_pos()) {
                 if clip_rect.contains(pointer) {
@@ -7796,6 +7833,92 @@ impl KadrixApp {
                     }
                 }
             }
+        }
+        if matches!(self.trim_tool, TrimTool::Hand | TrimTool::Zoom) {
+            let pointer = ui.ctx().input(|input| input.pointer.interact_pos());
+            let primary_down = ui.ctx().input(|input| input.pointer.primary_down());
+            let escape = ui.ctx().input(|input| input.key_pressed(egui::Key::Escape));
+            match self.view_drag {
+                Some(ViewDrag::Pan { last_x }) => {
+                    if primary_down && !escape {
+                        if let Some(pos) = pointer {
+                            self.timeline_offset = (self.timeline_offset
+                                - (pos.x - last_x) as f64 / pps as f64)
+                                .max(0.0);
+                            self.view_drag = Some(ViewDrag::Pan { last_x: pos.x });
+                        }
+                    } else {
+                        self.view_drag = None;
+                    }
+                }
+                Some(ViewDrag::Zoom { start_x, start_time }) => {
+                    if let Some(pos) = pointer {
+                        if (pos.x - start_x).abs() >= 4.0 {
+                            let band = Rect::from_min_max(
+                                Pos2::new(start_x.min(pos.x), rect.top()),
+                                Pos2::new(start_x.max(pos.x), rect.bottom()),
+                            );
+                            painter.rect_stroke(band, 0.0, Stroke::new(1.0, theme::ACCENT));
+                        }
+                    }
+                    if !primary_down || pointer.is_none() {
+                        if !escape {
+                            if let Some(pos) = pointer {
+                                let end_time =
+                                    timeline_time_at_x(pos.x, left, self.timeline_offset, pps);
+                                if let Some((from, zoom)) =
+                                    zoom_range(start_time, end_time, rect.right() - left)
+                                {
+                                    self.timeline_offset = from;
+                                    self.zoom = zoom;
+                                }
+                            }
+                        }
+                        self.view_drag = None;
+                    }
+                }
+                None => {
+                    if primary_down {
+                        if let Some(pos) = pointer {
+                            let below_ruler = pos.y >= rect.top() + ruler_h;
+                            let started = response.drag_started()
+                                || hit_rects.iter().any(|(_, _, r)| r.drag_started());
+                            if below_ruler && rect.contains(pos) && started {
+                                self.view_drag = Some(match self.trim_tool {
+                                    TrimTool::Hand => ViewDrag::Pan { last_x: pos.x },
+                                    _ => ViewDrag::Zoom {
+                                        start_x: pos.x,
+                                        start_time: timeline_time_at_x(
+                                            pos.x,
+                                            left,
+                                            self.timeline_offset,
+                                            pps,
+                                        ),
+                                    },
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            if !primary_down {
+                self.view_drag = None;
+            }
+            let cursor = match self.trim_tool {
+                TrimTool::Hand => {
+                    if matches!(self.view_drag, Some(ViewDrag::Pan { .. })) {
+                        egui::CursorIcon::Grabbing
+                    } else {
+                        egui::CursorIcon::Grab
+                    }
+                }
+                _ => egui::CursorIcon::Crosshair,
+            };
+            if pointer.is_some_and(|pos| rect.contains(pos)) {
+                ui.ctx().set_cursor_icon(cursor);
+            }
+        } else {
+            self.view_drag = None;
         }
         if response.dragged()
             || hit_rects
@@ -8941,6 +9064,14 @@ impl KadrixApp {
         }
         if self.shortcut_pressed(ctx, "tool_slide") {
             self.trim_tool = TrimTool::Slide;
+        }
+        if self.shortcut_pressed(ctx, "tool_hand") {
+            self.trim_tool = TrimTool::Hand;
+            self.view_drag = None;
+        }
+        if self.shortcut_pressed(ctx, "tool_zoom") {
+            self.trim_tool = TrimTool::Zoom;
+            self.view_drag = None;
         }
         if self.shortcut_pressed(ctx, "roll_prev") {
             self.apply_trim_delta(TrimTool::Roll, -1);
@@ -11060,6 +11191,17 @@ mod project_tests {
         assert_eq!(hover_bucket(-2.0, 100.0).0, 0);
         assert_eq!(hover_bucket(2.0, 100.0).0, 19);
         assert_eq!(hover_bucket(0.5, 0.0), (0, 0.0));
+    }
+
+    #[test]
+    fn zoom_range_fits_range_and_clamps() {
+        use super::zoom_range;
+        assert_eq!(zoom_range(10.0, 20.0, 900.0), Some((10.0, 10.0)));
+        assert_eq!(zoom_range(20.0, 10.0, 900.0), Some((10.0, 10.0)));
+        assert_eq!(zoom_range(0.0, 1000.0, 900.0), Some((0.0, 0.25)));
+        assert_eq!(zoom_range(5.0, 5.0, 900.0), None);
+        assert_eq!(zoom_range(0.0, 10.0, 0.0), None);
+        assert_eq!(zoom_range(-5.0, 5.0, 900.0), Some((0.0, 20.0)));
     }
 
     #[test]

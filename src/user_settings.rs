@@ -270,6 +270,18 @@ pub const SHORTCUT_COMMANDS: &[ShortcutCommand] = &[
         context: "Таймлайн",
     },
     ShortcutCommand {
+        id: "tool_hand",
+        label: "Инструмент «Рука» (вид таймлайна)",
+        category: "Таймлайн",
+        context: "Таймлайн",
+    },
+    ShortcutCommand {
+        id: "tool_zoom",
+        label: "Инструмент «Масштаб» (зум диапазона)",
+        category: "Таймлайн",
+        context: "Таймлайн",
+    },
+    ShortcutCommand {
         id: "roll_prev",
         label: "Roll на кадр назад",
         category: "Таймлайн",
@@ -366,6 +378,8 @@ pub fn nexora_shortcuts() -> Vec<ShortcutBinding> {
         ("tool_roll", "R", false, false, false),
         ("tool_slip", "Y", false, false, false),
         ("tool_slide", "T", false, false, false),
+        ("tool_hand", "H", false, false, false),
+        ("tool_zoom", "Z", false, false, false),
         ("roll_prev", "ArrowLeft", false, false, true),
         ("roll_next", "ArrowRight", false, false, true),
         ("slip_prev", "ArrowLeft", true, false, false),
