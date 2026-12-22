@@ -1579,10 +1579,7 @@ fn alt_drag_duplicate(
         return Err("Перетаскиваемый клип не найден — дублирование отменено.".into());
     };
     let partner_source = match &partner {
-        Some((partner_id, _, _)) => clips
-            .iter()
-            .find(|clip| clip.id == *partner_id)
-            .cloned(),
+        Some((partner_id, _, _)) => clips.iter().find(|clip| clip.id == *partner_id).cloned(),
         None => None,
     };
     fn restore(clips: &mut [Clip], id: u64, spec: &AltDuplicateSpec) {
