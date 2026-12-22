@@ -2500,11 +2500,7 @@ pub fn measure_timeline_loudness(
     if duration <= 0.001 {
         return Err("На таймлайне нет содержимого для замера.".to_owned());
     }
-    let mut args: Vec<String> = vec![
-        "-hide_banner".into(),
-        "-loglevel".into(),
-        "info".into(),
-    ];
+    let mut args: Vec<String> = vec!["-hide_banner".into(), "-loglevel".into(), "info".into()];
     let mut graph = String::new();
     let mut labels: Vec<String> = Vec::new();
     let mut input_count = 0_usize;
