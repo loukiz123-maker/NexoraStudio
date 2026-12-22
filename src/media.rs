@@ -1447,6 +1447,121 @@ mod tests {
         assert_eq!(RenderProfile::Quality.crf(), 18);
     }
 
+    /// Диагностический benchmark экспорта: рендер 5-секундного клипа из
+    /// конца 30-секундного файла против клипа с начала того же файла.
+    /// Запуск: cargo test --release export_benchmark -- --ignored --nocapture
+    #[test]
+    #[ignore = "export benchmark requires ffmpeg; run with --ignored"]
+    fn export_benchmark_trim_from_late_position() {
+        let ffmpeg_ok = std::process::Command::new("ffmpeg")
+            .arg("-version")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success());
+        if !ffmpeg_ok {
+            eprintln!("::warning title=EXPORTBENCH::ffmpeg unavailable, skipped");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!(
+            "nexora-export-bench-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("source30.mp4");
+        let generated = std::process::Command::new("ffmpeg")
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=duration=30:size=1280x720:rate=30",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-crf",
+                "23",
+                "-pix_fmt",
+                "yuv420p",
+            ])
+            .arg(&source)
+            .status()
+            .unwrap();
+        assert!(generated.success(), "lavfi source generation failed");
+        let media = vec![Media {
+            id: 1,
+            path: source.clone(),
+            duration: 30.0,
+            width: 1280,
+            height: 720,
+            fps: 30.0,
+            has_video: true,
+            has_audio: false,
+            favorite: false,
+        }];
+        let make_clip = |source_in: f64| Clip {
+            id: 1,
+            media_id: 1,
+            track: 0,
+            start: 0.0,
+            source_in,
+            duration: 5.0,
+            speed: 1.0,
+            volume: 1.0,
+            scale: 1.0,
+            transform_x: 0.0,
+            transform_y: 0.0,
+            rotation: 0.0,
+            brightness: 0.0,
+            contrast: 1.0,
+            saturation: 1.0,
+            effect: EffectPreset::None,
+            effect_intensity: 0.0,
+            lift: [0.0; 3],
+            gamma: [0.0; 3],
+            gain: [0.0; 3],
+            title: String::new(),
+            title_size: 64,
+            transition_in: true,
+            transition_duration: 0.0,
+            link_group: None,
+        };
+        let render = |source_in: f64, name: &str| -> (f64, u64) {
+            let destination = dir.join(name);
+            let started = std::time::Instant::now();
+            let result = render_mp4(
+                &[make_clip(source_in)],
+                &media,
+                1280,
+                720,
+                30,
+                1,
+                0,
+                &[],
+                RenderProfile::Fast,
+                &destination,
+                Arc::new(Mutex::new(None)),
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(|_: f64| {}),
+            );
+            let elapsed = started.elapsed().as_secs_f64();
+            result.unwrap();
+            let bytes = std::fs::metadata(&destination).unwrap().len();
+            assert!(bytes > 10_000, "rendered file too small: {bytes}");
+            (elapsed, bytes)
+        };
+        let (at_start, bytes_start) = render(0.0, "from_start.mp4");
+        let (late, bytes_late) = render(25.0, "from_25s.mp4");
+        eprintln!(
+            "::warning title=EXPORTBENCH::from_start={at_start:.3}s bytes={bytes_start} trim_from_25s={late:.3}s bytes={bytes_late}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn export_staging_path_is_a_unique_mp4_sibling() {
         let destination = PathBuf::from("/tmp/final-render.mp4");
