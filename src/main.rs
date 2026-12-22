@@ -11063,10 +11063,11 @@ fn hue_color(hue: f32) -> Color32 {
 /// Прямоугольник картинки вьювера при заданном зуме относительно
 /// вписывания (1.0 = Fit) и панораме в пикселях.
 fn safe_zone_rect(frame: Rect, inset_fraction: f32) -> Rect {
-    frame.shrink(Vec2::new(
+    let inset = Vec2::new(
         frame.width() * inset_fraction,
         frame.height() * inset_fraction,
-    ))
+    );
+    Rect::from_min_max(frame.min + inset, frame.max - inset)
 }
 
 /// Безопасные зоны поверх кадра: рамка действия (95%), рамка текста (90%)
