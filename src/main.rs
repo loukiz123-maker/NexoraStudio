@@ -11866,7 +11866,10 @@ mod project_tests {
     fn export_dimensions_and_elapsed_formatting() {
         use super::{export_dimensions, format_export_elapsed};
         assert_eq!(export_dimensions(None, (1920, 1080)), (1920, 1080));
-        assert_eq!(export_dimensions(Some((854, 480)), (1920, 1080)), (854, 480));
+        assert_eq!(
+            export_dimensions(Some((854, 480)), (1920, 1080)),
+            (854, 480)
+        );
         assert_eq!(format_export_elapsed(0.0), "0 с");
         assert_eq!(format_export_elapsed(42.9), "42 с");
         assert_eq!(format_export_elapsed(83.0), "1 мин 23 с");
