@@ -1764,6 +1764,7 @@ enum AppEvent {
     ExportPathSelected(Option<PathBuf>),
     ExportStarted,
     ExportFinished(Result<String, String>, Option<PathBuf>),
+    LoudnessMeasured(Result<media::LoudnessReport, String>),
     ProxyFinished(u64, Result<PathBuf, String>),
 }
 
@@ -2051,6 +2052,8 @@ struct KadrixApp {
     use_vaapi: bool,
     vaapi_probe: Arc<Mutex<Option<bool>>>,
     vaapi_probe_started: bool,
+    loudness_report: Option<media::LoudnessReport>,
+    loudness_measuring: bool,
     export_started_at: Option<Instant>,
     photo_asset_id: Option<u64>,
     photo_texture: Option<egui::TextureHandle>,
@@ -2403,6 +2406,8 @@ impl Default for KadrixApp {
             use_vaapi: false,
             vaapi_probe: Arc::new(Mutex::new(None)),
             vaapi_probe_started: false,
+            loudness_report: None,
+            loudness_measuring: false,
             export_started_at: None,
             photo_asset_id: None,
             photo_texture: None,
@@ -3249,6 +3254,21 @@ impl KadrixApp {
                         *progress = 0.0;
                     }
                     self.status = "Рендер MP4 выполняется в фоне…".into();
+                }
+                AppEvent::LoudnessMeasured(result) => {
+                    self.loudness_measuring = false;
+                    match result {
+                        Ok(report) => {
+                            self.status = format!(
+                                "Громкость таймлайна: {:.1} LUFS, истинный пик {:.1} dBTP.",
+                                report.integrated_lufs, report.true_peak_dbtp
+                            );
+                            self.loudness_report = Some(report);
+                        }
+                        Err(error) => {
+                            self.status = format!("Замер громкости не выполнен: {error}");
+                        }
+                    }
                 }
                 AppEvent::ProxyFinished(media_id, result) => {
                     self.proxy_worker.take();
@@ -6924,6 +6944,53 @@ impl KadrixApp {
         egui::CollapsingHeader::new(egui::RichText::new("Рендер").strong())
             .default_open(true)
             .show(ui, |ui| {
+                if ui
+                    .add_enabled(
+                        !self.loudness_measuring,
+                        egui::Button::new("Измерить громкость таймлайна"),
+                    )
+                    .clicked()
+                {
+                    self.loudness_measuring = true;
+                    let clips = self.clips.clone();
+                    let assets = self.media.clone();
+                    let tracks = self.tracks.clone();
+                    let video_tracks = self.video_tracks;
+                    let audio_tracks = self.audio_tracks;
+                    let master_volume = self.master_volume;
+                    let tx = self.events_tx.clone();
+                    let repaint = self.repaint_context.clone();
+                    self.status = "Замер громкости таймлайна…".into();
+                    thread::spawn(move || {
+                        let result = media::measure_timeline_loudness(
+                            &clips,
+                            &assets,
+                            video_tracks,
+                            audio_tracks,
+                            &tracks,
+                            master_volume,
+                        );
+                        let _ = tx.send(AppEvent::LoudnessMeasured(result));
+                        wake_gui(&repaint);
+                    });
+                }
+                if self.loudness_measuring {
+                    ui.label("Выполняется офлайн-замер ffmpeg loudnorm…");
+                }
+                if let Some(report) = &self.loudness_report {
+                    ui.label(format!(
+                        "Интегрированная громкость: {:.1} LUFS · истинный пик {:.1} dBTP · LRA {:.1} LU",
+                        report.integrated_lufs, report.true_peak_dbtp, report.lra_lu
+                    ));
+                }
+                ui.label(
+                    egui::RichText::new(
+                        "Замер офлайн, по аудиомиксу таймлайна с учётом mute/solo, громкостей дорожек и мастера. Живого индикатора уровня в реальном времени нет.",
+                    )
+                    .size(10.0)
+                    .color(theme::TEXT_SECONDARY),
+                );
+                ui.add_space(6.0);
                 if ui
                     .add_enabled(
                         !self.exporting
@@ -14316,6 +14383,17 @@ mod project_tests {
             super::next_pending_export_job(&[Done, Rendering, Pending, Canceled]),
             Some(2)
         );
+    }
+
+    #[test]
+    fn loudness_measurement_reads_synthetic_timeline_audio() {
+        let asset = import_test_asset(true, true);
+        let clips = added_media_clips(&asset, 0, 0.0, 0.0, 4.0, 1, 1, 10);
+        let report =
+            super::media::measure_timeline_loudness(&clips, &[asset], 1, 1, &[], 1.0).unwrap();
+        assert!(report.integrated_lufs.is_finite(), "{report:?}");
+        assert!(report.integrated_lufs < 0.0, "{report:?}");
+        assert!(report.true_peak_dbtp.is_finite(), "{report:?}");
     }
 
     #[test]

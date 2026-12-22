@@ -1552,6 +1552,23 @@ mod tests {
     }
 
     #[test]
+    fn parse_loudnorm_report_reads_measured_values() {
+        let stderr = "[Parsed_loudnorm_0 @ 0x123] \n{\n\t\"input_i\" : \"-23.45\",\n\t\"input_tp\" : \"-3.20\",\n\t\"input_lra\" : \"7.30\"\n}\n";
+        let report = super::parse_loudnorm_report(stderr).unwrap();
+        assert!((report.integrated_lufs + 23.45).abs() < 1e-9);
+        assert!((report.true_peak_dbtp + 3.20).abs() < 1e-9);
+        assert!((report.lra_lu - 7.30).abs() < 1e-9);
+        assert!(super::parse_loudnorm_report("no json here").is_none());
+        assert!(super::parse_loudnorm_report("{\"input_i\" : \"-inf\"}").is_none());
+    }
+
+    #[test]
+    fn loudness_measurement_without_audio_is_an_error() {
+        let error = super::measure_timeline_loudness(&[], &[], 1, 1, &[], 1.0).unwrap_err();
+        assert!(error.contains("нет"), "{error}");
+    }
+
+    #[test]
     fn export_video_encoder_args_switch_between_x264_and_vaapi() {
         let software = super::export_video_encoder_args(false, RenderProfile::Fast);
         assert_eq!(
@@ -2433,6 +2450,125 @@ fn ffmpeg_supports_h264_vaapi() -> bool {
 /// и поддержка энкодера в системном FFmpeg.
 pub fn vaapi_encode_available() -> bool {
     first_vaapi_render_node().is_some() && ffmpeg_supports_h264_vaapi()
+}
+
+/// Результат офлайн-замера громкости таймлайна (ffmpeg loudnorm).
+#[derive(Clone, Copy, Debug)]
+pub struct LoudnessReport {
+    /// Интегрированная громкость, LUFS.
+    pub integrated_lufs: f64,
+    /// Истинный пик, dBTP.
+    pub true_peak_dbtp: f64,
+    /// Диапазон громкости (LRA), LU.
+    pub lra_lu: f64,
+}
+
+fn parse_loudnorm_report(stderr: &str) -> Option<LoudnessReport> {
+    let start = stderr.rfind('{')?;
+    let block = &stderr[start..];
+    let end = block.find('}')?;
+    let json = &block[..=end];
+    let get = |key: &str| -> Option<f64> {
+        let needle = format!("\"{key}\"");
+        let after = json.split(&needle).nth(1)?;
+        let number: String = after
+            .chars()
+            .skip_while(|c| !c.is_ascii_digit() && *c != '-' && *c != '.')
+            .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-')
+            .collect();
+        number.parse().ok()
+    };
+    Some(LoudnessReport {
+        integrated_lufs: get("input_i")?,
+        true_peak_dbtp: get("input_tp")?,
+        lra_lu: get("input_lra")?,
+    })
+}
+
+/// Офлайн-замер громкости аудиомикса таймлайна: строится та же аудиосхема,
+/// что в экспорте (видимые/нескрытые дорожки, mute/solo, громкости клипов,
+/// дорожек и мастера), микс пропускается через loudnorm в один проход.
+pub fn measure_timeline_loudness(
+    clips: &[Clip],
+    media: &[Media],
+    video_tracks: usize,
+    audio_tracks: usize,
+    tracks: &[TrackControl],
+    master_volume: f64,
+) -> Result<LoudnessReport, String> {
+    let duration = timeline_content_duration(clips, media, video_tracks, audio_tracks);
+    if duration <= 0.001 {
+        return Err("На таймлайне нет содержимого для замера.".to_owned());
+    }
+    let mut args: Vec<String> = vec![
+        "-hide_banner".into(),
+        "-loglevel".into(),
+        "info".into(),
+    ];
+    let mut graph = String::new();
+    let mut labels: Vec<String> = Vec::new();
+    let mut input_count = 0_usize;
+    for clip in clips {
+        if clip.hidden || clip.duration <= 0.0 || clip.start >= duration {
+            continue;
+        }
+        let Some(asset) = media
+            .iter()
+            .find(|asset| asset.id == clip.media_id && asset.has_audio)
+        else {
+            continue;
+        };
+        if !track_audio_audible(tracks, clip.track, video_tracks) {
+            continue;
+        }
+        let volume = audible_volume(clip, tracks, master_volume);
+        if volume <= 0.0001 {
+            continue;
+        }
+        let input_id = input_count;
+        input_count += 1;
+        let trim_start = push_export_input(&mut args, &asset.path, clip.source_in);
+        let label = format!("meas{input_id}");
+        let delay = (clip.start.max(0.0) * 1000.0) as u64;
+        let speed = clip.speed.clamp(0.5, 2.0);
+        graph.push_str(&format!("[{input_id}:a:0]atrim=start={trim_start:.4}:duration={:.4},asetpts=PTS-STARTPTS,atempo={speed:.4},aresample=48000,{EXPORT_STEREO_AUDIO},volume={volume:.4},adelay={delay}|{delay},apad,atrim=duration={duration:.4}[{label}];", clip.duration * clip.speed));
+        labels.push(format!("[{label}]"));
+    }
+    if labels.is_empty() {
+        return Err("На таймлайне нет слышимого аудио для замера.".to_owned());
+    }
+    if labels.len() == 1 {
+        graph.push_str(&format!("{}anull[aout];", labels[0]));
+    } else {
+        graph.push_str(&format!(
+            "{}amix=inputs={}:duration=longest:dropout_transition=0:normalize=0[aout];",
+            labels.concat(),
+            labels.len()
+        ));
+    }
+    graph.push_str("[aout]loudnorm=I=-16:TP=-1.5:LRA=11:print_format=json[lnout]");
+    args.extend([
+        "-filter_complex".into(),
+        graph,
+        "-map".into(),
+        "[lnout]".into(),
+        "-f".into(),
+        "null".into(),
+        "-".into(),
+    ]);
+    let output = Command::new("ffmpeg")
+        .args(&args)
+        .output()
+        .map_err(|error| format!("не удалось запустить ffmpeg: {error}"))?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let Some(report) = parse_loudnorm_report(&stderr) else {
+        let tail: Vec<&str> = stderr.lines().rev().take(4).collect();
+        return Err(format!(
+            "не удалось разобрать результат loudnorm: {}",
+            tail.join(" | ")
+        ));
+    };
+    Ok(report)
 }
 
 pub fn render_mp4(
