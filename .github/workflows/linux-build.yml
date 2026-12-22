@@ -53,10 +53,15 @@ jobs:
           set +e
           cargo clippy --all-targets > /tmp/clippy.log 2>&1
           python3 - /tmp/clippy.log <<'PY'
-          import pathlib, re, sys
+          import pathlib, sys
           text = pathlib.Path(sys.argv[1]).read_text(errors="replace")
-          chunks = re.findall(r"error(?:\[E\d+\])?:[^\n]*(?:\n[^\n]*){0,12}", text)
-          body = "\n=====\n".join(chunks[:14])
+          lines = text.splitlines()
+          picked = []
+          for idx, ln in enumerate(lines):
+              if ln.startswith("error"):
+                  picked.extend(lines[idx:idx+10])
+                  picked.append("=====")
+          body = "\n".join(picked[:420])
           encoded = body.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
           print("::error title=Clippy errors::" + encoded)
           PY
