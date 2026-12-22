@@ -13753,14 +13753,8 @@ mod project_tests {
         let tracks = vec![TrackControl::default(), TrackControl::default()];
         let mut clips = vec![orphan_video_clip()];
         let mut next_id = 20;
-        let restored = restore_missing_audio_partners(
-            &mut clips,
-            &[asset],
-            1,
-            1,
-            &tracks,
-            &mut next_id,
-        );
+        let restored =
+            restore_missing_audio_partners(&mut clips, &[asset], 1, 1, &tracks, &mut next_id);
         assert_eq!(restored, 1);
         assert_eq!(clips.len(), 2);
         let video = op_clip_by_id(&clips, 10);
