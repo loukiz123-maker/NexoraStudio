@@ -2404,8 +2404,7 @@ mod tests {
             eprintln!("ffmpeg unavailable, preview/export parity test skipped");
             return;
         }
-        let dir =
-            std::env::temp_dir().join(format!("nexora-grade-parity-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("nexora-grade-parity-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let source = dir.join("steel.mp4");
         let generated = std::process::Command::new("ffmpeg")

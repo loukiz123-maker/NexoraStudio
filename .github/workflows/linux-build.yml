@@ -19,27 +19,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Install rustfmt
         run: rustup component add rustfmt
-      - name: TEMP fmt diagnostics
-        run: |
-          cargo fmt --all -- --check > /tmp/fmt-diff.txt 2>&1 || true
-          python3 - <<'PYEOF'
-          import pathlib
-          text = pathlib.Path("/tmp/fmt-diff.txt").read_text(errors="replace")
-          chunks = []
-          cur = []
-          for line in text.splitlines():
-              if line.startswith("Diff in ") and cur:
-                  chunks.append(cur)
-                  cur = [line]
-              else:
-                  cur.append(line)
-          if cur:
-              chunks.append(cur)
-          for chunk in chunks:
-              body = "\n".join(chunk)[:6000]
-              encoded = body.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-              print("::error title=fmt diff::" + encoded)
-          PYEOF
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Install native GUI build dependencies
