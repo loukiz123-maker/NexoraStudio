@@ -19,6 +19,18 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Install rustfmt
         run: rustup component add rustfmt
+      - name: TEMPORARY fmt diff
+        run: |
+          set +e
+          cargo fmt --all -- --check > /tmp/fmt.log 2>&1
+          python3 - /tmp/fmt.log <<'PY'
+          import pathlib, sys
+          text = pathlib.Path(sys.argv[1]).read_text(errors="replace")
+          lines = [ln for ln in text.splitlines() if ln.strip()]
+          body = "\n".join(lines[:240])
+          encoded = body.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+          print("::error title=Fmt diffs::" + encoded)
+          PY
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Install native GUI build dependencies
