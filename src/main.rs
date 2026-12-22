@@ -3560,9 +3560,9 @@ impl KadrixApp {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = gap;
                                 for card in row {
-                                    egui::Frame::group(ui.style())
-                                        .fill(theme::BG_RAISED)
-                                        .show(ui, |ui| {
+                                    egui::Frame::group(ui.style()).fill(theme::BG_RAISED).show(
+                                        ui,
+                                        |ui| {
                                             let content_width = (card_width - 16.0).max(120.0);
                                             ui.set_min_width(content_width);
                                             ui.set_max_width(content_width);
@@ -3701,7 +3701,8 @@ impl KadrixApp {
                                                 }
                                             });
                                             });
-                                        });
+                                        },
+                                    );
                                 }
                             });
                             ui.add_space(gap);
@@ -4287,14 +4288,20 @@ impl KadrixApp {
                                     self.toggle_active_playback();
                                     ui.close_menu();
                                 }
-                                if ui.button(format!("{} На кадр назад", icons::ARROW_LEFT)).clicked() {
+                                if ui
+                                    .button(format!("{} На кадр назад", icons::ARROW_LEFT))
+                                    .clicked()
+                                {
                                     self.stop_playback();
                                     self.playhead =
                                         (self.playhead - 1.0 / self.fps.max(1) as f64).max(0.0);
                                     self.seek_timeline();
                                     ui.close_menu();
                                 }
-                                if ui.button(format!("{} На кадр вперёд", icons::ARROW_RIGHT)).clicked() {
+                                if ui
+                                    .button(format!("{} На кадр вперёд", icons::ARROW_RIGHT))
+                                    .clicked()
+                                {
                                     self.stop_playback();
                                     self.playhead += 1.0 / self.fps.max(1) as f64;
                                     self.seek_timeline();
@@ -4779,7 +4786,10 @@ impl KadrixApp {
                 }
             });
             ui.horizontal(|ui| {
-                if ui.small_button(format!("{} Назад", icons::ARROW_LEFT)).clicked() {
+                if ui
+                    .small_button(format!("{} Назад", icons::ARROW_LEFT))
+                    .clicked()
+                {
                     if let Some(parent) = self.browser_path.parent() {
                         self.open_browser_folder(parent.to_path_buf());
                     }
@@ -8390,7 +8400,10 @@ impl KadrixApp {
                 self.zoom = (self.zoom * 1.2).min(20.0);
             }
             let scroll_left = ui
-                .add_enabled(self.timeline_offset > 0.0, egui::Button::new(format!("{}10с", icons::ARROW_LEFT)))
+                .add_enabled(
+                    self.timeline_offset > 0.0,
+                    egui::Button::new(format!("{}10с", icons::ARROW_LEFT)),
+                )
                 .on_hover_text("Прокрутить таймлайн влево на 10 секунд");
             if scroll_left.clicked() {
                 self.timeline_offset = (self.timeline_offset - 10.0).max(0.0);
