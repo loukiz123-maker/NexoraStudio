@@ -1,9 +1,9 @@
 //! Верхняя панель редактора: главное меню и видимые вкладки страниц
 //! «Монтаж / Цвет / Звук / Экспорт». Методы — на `KadrixApp` из корня.
 
+use crate::media::PreviewTarget;
 use crate::*;
 use eframe::egui::{self, Align, Align2, Color32, FontId, Layout, Pos2, Rect, Sense, Stroke, Vec2};
-use crate::media::PreviewTarget;
 use egui_phosphor::regular as icons;
 use std::sync::atomic::Ordering;
 
