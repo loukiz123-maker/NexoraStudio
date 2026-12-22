@@ -1449,6 +1449,7 @@ mod tests {
 
     #[test]
     fn export_input_seek_splits_source_position() {
+        use super::{export_input_seek, EXPORT_SEEK_MARGIN};
         assert_eq!(export_input_seek(0.0), (0.0, 0.0));
         assert_eq!(export_input_seek(1.5), (0.0, 1.5));
         assert_eq!(
