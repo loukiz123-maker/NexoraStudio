@@ -270,6 +270,11 @@ pub struct Clip {
     pub lift: [f64; 3],
     pub gamma: [f64; 3],
     pub gain: [f64; 3],
+    /// Непрозрачность слоя (формат v7): 1.0 — обычный клип; действует в
+    /// превью и экспорте поверх нижележащих слоёв. В проектах v1–v6 поля
+    /// нет — полностью непрозрачный клип.
+    #[serde(default = "default_clip_opacity")]
+    pub opacity: f64,
     pub title: String,
     pub title_size: u32,
     #[serde(default)]
@@ -288,6 +293,9 @@ fn default_transition_duration() -> f64 {
     0.5
 }
 fn default_effect_intensity() -> f64 {
+    1.0
+}
+fn default_clip_opacity() -> f64 {
     1.0
 }
 
@@ -959,9 +967,9 @@ pub fn compose_preview_frame(layers: &[PreviewLayer]) -> Result<Vec<u8>, String>
             "colorbalance=rs={:.4}:gs={:.4}:bs={:.4}:rm={:.4}:gm={:.4}:bm={:.4}:rh={:.4}:gh={:.4}:bh={:.4}",
             layer.clip.lift[0], layer.clip.lift[1], layer.clip.lift[2], layer.clip.gamma[0], layer.clip.gamma[1], layer.clip.gamma[2], layer.clip.gain[0], layer.clip.gain[1], layer.clip.gain[2]
         );
-        let transition_filter = if layer.transition_gain < 0.9999 {
-            let gain = layer.transition_gain.clamp(0.0, 1.0);
-            format!(",lutrgb=a='val*{gain:.4}'")
+        let alpha_scale = (layer.transition_gain * layer.clip.opacity).clamp(0.0, 1.0);
+        let transition_filter = if alpha_scale < 0.9999 {
+            format!(",lutrgb=a='val*{alpha_scale:.4}'")
         } else {
             String::new()
         };
@@ -1111,10 +1119,18 @@ pub fn start_playback_decoder(
                     .iter().find(|candidate| Path::new(candidate).exists()).map(|font| format!("fontfile='{font}':")).unwrap_or_default();
                 format!(",drawtext={font}textfile='{path}':fontcolor=white:fontsize={}:x=(w-text_w)/2:y=h*0.78:box=1:boxcolor=black@0.45:boxborderw=12:expansion=none", layer.clip.title_size.clamp(12, 180))
             };
+            let opacity_filter = if layer.clip.opacity < 0.999 {
+                format!(
+                    ",colorchannelmixer=aa={:.4}",
+                    layer.clip.opacity.clamp(0.0, 1.0)
+                )
+            } else {
+                String::new()
+            };
             let layer_label = format!("playback_layer{index}");
             let composite_label = format!("playback_composite{index}");
             graph.push_str(&format!(
-                "[{}:v:0]setpts=(PTS-STARTPTS)/{speed:.4},fps={fps},scale={FRAME_WIDTH}:{FRAME_HEIGHT}:force_original_aspect_ratio=decrease,pad={FRAME_WIDTH}:{FRAME_HEIGHT}:(ow-iw)/2:(oh-ih)/2,{framing}{rotation},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{effect_filter}{title_filter},format=rgba{transition_filter},format=rgba[{layer_label}];[{}][{layer_label}]overlay=x=0:y=0:eof_action=pass:shortest=0:repeatlast=0,format=rgba[{composite_label}];",
+                "[{}:v:0]setpts=(PTS-STARTPTS)/{speed:.4},fps={fps},scale={FRAME_WIDTH}:{FRAME_HEIGHT}:force_original_aspect_ratio=decrease,pad={FRAME_WIDTH}:{FRAME_HEIGHT}:(ow-iw)/2:(oh-ih)/2,{framing}{rotation},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{effect_filter}{title_filter},format=rgba{opacity_filter}{transition_filter},format=rgba[{layer_label}];[{}][{layer_label}]overlay=x=0:y=0:eof_action=pass:shortest=0:repeatlast=0,format=rgba[{composite_label}];",
                 index, layer.clip.brightness, layer.clip.contrast, layer.clip.saturation, output_label
             ));
             output_label = composite_label;
@@ -1390,6 +1406,7 @@ mod tests {
             duration: 2.0,
             speed: 1.0,
             volume: 1.0,
+            opacity: 1.0,
             scale: 1.0,
             transform_x: 0.0,
             transform_y: 0.0,
@@ -1558,6 +1575,7 @@ mod tests {
             duration: 5.0,
             speed: 1.0,
             volume: 1.0,
+            opacity: 1.0,
             scale: 1.0,
             transform_x: 0.0,
             transform_y: 0.0,
@@ -2163,8 +2181,17 @@ pub fn render_mp4(
                 (clip.duration - fade_out).max(0.0)
             ));
         }
+        let opacity = clip.opacity.clamp(0.0, 1.0);
+        let video_tail = if opacity < 0.999 {
+            format!(
+                ",fps={fps},format=rgba,colorchannelmixer=aa={opacity:.4},format=yuva420p[vop{segment_id}];color=c=black:s={width}x{height}:r={fps}:d={:.4},format=rgba[vbase{segment_id}];[vbase{segment_id}][vop{segment_id}]overlay=0:0:eof_action=pass:shortest=1[{video_label}];",
+                clip.duration
+            )
+        } else {
+            format!(",fps={fps},format=yuv420p[{video_label}];")
+        };
         graph.push_str(&format!(
-            "[{input_id}:v:0]trim=start={:.4}:duration={:.4},setpts=(PTS-STARTPTS)/{:.4},scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,{framing}{rotation},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{effect_filter}{transition_filter}{title_filter},fps={fps},format=yuv420p[{video_label}];",
+            "[{input_id}:v:0]trim=start={:.4}:duration={:.4},setpts=(PTS-STARTPTS)/{:.4},scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,{framing}{rotation},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{effect_filter}{transition_filter}{title_filter}{video_tail}",
             trim_start, clip.duration * clip.speed, clip.speed, clip.brightness, clip.contrast, clip.saturation
         ));
         if asset.has_audio {
@@ -2272,10 +2299,18 @@ pub fn render_mp4(
             .unwrap_or_default();
             format!(",drawtext={font}textfile='{path}':fontcolor=white:fontsize={}:x=(w-text_w)/2:y=h*0.78:box=1:boxcolor=black@0.45:boxborderw=12:expansion=none", clip.title_size.clamp(12, 180))
         };
+        let opacity_filter = if clip.opacity < 0.999 {
+            format!(
+                ",colorchannelmixer=aa={:.4}",
+                clip.opacity.clamp(0.0, 1.0)
+            )
+        } else {
+            String::new()
+        };
         let overlay_label = format!("video_overlay{n}");
         let next_video_label = format!("video_composite{n}");
         graph.push_str(&format!(
-            "[{input_id}:v:0]trim=start={trim_start:.4}:duration={source_duration:.4},setpts=(PTS-STARTPTS)/{speed:.4}+{visible_start:.4}/TB,format=rgba,{framing}{rotation},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{effect_filter}{title_filter},fps={fps},format=yuva420p[{overlay_label}];[{video_output_label}][{overlay_label}]overlay=x=0:y=0:eof_action=pass:shortest=0:repeatlast=0:enable='between(t,{visible_start:.4},{visible_end:.4})'[{next_video_label}];",
+            "[{input_id}:v:0]trim=start={trim_start:.4}:duration={source_duration:.4},setpts=(PTS-STARTPTS)/{speed:.4}+{visible_start:.4}/TB,format=rgba{opacity_filter},{framing}{rotation},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{effect_filter}{title_filter},fps={fps},format=yuva420p[{overlay_label}];[{video_output_label}][{overlay_label}]overlay=x=0:y=0:eof_action=pass:shortest=0:repeatlast=0:enable='between(t,{visible_start:.4},{visible_end:.4})'[{next_video_label}];",
             clip.brightness, clip.contrast, clip.saturation
         ));
         video_output_label = next_video_label;

@@ -480,6 +480,7 @@ fn added_media_clips(
         duration,
         speed: 1.0,
         volume: 1.0,
+        opacity: 1.0,
         scale: 1.0,
         transform_x: 0.0,
         transform_y: 0.0,
@@ -3903,7 +3904,7 @@ impl KadrixApp {
                                         Workspace::Media => "Media · общий монтажный интерфейс",
                                         Workspace::Cut => "Cut · общий монтажный интерфейс",
                                         Workspace::Edit => "Edit · Монтаж",
-                                        Workspace::Fusion => "Fusion · В разработке",
+                                        Workspace::Fusion => "Fusion · Слои и эффекты",
                                         Workspace::Color => "Color · Цвет",
                                         Workspace::Fairlight => "Fairlight · Звук",
                                         Workspace::Deliver => "Deliver · Экспорт",
@@ -5607,6 +5608,7 @@ impl KadrixApp {
                 duration: clip_duration,
                 speed: 1.0,
                 volume: 1.0,
+                opacity: 1.0,
                 scale: 1.0,
                 transform_x: 0.0,
                 transform_y: 0.0,
@@ -5674,6 +5676,210 @@ impl KadrixApp {
     /// Рабочая область Color: только реально работающие параметры коррекции
     /// выбранного клипа, сгруппированные по смыслу. Значения применяются в
     /// превью и экспорте (eq/colorbalance/эффекты FFmpeg) и хранятся в проекте.
+    fn draw_transform_controls(&mut self, ui: &mut egui::Ui, index: usize, clip_locked: bool) {
+        let mut scale = self.clips[index].scale as f32;
+        if ui
+            .add_enabled(
+                !clip_locked,
+                egui::Slider::new(&mut scale, 0.5..=2.0).text("Масштаб"),
+            )
+            .changed()
+        {
+            self.remember_edit_coalesced();
+            self.clips[index].scale = scale as f64;
+            self.seek_timeline();
+        }
+        let mut transform_x = self.clips[index].transform_x as f32;
+        if ui
+            .add_enabled(
+                !clip_locked,
+                egui::Slider::new(&mut transform_x, -100.0..=100.0).text("Смещение X"),
+            )
+            .changed()
+        {
+            self.remember_edit_coalesced();
+            self.clips[index].transform_x = transform_x as f64;
+            self.seek_timeline();
+        }
+        let mut transform_y = self.clips[index].transform_y as f32;
+        if ui
+            .add_enabled(
+                !clip_locked,
+                egui::Slider::new(&mut transform_y, -100.0..=100.0).text("Смещение Y"),
+            )
+            .changed()
+        {
+            self.remember_edit_coalesced();
+            self.clips[index].transform_y = transform_y as f64;
+            self.seek_timeline();
+        }
+        let mut rotation = self.clips[index].rotation as f32;
+        if ui
+            .add_enabled(
+                !clip_locked,
+                egui::Slider::new(&mut rotation, -180.0..=180.0).text("Поворот"),
+            )
+            .changed()
+        {
+            self.remember_edit_coalesced();
+            self.clips[index].rotation = rotation as f64;
+            self.seek_timeline();
+        }
+    }
+
+    fn draw_effect_controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        index: usize,
+        clip_id: u64,
+        clip_locked: bool,
+    ) {
+        let original_effect = self.clips[index].effect;
+        let mut selected_effect = original_effect;
+        if clip_locked {
+            ui.label(format!(
+                "Эффект: {} (дорожка заблокирована)",
+                original_effect.label()
+            ));
+        } else {
+            egui::ComboBox::from_id_salt(("clip_effect_preset", clip_id))
+                .selected_text(selected_effect.label())
+                .width(ui.available_width())
+                .show_ui(ui, |ui| {
+                    for effect in [
+                        media::EffectPreset::None,
+                        media::EffectPreset::Monochrome,
+                        media::EffectPreset::WarmFilm,
+                        media::EffectPreset::CoolTone,
+                        media::EffectPreset::Vintage,
+                        media::EffectPreset::Sharpen,
+                        media::EffectPreset::SoftFocus,
+                    ] {
+                        ui.selectable_value(&mut selected_effect, effect, effect.label());
+                    }
+                });
+        }
+        if selected_effect != original_effect {
+            self.remember_edit_coalesced();
+            self.clips[index].effect = selected_effect;
+            self.seek_timeline();
+        }
+        let mut intensity = self.clips[index].effect_intensity as f32;
+        if ui
+            .add_enabled(
+                !clip_locked && selected_effect != media::EffectPreset::None,
+                egui::Slider::new(&mut intensity, 0.0..=1.0).text("Сила эффекта"),
+            )
+            .changed()
+        {
+            self.remember_edit_coalesced();
+            self.clips[index].effect_intensity = intensity as f64;
+            self.seek_timeline();
+        }
+        ui.label(
+            egui::RichText::new("Обрабатывается FFmpeg при просмотре и экспорте.")
+                .size(10.0)
+                .color(Color32::from_gray(145)),
+        );
+        ui.separator();
+    }
+
+    /// Рабочая область Fusion: композитинг слоёв поверх V1–V3, проходящий
+    /// через предпросмотр и экспорт. Нодовый граф не реализован и не
+    /// имитируется: доступны непрозрачность слоя, преобразование и эффекты.
+    fn draw_fusion_workspace_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        index: usize,
+        clip_id: u64,
+        clip_locked: bool,
+    ) {
+        let (asset_name, track, has_video) = {
+            let clip = &self.clips[index];
+            let asset = self.media.iter().find(|asset| asset.id == clip.media_id);
+            (
+                asset
+                    .map(|asset| asset.name())
+                    .unwrap_or_else(|| "исходник не найден".to_string()),
+                clip.track,
+                asset.is_some_and(|asset| asset.has_video),
+            )
+        };
+        ui.label(
+            egui::RichText::new(format!(
+                "{} · {}",
+                asset_name,
+                track_label(track, self.video_tracks)
+            ))
+            .strong(),
+        );
+        ui.label(
+            egui::RichText::new(
+                "Слои V1–V3 компонуются в предпросмотре и экспорте. Узловой граф Fusion пока не реализован.",
+            )
+            .size(11.0)
+            .color(theme::TEXT_SECONDARY),
+        );
+        ui.add_space(6.0);
+        egui::CollapsingHeader::new(egui::RichText::new("Прозрачность слоя").strong())
+            .default_open(true)
+            .show(ui, |ui| {
+                let mut opacity = self.clips[index].opacity as f32;
+                if ui
+                    .add_enabled(
+                        has_video && !clip_locked,
+                        egui::Slider::new(&mut opacity, 0.0..=1.0).text("Непрозрачность"),
+                    )
+                    .changed()
+                {
+                    self.remember_edit_coalesced();
+                    self.clips[index].opacity = opacity as f64;
+                    self.seek_timeline();
+                }
+                if has_video {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Сейчас: {}%",
+                            (self.clips[index].opacity * 100.0).round() as u32
+                        ))
+                        .size(10.0)
+                        .color(theme::TEXT_SECONDARY),
+                    );
+                    if self.clips[index].opacity < 0.999
+                        && ui
+                            .add_enabled(!clip_locked, egui::Button::new("Непрозрачность 100%"))
+                            .clicked()
+                    {
+                        self.remember_edit();
+                        self.clips[index].opacity = 1.0;
+                        self.seek_timeline();
+                    }
+                } else {
+                    ui.label(
+                        egui::RichText::new("Непрозрачность действует только для видеоклипов.")
+                            .size(10.0)
+                            .color(theme::TEXT_SECONDARY),
+                    );
+                }
+            });
+        egui::CollapsingHeader::new(egui::RichText::new("Преобразование").strong())
+            .default_open(true)
+            .show(ui, |ui| {
+                self.draw_transform_controls(ui, index, clip_locked);
+            });
+        egui::CollapsingHeader::new(egui::RichText::new("Эффект").strong())
+            .default_open(true)
+            .show(ui, |ui| {
+                self.draw_effect_controls(ui, index, clip_id, clip_locked);
+            });
+        ui.add_space(12.0);
+        ui.label(
+            egui::RichText::new(&self.status)
+                .size(10.0)
+                .color(Color32::from_gray(150)),
+        );
+    }
+
     fn draw_color_workspace_ui(
         &mut self,
         ui: &mut egui::Ui,
@@ -5771,48 +5977,7 @@ impl KadrixApp {
         egui::CollapsingHeader::new(egui::RichText::new("Эффект").strong())
             .default_open(true)
             .show(ui, |ui| {
-                let original_effect = self.clips[index].effect;
-                let mut selected_effect = original_effect;
-                if clip_locked {
-                    ui.label(format!(
-                        "Эффект: {} (дорожка заблокирована)",
-                        original_effect.label()
-                    ));
-                } else {
-                    egui::ComboBox::from_id_salt(("clip_effect_preset", clip_id))
-                        .selected_text(selected_effect.label())
-                        .width(ui.available_width())
-                        .show_ui(ui, |ui| {
-                            for effect in [
-                                media::EffectPreset::None,
-                                media::EffectPreset::Monochrome,
-                                media::EffectPreset::WarmFilm,
-                                media::EffectPreset::CoolTone,
-                                media::EffectPreset::Vintage,
-                                media::EffectPreset::Sharpen,
-                                media::EffectPreset::SoftFocus,
-                            ] {
-                                ui.selectable_value(&mut selected_effect, effect, effect.label());
-                            }
-                        });
-                }
-                if selected_effect != original_effect {
-                    self.remember_edit_coalesced();
-                    self.clips[index].effect = selected_effect;
-                    self.seek_timeline();
-                }
-                let mut intensity = self.clips[index].effect_intensity as f32;
-                if ui
-                    .add_enabled(
-                        !clip_locked && selected_effect != media::EffectPreset::None,
-                        egui::Slider::new(&mut intensity, 0.0..=1.0).text("Сила эффекта"),
-                    )
-                    .changed()
-                {
-                    self.remember_edit_coalesced();
-                    self.clips[index].effect_intensity = intensity as f64;
-                    self.seek_timeline();
-                }
+                self.draw_effect_controls(ui, index, clip_id, clip_locked);
             });
         ui.separator();
         let neutral = clip_grade_is_neutral(&self.clips[index]);
@@ -6146,7 +6311,7 @@ impl KadrixApp {
 
     fn draw_inspector_ui(&mut self, ui: &mut egui::Ui) {
         let title = match self.workspace {
-            Workspace::Fusion => "Fusion · Узлы",
+            Workspace::Fusion => "Fusion · Слои и эффекты",
             Workspace::Color => "Color · Грейд",
             Workspace::Fairlight => "Fairlight · Микшер",
             Workspace::Deliver => "Deliver · Экспорт",
@@ -6155,11 +6320,6 @@ impl KadrixApp {
         };
         ui.heading(title);
         ui.separator();
-        if self.workspace == Workspace::Fusion {
-            ui.label("Здесь будет нодовый граф и параметры VFX.");
-            ui.label("В текущей версии узловой движок и композитинг Fusion ещё не реализованы.");
-            return;
-        }
         if self.workspace == Workspace::Photo {
             ui.label("Рабочая область для статичных изображений.");
             ui.label("Отдельный фото-пайплайн пока не реализован.");
@@ -6251,105 +6411,79 @@ impl KadrixApp {
             self.draw_fairlight_workspace_ui(ui, index);
             return;
         }
+        if self.workspace == Workspace::Fusion {
+            self.draw_fusion_workspace_ui(ui, index, clip_id, clip_locked);
+            return;
+        }
         ui.separator();
         ui.label("Преобразование");
-        let mut scale = self.clips[index].scale as f32;
-        if ui
-            .add_enabled(
-                !clip_locked,
-                egui::Slider::new(&mut scale, 0.5..=2.0).text("Масштаб"),
-            )
-            .changed()
-        {
-            self.remember_edit_coalesced();
-            self.clips[index].scale = scale as f64;
-            self.seek_timeline();
-        }
-        let mut transform_x = self.clips[index].transform_x as f32;
-        if ui
-            .add_enabled(
-                !clip_locked,
-                egui::Slider::new(&mut transform_x, -100.0..=100.0).text("Смещение X"),
-            )
-            .changed()
-        {
-            self.remember_edit_coalesced();
-            self.clips[index].transform_x = transform_x as f64;
-            self.seek_timeline();
-        }
-        let mut transform_y = self.clips[index].transform_y as f32;
-        if ui
-            .add_enabled(
-                !clip_locked,
-                egui::Slider::new(&mut transform_y, -100.0..=100.0).text("Смещение Y"),
-            )
-            .changed()
-        {
-            self.remember_edit_coalesced();
-            self.clips[index].transform_y = transform_y as f64;
-            self.seek_timeline();
-        }
-        let mut rotation = self.clips[index].rotation as f32;
-        if ui
-            .add_enabled(
-                !clip_locked,
-                egui::Slider::new(&mut rotation, -180.0..=180.0).text("Поворот"),
-            )
-            .changed()
-        {
-            self.remember_edit_coalesced();
-            self.clips[index].rotation = rotation as f64;
-            self.seek_timeline();
-        }
+        self.draw_transform_controls(ui, index, clip_locked);
         ui.separator();
         ui.label("Эффекты клипа");
-        let original_effect = self.clips[index].effect;
-        let mut selected_effect = original_effect;
-        if clip_locked {
-            ui.label(format!(
-                "Эффект: {} (дорожка заблокирована)",
-                original_effect.label()
-            ));
-        } else {
-            egui::ComboBox::from_id_salt(("clip_effect_preset", clip_id))
-                .selected_text(selected_effect.label())
-                .width(ui.available_width())
-                .show_ui(ui, |ui| {
-                    for effect in [
-                        media::EffectPreset::None,
-                        media::EffectPreset::Monochrome,
-                        media::EffectPreset::WarmFilm,
-                        media::EffectPreset::CoolTone,
-                        media::EffectPreset::Vintage,
-                        media::EffectPreset::Sharpen,
-                        media::EffectPreset::SoftFocus,
-                    ] {
-                        ui.selectable_value(&mut selected_effect, effect, effect.label());
-                    }
-                });
-        }
-        if selected_effect != original_effect {
-            self.remember_edit_coalesced();
-            self.clips[index].effect = selected_effect;
-            self.seek_timeline();
-        }
-        let mut intensity = self.clips[index].effect_intensity as f32;
+        self.draw_effect_controls(ui, index, clip_id, clip_locked);
+        let source_duration = self
+            .media
+            .iter()
+            .find(|asset| asset.id == self.clips[index].media_id)
+            .map(|asset| asset.duration)
+            .unwrap_or_else(|| {
+                let clip = &self.clips[index];
+                clip.source_in + clip.duration.max(0.0) * clip_speed_or_one(clip.speed)
+            });
+        let mut start = self.clips[index].source_in as f32;
         if ui
             .add_enabled(
-                !clip_locked && selected_effect != media::EffectPreset::None,
-                egui::Slider::new(&mut intensity, 0.0..=1.0).text("Сила эффекта"),
+                !clip_locked,
+                egui::Slider::new(&mut start, 0.0..=(source_duration - 0.05).max(0.0) as f32)
+                    .text("Начало источника"),
+            )
+            .changed()
+        {
+            let clip_id = self.clips[index].id;
+            match self.apply_clip_source_start(clip_id, start as f64) {
+                Ok(()) => self.seek_timeline(),
+                Err(error) => self.status = error,
+            }
+        }
+        ui.label(format!("Позиция: {:.2} сек", self.clips[index].start));
+        ui.label(format!("Длина: {:.2} сек", self.clips[index].duration));
+        let mut speed = self.clips[index].speed as f32;
+        if ui
+            .add_enabled(
+                !clip_locked,
+                egui::Slider::new(&mut speed, 0.25..=4.0).text("Скорость"),
+            )
+            .changed()
+        {
+            let clip_id = self.clips[index].id;
+            match self.apply_clip_speed(clip_id, speed as f64, true) {
+                Ok(()) => self.seek_timeline(),
+                Err(error) => self.status = error,
+            }
+        }
+        ui.separator();
+        ui.label("Текстовый титр");
+        let mut title = self.clips[index].title.clone();
+        if ui
+            .add_enabled(!clip_locked, egui::TextEdit::singleline(&mut title))
+            .changed()
+        {
+            self.remember_edit_coalesced();
+            self.clips[index].title = title;
+            self.seek_timeline();
+        }
+        let mut title_size = self.clips[index].title_size as f32;
+        if ui
+            .add_enabled(
+                !clip_locked,
+                egui::Slider::new(&mut title_size, 16.0..=120.0).text("Размер титра"),
             )
             .changed()
         {
             self.remember_edit_coalesced();
-            self.clips[index].effect_intensity = intensity as f64;
+            self.clips[index].title_size = title_size as u32;
             self.seek_timeline();
         }
-        ui.label(
-            egui::RichText::new("Обрабатывается FFmpeg при просмотре и экспорте.")
-                .size(10.0)
-                .color(Color32::from_gray(145)),
-        );
         if linked_counterpart(&self.clips, &self.clips[index], self.video_tracks).is_some() {
             ui.separator();
             ui.label(format!("{} Связанная пара видео/аудио: перемещение, триммы, разрезание, удаление и скорость применяются к обоим клипам.", icons::LINK));
@@ -6405,18 +6539,13 @@ impl KadrixApp {
     }
 
     fn draw_viewer_panel_ui(&mut self, ui: &mut egui::Ui) {
-        if matches!(self.workspace, Workspace::Fusion | Workspace::Photo) {
-            let fusion = self.workspace == Workspace::Fusion;
+        if self.workspace == Workspace::Photo {
             ui.vertical_centered(|ui| {
                 ui.add_space((ui.available_height() * 0.25).max(20.0));
-                ui.label(egui::RichText::new(if fusion { icons::FILE } else { icons::FOLDER }).size(38.0).color(Color32::from_rgb(91, 189, 163)));
-                ui.label(egui::RichText::new(if fusion { "FUSION" } else { "PHOTO" }).size(11.0).strong().color(Color32::from_gray(145)));
-                ui.heading(if fusion { "Нодовые визуальные эффекты" } else { "Работа со статичными изображениями" });
-                ui.label(if fusion {
-                    "Fusion-страница запланирована: граф обработки, композитинг, маски и анимация. Узловой движок пока не реализован."
-                } else {
-                    "Фото-страница запланирована. В этой версии пока нет отдельного пайплайна цветокоррекции и управления фотоматериалами."
-                });
+                ui.label(egui::RichText::new(icons::FOLDER).size(38.0).color(Color32::from_rgb(91, 189, 163)));
+                ui.label(egui::RichText::new("PHOTO").size(11.0).strong().color(Color32::from_gray(145)));
+                ui.heading("Работа со статичными изображениями");
+                ui.label("Фото-страница запланирована. В этой версии пока нет отдельного пайплайна цветокоррекции и управления фотоматериалами.");
                 if ui.button("Перейти в Edit").clicked() { self.workspace = Workspace::Edit; }
             });
             return;
@@ -11347,6 +11476,7 @@ mod project_tests {
             duration: 2.0,
             speed: 1.0,
             volume: 1.0,
+            opacity: 1.0,
             scale: 1.0,
             transform_x: 0.0,
             transform_y: 0.0,
@@ -11423,6 +11553,7 @@ mod project_tests {
             duration: 4.5,
             speed: 1.0,
             volume: 1.0,
+            opacity: 1.0,
             scale: 1.0,
             transform_x: 0.0,
             transform_y: 0.0,
@@ -11754,6 +11885,7 @@ mod project_tests {
             duration: 5.0,
             speed: 2.0,
             volume: 1.0,
+            opacity: 1.0,
             scale: 1.0,
             transform_x: 0.0,
             transform_y: 0.0,
@@ -11800,6 +11932,7 @@ mod project_tests {
             duration: 1.0,
             speed: 1.0,
             volume: 1.0,
+            opacity: 1.0,
             scale: 1.0,
             transform_x: 0.0,
             transform_y: 0.0,
@@ -11877,6 +12010,15 @@ mod project_tests {
     }
 
     #[test]
+    fn v6_clip_loads_with_full_opacity() {
+        let document: ProjectDocument = serde_json::from_str(
+            r#"{"version":6,"name":"V6","media":[],"clips":[{"id":10,"media_id":7,"track":0,"start":0.0,"source_in":1.0,"duration":4.0,"speed":1.0,"volume":1.0,"scale":1.0,"brightness":0.0,"contrast":1.0,"saturation":1.0,"lift":[0.0,0.0,0.0],"gamma":[0.0,0.0,0.0],"gain":[0.0,0.0,0.0],"title":"","title_size":64}],"playhead":0.0}"#,
+        )
+        .unwrap();
+        assert_eq!(document.clips[0].opacity, 1.0);
+    }
+
+    #[test]
     fn adding_video_track_shifts_existing_audio_tracks_without_moving_video_clips() {
         let make_clip = |id, track| Clip {
             id,
@@ -11887,6 +12029,7 @@ mod project_tests {
             duration: 1.0,
             speed: 1.0,
             volume: 1.0,
+            opacity: 1.0,
             scale: 1.0,
             transform_x: 0.0,
             transform_y: 0.0,
@@ -11943,6 +12086,7 @@ mod project_tests {
             duration,
             speed,
             volume: 1.0,
+            opacity: 1.0,
             scale: 1.0,
             transform_x: 0.0,
             transform_y: 0.0,
