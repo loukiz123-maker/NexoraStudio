@@ -57,6 +57,9 @@ pub struct EditorSettings {
     /// Cap for one timeline lane in pixels; 0 means "auto" (lanes fill the panel).
     #[serde(default)]
     pub track_height: f32,
+    /// Показывать безопасные зоны (действие 95% / текст 90% / центр) на вьюверах.
+    #[serde(default)]
+    pub show_safe_zones: bool,
     #[serde(default = "default_media_width")]
     pub media_width: f32,
     #[serde(default = "default_inspector_width")]
@@ -84,6 +87,7 @@ impl Default for EditorSettings {
             dock_layout_json: None,
             timeline_height: default_timeline_height(),
             track_height: 0.0,
+            show_safe_zones: false,
             media_width: default_media_width(),
             inspector_width: default_inspector_width(),
             ui_scale: default_ui_scale(),
@@ -104,6 +108,7 @@ impl EditorSettings {
         self.dock_layout_json = None;
         self.timeline_height = default_timeline_height();
         self.track_height = 0.0;
+        self.show_safe_zones = false;
         self.media_width = default_media_width();
         self.inspector_width = default_inspector_width();
         self.ui_scale = default_ui_scale();
@@ -164,6 +169,12 @@ pub const SHORTCUT_COMMANDS: &[ShortcutCommand] = &[
     ShortcutCommand {
         id: "shuttle_forward",
         label: "Шаттл вперёд (L)",
+        category: "Воспроизведение",
+        context: "Общее",
+    },
+    ShortcutCommand {
+        id: "toggle_safe_zones",
+        label: "Безопасные зоны вьювера",
         category: "Воспроизведение",
         context: "Общее",
     },
@@ -377,6 +388,7 @@ pub fn nexora_shortcuts() -> Vec<ShortcutBinding> {
         ("shuttle_reverse", "J", false, false, false),
         ("shuttle_stop", "K", false, false, false),
         ("shuttle_forward", "L", false, false, false),
+        ("toggle_safe_zones", "S", false, true, false),
         ("timeline_start", "Home", false, false, false),
         ("timeline_end", "End", false, false, false),
         ("split_clip", "S", false, false, false),

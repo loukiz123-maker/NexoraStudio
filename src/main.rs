@@ -7478,6 +7478,15 @@ impl KadrixApp {
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label("Просмотр FFmpeg");
+                if ui
+                    .selectable_label(self.editor_settings.show_safe_zones, "Зоны")
+                    .on_hover_text("Безопасные зоны кадра: действие 95% / текст 90% и центр")
+                    .clicked()
+                {
+                    self.editor_settings.show_safe_zones =
+                        !self.editor_settings.show_safe_zones;
+                    self.editor_settings_dirty = true;
+                }
                 if self.viewer_zoom[slot] > 1.0 {
                     let reset = ui
                         .small_button("100%")
@@ -7569,6 +7578,9 @@ impl KadrixApp {
             }
             mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
             painter.add(egui::Shape::mesh(mesh));
+            if self.editor_settings.show_safe_zones {
+                draw_safe_zones(&painter, image_rect);
+            }
             if let Some((text, size)) = overlay.filter(|(text, _)| !text.trim().is_empty()) {
                 let font = FontId::proportional(size as f32);
                 let galley = painter.layout_no_wrap(text.to_owned(), font.clone(), Color32::WHITE);
@@ -10006,6 +10018,10 @@ impl KadrixApp {
         if self.shortcut_pressed(ctx, "shuttle_stop") {
             self.shuttle_stop();
         }
+        if self.shortcut_pressed(ctx, "toggle_safe_zones") {
+            self.editor_settings.show_safe_zones = !self.editor_settings.show_safe_zones;
+            self.editor_settings_dirty = true;
+        }
         if self.shortcut_pressed(ctx, "mark_in") {
             self.source_in = self.source_playhead;
         }
@@ -11047,6 +11063,44 @@ fn hue_color(hue: f32) -> Color32 {
 
 /// Прямоугольник картинки вьювера при заданном зуме относительно
 /// вписывания (1.0 = Fit) и панораме в пикселях.
+fn safe_zone_rect(frame: Rect, inset_fraction: f32) -> Rect {
+    frame.shrink(Vec2::new(
+        frame.width() * inset_fraction,
+        frame.height() * inset_fraction,
+    ))
+}
+
+/// Безопасные зоны поверх кадра: рамка действия (95%), рамка текста (90%)
+/// и центральные оси. Рисуются в координатах видимого кадра (image_rect
+/// вьювера, включая зум/панораму) и обрезаются областью вьювера.
+fn draw_safe_zones(painter: &egui::Painter, frame: Rect) {
+    let stroke = Stroke::new(1.0, Color32::from_white_alpha(120));
+    for inset in [0.05f32, 0.10] {
+        painter.rect_stroke(
+            safe_zone_rect(frame, inset),
+            0.0,
+            stroke,
+            egui::StrokeKind::Inside,
+        );
+    }
+    let center = frame.center();
+    let cross = Stroke::new(1.0, Color32::from_white_alpha(70));
+    painter.line_segment(
+        [
+            Pos2::new(center.x, frame.top()),
+            Pos2::new(center.x, frame.bottom()),
+        ],
+        cross,
+    );
+    painter.line_segment(
+        [
+            Pos2::new(frame.left(), center.y),
+            Pos2::new(frame.right(), center.y),
+        ],
+        cross,
+    );
+}
+
 fn viewer_image_rect(viewer: Rect, zoom: f32, pan: Vec2) -> Rect {
     let fit = contain_rect(viewer, FRAME_WIDTH as f32 / FRAME_HEIGHT as f32);
     Rect::from_center_size(fit.center() + pan, fit.size() * zoom.max(0.05))
@@ -12011,7 +12065,8 @@ mod project_tests {
         quantize_frame_time, read_project_document, restore_missing_audio_partners,
         retimed_duration, retimed_pair_durations, roll_edit_at,
         shift_audio_tracks_for_video_insertion, shuttle_step_rate, slide_clip_by, slip_clip_by,
-        source_start_trim, split_clip_at, split_clip_with_linked, timeline_lane_height,
+        safe_zone_rect, source_start_trim, split_clip_at, split_clip_with_linked,
+        timeline_lane_height,
         timeline_thumbnail_bucket, timeline_thumbnail_index, timeline_time_at_x,
         timeline_x_at_time, trimmed_start_at, v1_clip_conflicts, waveform_clip_uv, Clip, DragMode,
         DragSnapshot, EditMode, KadrixApp, Media, PartnerLookup, ProjectDocument, TimelineMarker,
@@ -13863,6 +13918,18 @@ mod project_tests {
         assert_eq!(shuttle_step_rate(4.0, true), 8.0);
         assert_eq!(shuttle_step_rate(2.0, false), -1.0);
         assert_eq!(shuttle_step_rate(f64::NAN, true), 1.0);
+    }
+
+    #[test]
+    fn safe_zone_rect_insets_frame() {
+        use super::{Pos2, Rect, Vec2};
+        let frame = Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 360.0));
+        let action = safe_zone_rect(frame, 0.05);
+        assert_eq!((action.min.x, action.min.y), (32.0, 18.0));
+        assert_eq!((action.max.x, action.max.y), (608.0, 342.0));
+        let title = safe_zone_rect(frame, 0.10);
+        assert_eq!((title.min.x, title.min.y), (64.0, 36.0));
+        assert_eq!((title.max.x, title.max.y), (576.0, 324.0));
     }
 
     fn orphan_video_clip() -> Clip {
