@@ -29,7 +29,11 @@ mod theme {
     pub const BG_RAISED: Color32 = Color32::from_rgb(36, 36, 41);
     pub const BORDER: Color32 = Color32::from_rgb(48, 48, 54);
     pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(232, 232, 236);
-    pub const TEXT_SECONDARY: Color32 = Color32::from_rgb(157, 157, 167);
+    pub const TEXT_SECONDARY: Color32 = Color32::from_rgb(165, 165, 174);
+    /// Рейка слайдера и рамка чекбокса: заметно светлее панели, иначе
+    /// контролы выглядят одинокими кружками на тёмном фоне.
+    pub const CONTROL_RAIL: Color32 = Color32::from_rgb(107, 107, 117);
+    pub const CONTROL_HOVER: Color32 = Color32::from_rgb(148, 148, 160);
     pub const ACCENT: Color32 = Color32::from_rgb(76, 141, 255);
     pub const PLAYHEAD: Color32 = Color32::from_rgb(255, 90, 95);
     pub const CLIP_VIDEO: Color32 = Color32::from_rgb(62, 108, 158);
@@ -166,6 +170,21 @@ fn prune_media_from_bins(bins: &mut [MediaBin], media_id: u64) {
 }
 
 #[derive(Clone)]
+/// Русская плюрализация счётчика клипов: 1 клип, 2 клипа, 5 клипов.
+fn clips_word(count: u64) -> &'static str {
+    let last_two = count % 100;
+    let last_one = count % 10;
+    if (11..=19).contains(&last_two) {
+        "клипов"
+    } else if last_one == 1 {
+        "клип"
+    } else if (2..=4).contains(&last_one) {
+        "клипа"
+    } else {
+        "клипов"
+    }
+}
+
 struct ProjectCard {
     path: PathBuf,
     name: String,
@@ -3530,7 +3549,7 @@ impl KadrixApp {
                     .id_salt("project-cards")
                     .show(ui, |ui| {
                         let available = ui.available_width();
-                        let min_card = 245.0_f32;
+                        let min_card = 280.0_f32;
                         let gap = 12.0_f32;
                         let columns =
                             (((available + gap) / (min_card + gap)).floor() as usize).max(1);
@@ -3542,19 +3561,22 @@ impl KadrixApp {
                                 ui.spacing_mut().item_spacing.x = gap;
                                 for card in row {
                                     egui::Frame::group(ui.style())
-                                        .fill(Color32::from_rgb(31, 35, 40))
+                                        .fill(theme::BG_RAISED)
                                         .show(ui, |ui| {
                                             let content_width = (card_width - 16.0).max(120.0);
                                             ui.set_min_width(content_width);
                                             ui.set_max_width(content_width);
+                                            ui.vertical(|ui| {
+                                            let cover_height =
+                                                (content_width * 9.0 / 16.0).clamp(120.0, 190.0);
                                             let (cover, cover_response) = ui.allocate_exact_size(
-                                                Vec2::new(content_width, 132.0),
+                                                Vec2::new(content_width, cover_height),
                                                 Sense::click(),
                                             );
                                             ui.painter().rect_filled(
                                                 cover,
                                                 5.0,
-                                                Color32::from_rgb(24, 28, 32),
+                                                theme::BG_APP,
                                             );
                                             if let Some(texture) = &card.thumbnail {
                                                 let image_rect = contain_rect(
@@ -3631,8 +3653,10 @@ impl KadrixApp {
                                                 );
                                                 let modified_row = ui.add(
                                                     egui::Label::new(format!(
-                                                        "{} клипов · изменён {}",
-                                                        card.clips, card.modified
+                                                        "{} {} · изменён {}",
+                                                        card.clips,
+                                                        clips_word(card.clips as u64),
+                                                        card.modified
                                                     ))
                                                     .sense(Sense::click()),
                                                 );
@@ -3675,6 +3699,7 @@ impl KadrixApp {
                                                 {
                                                     self.delete_project = Some(card.path.clone());
                                                 }
+                                            });
                                             });
                                         });
                                 }
@@ -4262,14 +4287,14 @@ impl KadrixApp {
                                     self.toggle_active_playback();
                                     ui.close_menu();
                                 }
-                                if ui.button("На кадр назад · ←").clicked() {
+                                if ui.button(format!("{} На кадр назад", icons::ARROW_LEFT)).clicked() {
                                     self.stop_playback();
                                     self.playhead =
                                         (self.playhead - 1.0 / self.fps.max(1) as f64).max(0.0);
                                     self.seek_timeline();
                                     ui.close_menu();
                                 }
-                                if ui.button("На кадр вперёд · →").clicked() {
+                                if ui.button(format!("{} На кадр вперёд", icons::ARROW_RIGHT)).clicked() {
                                     self.stop_playback();
                                     self.playhead += 1.0 / self.fps.max(1) as f64;
                                     self.seek_timeline();
@@ -4374,7 +4399,7 @@ impl KadrixApp {
                             .color(theme::TEXT_PRIMARY),
                         |ui| {
                             ui.label("NexoraStudio · монтажный редактор");
-                            ui.label("Горячие клавиши: Настройки → Горячие клавиши.");
+                            ui.label("Горячие клавиши настраиваются в окне настроек.");
                             ui.label("Fusion и Photo пока не реализованы.");
                         },
                     );
@@ -4754,7 +4779,7 @@ impl KadrixApp {
                 }
             });
             ui.horizontal(|ui| {
-                if ui.small_button("← Назад").clicked() {
+                if ui.small_button(format!("{} Назад", icons::ARROW_LEFT)).clicked() {
                     if let Some(parent) = self.browser_path.parent() {
                         self.open_browser_folder(parent.to_path_buf());
                     }
@@ -6387,7 +6412,7 @@ impl KadrixApp {
                 ui.horizontal(|ui| {
                     ui.label(format!("ключ {key_time:.2}с: X {key_x:.0} · Y {key_y:.0}"));
                     if ui
-                        .add_enabled(!clip_locked, egui::Button::new("✕"))
+                        .add_enabled(!clip_locked, egui::Button::new(icons::X))
                         .clicked()
                     {
                         self.remember_edit();
@@ -8365,13 +8390,13 @@ impl KadrixApp {
                 self.zoom = (self.zoom * 1.2).min(20.0);
             }
             let scroll_left = ui
-                .add_enabled(self.timeline_offset > 0.0, egui::Button::new("←10с"))
+                .add_enabled(self.timeline_offset > 0.0, egui::Button::new(format!("{}10с", icons::ARROW_LEFT)))
                 .on_hover_text("Прокрутить таймлайн влево на 10 секунд");
             if scroll_left.clicked() {
                 self.timeline_offset = (self.timeline_offset - 10.0).max(0.0);
             }
             if ui
-                .small_button("10с→")
+                .small_button(format!("10с{}", icons::ARROW_RIGHT))
                 .on_hover_text("Прокрутить таймлайн вправо на 10 секунд")
                 .clicked()
             {
@@ -8439,9 +8464,9 @@ impl KadrixApp {
             ] {
                 if ui.selectable_label(self.trim_tool == tool, tool.label()).on_hover_text(match tool {
                     TrimTool::Selection => "Выбор: перемещение тела клипа и триммы краями (V)",
-                    TrimTool::Roll => "Roll: перетаскивание у стыка двигает стык, суммарная длина сохраняется (R; Alt+←/→ — на кадр)",
-                    TrimTool::Slip => "Slip: перетаскивание тела меняет исходное окно без сдвига клипа (Y; Ctrl+←/→ — на кадр)",
-                    TrimTool::Slide => "Slide: перетаскивание тела двигает клип и соседей без зазоров (T; Shift+←/→ — на кадр)",
+                    TrimTool::Roll => "Roll: перетаскивание у стыка двигает стык, суммарная длина сохраняется (R; Alt + кнопки влево/вправо — на кадр)",
+                    TrimTool::Slip => "Slip: перетаскивание тела меняет исходное окно без сдвига клипа (Y; Ctrl + кнопки влево/вправо — на кадр)",
+                    TrimTool::Slide => "Slide: перетаскивание тела двигает клип и соседей без зазоров (T; Shift + кнопки влево/вправо — на кадр)",
                     TrimTool::Hand => "Рука: перетаскивание сдвигает вид таймлайна, клипы не правятся (H)",
                     TrimTool::Zoom => "Масштаб: протяжка выделяет диапазон и увеличивает его; Esc отменяет (Z)",
                 }).clicked() { self.trim_tool = tool; }
@@ -12973,7 +12998,21 @@ fn bundled_font_definitions() -> egui::FontDefinitions {
         .entry(egui::FontFamily::Monospace)
         .or_default()
         .push("NotoSans".to_owned());
+    // Иконки Phosphor должны быть фолбэком во ВСЕХ семействах, включая
+    // именное Bold-заголовочное: иначе значки в заголовках — квадраты/«?».
+    let before: Vec<String> = fonts.font_data.keys().cloned().collect();
     egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
+    let phosphor_names: Vec<String> = fonts
+        .font_data
+        .keys()
+        .filter(|name| !before.contains(*name))
+        .cloned()
+        .collect();
+    fonts
+        .families
+        .entry(egui::FontFamily::Name("NotoSans-Bold".into()))
+        .or_default()
+        .extend(phosphor_names);
     fonts
 }
 
@@ -13005,8 +13044,9 @@ fn main() -> eframe::Result<()> {
             visuals.window_fill = theme::BG_RAISED;
             visuals.extreme_bg_color = theme::BG_APP;
             visuals.selection.bg_fill = theme::ACCENT;
-            visuals.widgets.inactive.bg_fill = theme::BG_RAISED;
-            visuals.widgets.hovered.bg_fill = theme::BORDER;
+            visuals.widgets.inactive.bg_fill = theme::CONTROL_RAIL;
+            visuals.widgets.noninteractive.bg_fill = theme::CONTROL_RAIL;
+            visuals.widgets.hovered.bg_fill = theme::CONTROL_HOVER;
             visuals.widgets.active.bg_fill = theme::ACCENT;
             cc.egui_ctx.set_visuals(visuals);
             let mut text_style = (*cc.egui_ctx.style()).clone();
@@ -15680,6 +15720,12 @@ mod project_tests {
         assert!(definitions
             .families
             .contains_key(&egui::FontFamily::Name("NotoSans-Bold".into())));
+        let bold_family =
+            &definitions.families[&egui::FontFamily::Name("NotoSans-Bold".into())];
+        assert!(
+            bold_family.iter().any(|name| name != "NotoSans-Bold"),
+            "heading family must fall back to Phosphor so icons are not squares"
+        );
         // Constructing Fonts parses every bundled font face; a corrupt or
         // unsupported font file panics here instead of at application startup.
         let _fonts = egui::epaint::text::Fonts::new(1.0, 1024, definitions);
