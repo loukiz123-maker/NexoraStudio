@@ -2848,15 +2848,14 @@ impl KadrixApp {
                                 // (см. restore_missing_audio_partners); после него
                                 // проект помечается изменённым. О повреждённых
                                 // группах по-прежнему предупреждаем в статусе ниже.
-                                let restored_audio_partners =
-                                    restore_missing_audio_partners(
-                                        &mut self.clips,
-                                        &self.media,
-                                        self.video_tracks,
-                                        self.audio_tracks,
-                                        &self.tracks,
-                                        &mut self.next_id,
-                                    );
+                                let restored_audio_partners = restore_missing_audio_partners(
+                                    &mut self.clips,
+                                    &self.media,
+                                    self.video_tracks,
+                                    self.audio_tracks,
+                                    &self.tracks,
+                                    &mut self.next_id,
+                                );
                                 if restored_audio_partners > 0 {
                                     self.project_dirty = true;
                                 }
@@ -11874,13 +11873,12 @@ mod project_tests {
         linked_counterpart, linked_delete_ids, linked_drag_candidate, linked_partner_lookup,
         looks_like_project_file, next_marker_number, overwrite_clips_range, parse_xdg_user_dirs,
         quantize_frame_time, read_project_document, restore_missing_audio_partners,
-        retimed_duration, retimed_pair_durations,
-        roll_edit_at, shift_audio_tracks_for_video_insertion, slide_clip_by, slip_clip_by,
-        source_start_trim, split_clip_at, split_clip_with_linked, timeline_lane_height,
-        timeline_thumbnail_bucket, timeline_thumbnail_index, timeline_time_at_x,
-        timeline_x_at_time, trimmed_start_at, v1_clip_conflicts, waveform_clip_uv, Clip, DragMode,
-        DragSnapshot, EditMode, KadrixApp, Media, PartnerLookup, ProjectDocument, TimelineMarker,
-        TrackControl, TrimTool, Workspace,
+        retimed_duration, retimed_pair_durations, roll_edit_at,
+        shift_audio_tracks_for_video_insertion, slide_clip_by, slip_clip_by, source_start_trim,
+        split_clip_at, split_clip_with_linked, timeline_lane_height, timeline_thumbnail_bucket,
+        timeline_thumbnail_index, timeline_time_at_x, timeline_x_at_time, trimmed_start_at,
+        v1_clip_conflicts, waveform_clip_uv, Clip, DragMode, DragSnapshot, EditMode, KadrixApp,
+        Media, PartnerLookup, ProjectDocument, TimelineMarker, TrackControl, TrimTool, Workspace,
     };
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -13755,8 +13753,14 @@ mod project_tests {
         let tracks = vec![TrackControl::default(), TrackControl::default()];
         let mut clips = vec![orphan_video_clip()];
         let mut next_id = 20;
-        let restored =
-            restore_missing_audio_partners(&mut clips, &[asset], 1, 1, &tracks, &mut next_id);
+        let restored = restore_missing_audio_partners(
+            &mut clips,
+            &[asset],
+            1,
+            1,
+            &tracks,
+            &mut next_id,
+        );
         assert_eq!(restored, 1);
         assert_eq!(clips.len(), 2);
         let video = op_clip_by_id(&clips, 10);
@@ -13794,7 +13798,14 @@ mod project_tests {
         muted.volume = 0.0;
         let mut clips = vec![muted];
         assert_eq!(
-            restore_missing_audio_partners(&mut clips, &[asset.clone()], 1, 1, &tracks, &mut next_id),
+            restore_missing_audio_partners(
+                &mut clips,
+                &[asset.clone()],
+                1,
+                1,
+                &tracks,
+                &mut next_id
+            ),
             0
         );
         assert_eq!(clips.len(), 1);
@@ -13805,7 +13816,14 @@ mod project_tests {
         audio_copy.track = 1;
         let mut clips = vec![orphan_video_clip(), audio_copy];
         assert_eq!(
-            restore_missing_audio_partners(&mut clips, &[asset.clone()], 1, 1, &tracks, &mut next_id),
+            restore_missing_audio_partners(
+                &mut clips,
+                &[asset.clone()],
+                1,
+                1,
+                &tracks,
+                &mut next_id
+            ),
             0
         );
         assert_eq!(clips.len(), 2);
@@ -13816,7 +13834,14 @@ mod project_tests {
         occupied.track = 1;
         let mut clips = vec![orphan_video_clip(), occupied];
         assert_eq!(
-            restore_missing_audio_partners(&mut clips, &[asset.clone()], 1, 1, &tracks, &mut next_id),
+            restore_missing_audio_partners(
+                &mut clips,
+                &[asset.clone()],
+                1,
+                1,
+                &tracks,
+                &mut next_id
+            ),
             0
         );
         assert_eq!(clips.len(), 2);
@@ -13825,7 +13850,14 @@ mod project_tests {
         locked_tracks[1].locked = true;
         let mut clips = vec![orphan_video_clip()];
         assert_eq!(
-            restore_missing_audio_partners(&mut clips, &[asset.clone()], 1, 1, &locked_tracks, &mut next_id),
+            restore_missing_audio_partners(
+                &mut clips,
+                &[asset.clone()],
+                1,
+                1,
+                &locked_tracks,
+                &mut next_id
+            ),
             0
         );
         assert_eq!(clips.len(), 1);
@@ -13883,8 +13915,7 @@ mod project_tests {
             eprintln!("ffmpeg unavailable, synthetic export test skipped");
             return;
         }
-        let dir =
-            std::env::temp_dir().join(format!("nexora-synth-export-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("nexora-synth-export-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let source = dir.join("av.mp4");
         let generated = std::process::Command::new("ffmpeg")

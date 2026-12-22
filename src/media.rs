@@ -1999,10 +1999,7 @@ mod tests {
             eprintln!("ffmpeg unavailable, synthetic preview test skipped");
             return;
         }
-        let dir = std::env::temp_dir().join(format!(
-            "nexora-synth-preview-{}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("nexora-synth-preview-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let source = dir.join("red.mp4");
         let generated = std::process::Command::new("ffmpeg")
@@ -2474,16 +2471,8 @@ pub fn render_mp4(
                 width,
                 height,
                 clip.rotation,
-                transform_offset_px(
-                    clip.transform_x,
-                    width as f64,
-                    TRANSFORM_REFERENCE_WIDTH,
-                ),
-                transform_offset_px(
-                    clip.transform_y,
-                    height as f64,
-                    TRANSFORM_REFERENCE_HEIGHT,
-                ),
+                transform_offset_px(clip.transform_x, width as f64, TRANSFORM_REFERENCE_WIDTH),
+                transform_offset_px(clip.transform_y, height as f64, TRANSFORM_REFERENCE_HEIGHT),
             )
         } else {
             String::new()
@@ -2634,16 +2623,8 @@ pub fn render_mp4(
                 width,
                 height,
                 clip.rotation,
-                transform_offset_px(
-                    clip.transform_x,
-                    width as f64,
-                    TRANSFORM_REFERENCE_WIDTH,
-                ),
-                transform_offset_px(
-                    clip.transform_y,
-                    height as f64,
-                    TRANSFORM_REFERENCE_HEIGHT,
-                ),
+                transform_offset_px(clip.transform_x, width as f64, TRANSFORM_REFERENCE_WIDTH),
+                transform_offset_px(clip.transform_y, height as f64, TRANSFORM_REFERENCE_HEIGHT),
             )
         } else {
             String::new()
