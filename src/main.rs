@@ -5727,9 +5727,11 @@ impl KadrixApp {
                 }
             });
             ui.label(
-                egui::RichText::new("Колесо задаёт оттенок области; маркер в центре — нейтральный тон.")
-                    .size(10.0)
-                    .color(theme::TEXT_SECONDARY),
+                egui::RichText::new(
+                    "Колесо задаёт оттенок области; маркер в центре — нейтральный тон.",
+                )
+                .size(10.0)
+                .color(theme::TEXT_SECONDARY),
             );
         });
         egui::CollapsingHeader::new(egui::RichText::new("Эффект").strong())
