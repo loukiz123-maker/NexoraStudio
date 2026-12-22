@@ -1812,6 +1812,8 @@ struct KadrixApp {
     active_preview: PreviewTarget,
     playing: bool,
     last_tick: Instant,
+    shuttle_rate: f64,
+    shuttle_tick: Instant,
     playhead: f64,
     loop_playback: bool,
     viewer_timecode_text: String,
@@ -2153,6 +2155,8 @@ impl Default for KadrixApp {
             active_preview: PreviewTarget::Timeline,
             playing: false,
             last_tick: Instant::now(),
+            shuttle_rate: 0.0,
+            shuttle_tick: Instant::now(),
             playhead: 0.0,
             loop_playback: false,
             viewer_timecode_text: String::new(),
@@ -2413,8 +2417,12 @@ impl eframe::App for KadrixApp {
             return;
         }
         self.handle_shortcuts(ctx);
-        self.advance_playback();
-        self.advance_source_playback();
+        if self.shuttle_rate != 0.0 {
+            self.advance_shuttle();
+        } else {
+            self.advance_playback();
+            self.advance_source_playback();
+        }
         self.draw_menu_bar(ctx);
         self.draw_editor_settings(ctx);
         self.draw_editor_dock(ctx);
@@ -5849,6 +5857,7 @@ impl KadrixApp {
     }
 
     fn stop_source_playback(&mut self) {
+        self.shuttle_rate = 0.0;
         self.source_playing = false;
         if let Some(stop) = self.source_stop.take() {
             stop.store(true, Ordering::Release);
@@ -9988,6 +9997,15 @@ impl KadrixApp {
         if self.shortcut_pressed(ctx, "play_pause") {
             self.toggle_active_playback();
         }
+        if self.shortcut_pressed(ctx, "shuttle_reverse") {
+            self.shuttle_press(false);
+        }
+        if self.shortcut_pressed(ctx, "shuttle_forward") {
+            self.shuttle_press(true);
+        }
+        if self.shortcut_pressed(ctx, "shuttle_stop") {
+            self.shuttle_stop();
+        }
         if self.shortcut_pressed(ctx, "mark_in") {
             self.source_in = self.source_playhead;
         }
@@ -10499,6 +10517,108 @@ impl KadrixApp {
         }
     }
 
+    /// Нажатие J/L: обычные стримы останавливаются (звук на шаттле
+        /// отключён — обратного звука у прямого ffplay нет), скорость растёт
+        /// по лестнице shuttle_step_rate. Дальше позиция едет в advance_shuttle.
+    fn shuttle_press(&mut self, forward: bool) {
+        let rate = shuttle_step_rate(self.shuttle_rate, forward);
+        self.stop_playback();
+        self.stop_source_playback();
+        self.shuttle_rate = rate;
+        self.shuttle_tick = Instant::now();
+        self.status = format!(
+            "Шаттл: {rate}× — J быстрее назад, L быстрее вперёд, K или пробел — стоп (звук отключён)."
+        );
+        if self.active_preview == PreviewTarget::Timeline {
+            self.seek_timeline();
+        }
+        if let Some(ctx) = &self.repaint_context {
+            ctx.request_repaint();
+        }
+    }
+
+    fn shuttle_stop(&mut self) {
+        if self.shuttle_rate != 0.0 {
+            self.shuttle_rate = 0.0;
+            self.status = "Шаттл остановлен.".into();
+            match self.active_preview {
+                PreviewTarget::Timeline => self.seek_timeline(),
+                PreviewTarget::Source => self.refresh_source_preview(),
+            }
+        }
+    }
+
+    /// Кадровый ход шаттла: позиция активного монитора едет со скоростью
+    /// shuttle_rate через обычный paused-seek путь (поколения кадров
+    /// отбрасывают устаревшие запросы). На границе диапазона — стоп.
+    fn advance_shuttle(&mut self) {
+        let now = Instant::now();
+        let dt = now
+            .duration_since(self.shuttle_tick)
+            .as_secs_f64()
+            .clamp(0.0, 0.25);
+        self.shuttle_tick = now;
+        match self.active_preview {
+            PreviewTarget::Timeline => {
+                let duration = self.timeline_duration();
+                let next = self.playhead + self.shuttle_rate * dt;
+                if (self.shuttle_rate > 0.0 && next >= duration)
+                    || (self.shuttle_rate < 0.0 && next <= 0.0)
+                {
+                    self.playhead = if self.shuttle_rate > 0.0 {
+                        duration
+                    } else {
+                        0.0
+                    };
+                    self.shuttle_rate = 0.0;
+                    self.status = "Шаттл остановлен на границе таймлайна.".into();
+                } else {
+                    self.playhead = next.clamp(0.0, duration.max(0.0));
+                }
+                self.project_dirty = true;
+                if self.playhead > self.timeline_offset + 35.0 {
+                    self.timeline_offset = self.playhead - 30.0;
+                } else if self.playhead < self.timeline_offset {
+                    self.timeline_offset = self.playhead;
+                }
+                self.seek_timeline();
+            }
+            PreviewTarget::Source => {
+                let Some(asset) = self
+                    .selected_media
+                    .and_then(|id| self.media.iter().find(|asset| asset.id == id))
+                    .cloned()
+                else {
+                    self.shuttle_rate = 0.0;
+                    return;
+                };
+                let lo = self.source_in.min(asset.duration).max(0.0);
+                let hi = self.source_out.clamp(lo, asset.duration.max(lo));
+                let next = self.source_playhead + self.shuttle_rate * dt;
+                if (self.shuttle_rate > 0.0 && next >= hi)
+                    || (self.shuttle_rate < 0.0 && next <= lo)
+                {
+                    self.source_playhead = if self.shuttle_rate > 0.0 { hi } else { lo };
+                    self.shuttle_rate = 0.0;
+                    self.status = "Шаттл остановлен на границе источника.".into();
+                } else {
+                    self.source_playhead = next.clamp(lo, hi);
+                }
+                if asset.has_video {
+                    self.request_frame(
+                        PreviewTarget::Source,
+                        asset.path,
+                        self.source_playhead.max(0.0),
+                        None,
+                    );
+                }
+            }
+        }
+        if let Some(ctx) = &self.repaint_context {
+            ctx.request_repaint();
+        }
+    }
+
     fn toggle_playback(&mut self) {
         if self.playing {
             self.stop_playback();
@@ -10828,12 +10948,28 @@ impl KadrixApp {
     }
 
     fn stop_playback(&mut self) {
+        self.shuttle_rate = 0.0;
         self.playing = false;
         self.playback_clip_ids.clear();
         self.playback_audio_clip_ids.clear();
         self.playback_audio_volumes.clear();
         self.stop_playback_streams();
     }
+}
+
+/// Следующая скорость шаттла: повторные J/L наращивают модуль по лестнице
+/// 1×, 2×, 4×, 8×, встречное направление сбрасывает на 1× в свою сторону.
+fn shuttle_step_rate(current: f64, forward: bool) -> f64 {
+    if !current.is_finite() || current.abs() < 0.5 || (current > 0.0) != forward {
+        return if forward { 1.0 } else { -1.0 };
+    }
+    let direction = if forward { 1.0 } else { -1.0 };
+    let magnitude = current.abs();
+    let next = [1.0, 2.0, 4.0, 8.0]
+        .into_iter()
+        .find(|rate| *rate > magnitude + 1e-9)
+        .unwrap_or(8.0);
+    direction * next
 }
 
 fn color_wheel_widget(ui: &mut egui::Ui, label: &str, grade: &mut [f64; 3]) -> bool {
@@ -11874,7 +12010,8 @@ mod project_tests {
         looks_like_project_file, next_marker_number, overwrite_clips_range, parse_xdg_user_dirs,
         quantize_frame_time, read_project_document, restore_missing_audio_partners,
         retimed_duration, retimed_pair_durations, roll_edit_at,
-        shift_audio_tracks_for_video_insertion, slide_clip_by, slip_clip_by, source_start_trim,
+        shift_audio_tracks_for_video_insertion, shuttle_step_rate, slide_clip_by, slip_clip_by,
+        source_start_trim,
         split_clip_at, split_clip_with_linked, timeline_lane_height, timeline_thumbnail_bucket,
         timeline_thumbnail_index, timeline_time_at_x, timeline_x_at_time, trimmed_start_at,
         v1_clip_conflicts, waveform_clip_uv, Clip, DragMode, DragSnapshot, EditMode, KadrixApp,
@@ -13712,6 +13849,20 @@ mod project_tests {
         assert_eq!(op_clip_by_id(&app.clips, 10).source_in, 1.0);
         assert_eq!(op_clip_by_id(&app.clips, 11).source_in, 1.0);
         assert_eq!(op_clip_by_id(&app.clips, 10).start, 0.0);
+    }
+
+    #[test]
+    fn shuttle_rate_ladder_steps_and_reverses() {
+        assert_eq!(shuttle_step_rate(0.0, false), -1.0);
+        assert_eq!(shuttle_step_rate(-1.0, false), -2.0);
+        assert_eq!(shuttle_step_rate(-2.0, false), -4.0);
+        assert_eq!(shuttle_step_rate(-4.0, false), -8.0);
+        assert_eq!(shuttle_step_rate(-8.0, false), -8.0);
+        assert_eq!(shuttle_step_rate(-8.0, true), 1.0);
+        assert_eq!(shuttle_step_rate(1.0, true), 2.0);
+        assert_eq!(shuttle_step_rate(4.0, true), 8.0);
+        assert_eq!(shuttle_step_rate(2.0, false), -1.0);
+        assert_eq!(shuttle_step_rate(f64::NAN, true), 1.0);
     }
 
     fn orphan_video_clip() -> Clip {
