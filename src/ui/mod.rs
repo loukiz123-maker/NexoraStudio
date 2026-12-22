@@ -1,3 +1,5 @@
 //! Панели интерфейса, пересобранные по этапам (Stage 2+).
+pub mod inspector;
+pub mod media_panel;
 pub mod topbar;
 pub mod viewer;

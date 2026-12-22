@@ -1,0 +1,755 @@
+//! Инспектор редактора: клип на страницах «Монтаж» и «Цвет», микшер
+//! на странице «Звук». Методы — на `KadrixApp` из корня.
+
+use crate::*;
+use eframe::egui::{self, Align, Align2, Color32, FontId, Layout, Pos2, Rect, Sense, Stroke, Vec2};
+use egui_phosphor::regular as icons;
+use std::sync::atomic::Ordering;
+
+impl KadrixApp {
+    pub(crate) fn draw_inspector_ui(&mut self, ui: &mut egui::Ui) {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let title = match self.workspace {
+            Workspace::Montage => "Инспектор",
+            Workspace::Color => "Цвет · Грейд",
+            Workspace::Sound => "Звук · Микшер",
+            Workspace::Export => "Экспорт",
+        };
+        ui.label(egui::RichText::new(title).size(14.0).strong());
+        ui.separator();
+        if self.workspace == Workspace::Export {
+            self.draw_export_workspace_ui(ui);
+            return;
+        }
+        if self.workspace == Workspace::Sound {
+            let selected_index = self
+                .selected_clip
+                .and_then(|id| self.clips.iter().position(|clip| clip.id == id));
+            self.draw_sound_workspace_ui(ui, selected_index);
+            return;
+        }
+        let Some(clip_id) = self.selected_clip else {
+            ui.label("Выберите клип на таймлайне.");
+            return;
+        };
+        let Some(index) = self.clips.iter().position(|clip| clip.id == clip_id) else {
+            return;
+        };
+        let clip_locked = self.track_locked(self.clips[index].track);
+        if clip_locked {
+            ui.colored_label(
+                theme::WARNING,
+                format!(
+                    "Дорожка {} заблокирована — правки клипа отключены.",
+                    track_label(self.clips[index].track, self.video_tracks)
+                ),
+            );
+        }
+        let asset = self
+            .media
+            .iter()
+            .find(|asset| asset.id == self.clips[index].media_id)
+            .cloned();
+        if let Some(asset) = asset {
+            ui.label(egui::RichText::new(asset.name()).strong());
+            ui.label(format!("Длительность источника: {:.2} сек", asset.duration));
+            if asset.has_video {
+                ui.separator();
+                ui.label(egui::RichText::new("Прокси (предпросмотр)").strong());
+                let proxy_path = media::proxy_path(&asset.path);
+                let proxy_exists = proxy_path.is_file();
+                ui.label(if proxy_exists {
+                    format!("Готовый прокси в кэше: {}", proxy_path.display())
+                } else {
+                    "Прокси нет — предпросмотр использует оригинал".to_string()
+                });
+                let mut use_proxies = self.use_proxies;
+                if ui
+                    .checkbox(&mut use_proxies, "Использовать прокси, если есть")
+                    .changed()
+                {
+                    self.use_proxies = use_proxies;
+                    self.project_dirty = true;
+                    self.seek_timeline();
+                }
+                let generating_this =
+                    self.proxy_media_id == Some(asset.id) && self.proxy_worker.is_some();
+                if generating_this {
+                    let fraction = self
+                        .proxy_progress
+                        .lock()
+                        .map(|progress| *progress)
+                        .unwrap_or(0.0);
+                    ui.label(format!("Генерация прокси: {:.0}%", fraction * 100.0));
+                    ui.add(
+                        egui::ProgressBar::new(fraction.clamp(0.0, 1.0) as f32)
+                            .desired_width(180.0),
+                    );
+                    if ui.button("Отменить генерацию прокси").clicked() {
+                        self.proxy_cancel.store(true, Ordering::Release);
+                        self.status =
+                            "Останавливаем генерацию прокси; временный файл будет удалён.".into();
+                    }
+                } else if ui
+                    .button(if proxy_exists {
+                        "Пересоздать прокси"
+                    } else {
+                        "Создать прокси (854px, в кэш)"
+                    })
+                    .clicked()
+                {
+                    self.start_proxy_generation(asset.id, proxy_exists);
+                }
+            }
+        }
+        if self.workspace == Workspace::Color {
+            self.draw_color_workspace_ui(ui, index, clip_id, clip_locked);
+            return;
+        }
+        ui.separator();
+        ui.label(egui::RichText::new("Преобразование").strong());
+        self.draw_transform_controls(ui, index, clip_locked);
+        ui.separator();
+        ui.label(egui::RichText::new("Эффекты клипа").strong());
+        self.draw_effect_controls(ui, index, clip_id, clip_locked);
+        ui.separator();
+        self.draw_layer_composite_controls(ui, index, clip_id, clip_locked);
+        let source_duration = self
+            .media
+            .iter()
+            .find(|asset| asset.id == self.clips[index].media_id)
+            .map(|asset| asset.duration)
+            .unwrap_or_else(|| {
+                let clip = &self.clips[index];
+                clip.source_in + clip.duration.max(0.0) * clip_speed_or_one(clip.speed)
+            });
+        let mut start = self.clips[index].source_in as f32;
+        if ui
+            .add_enabled(
+                !clip_locked,
+                egui::Slider::new(&mut start, 0.0..=(source_duration - 0.05).max(0.0) as f32)
+                    .text("Начало источника"),
+            )
+            .changed()
+        {
+            let clip_id = self.clips[index].id;
+            match self.apply_clip_source_start(clip_id, start as f64) {
+                Ok(()) => self.seek_timeline(),
+                Err(error) => self.status = error,
+            }
+        }
+        ui.label(format!("Позиция: {:.2} сек", self.clips[index].start));
+        ui.label(format!("Длина: {:.2} сек", self.clips[index].duration));
+        let mut speed = self.clips[index].speed as f32;
+        if ui
+            .add_enabled(
+                !clip_locked,
+                egui::Slider::new(&mut speed, 0.25..=4.0).text("Скорость"),
+            )
+            .changed()
+        {
+            let clip_id = self.clips[index].id;
+            match self.apply_clip_speed(clip_id, speed as f64, true) {
+                Ok(()) => self.seek_timeline(),
+                Err(error) => self.status = error,
+            }
+        }
+        ui.separator();
+        ui.label(egui::RichText::new("Текстовый титр").strong());
+        let mut title = self.clips[index].title.clone();
+        if ui
+            .add_enabled(!clip_locked, egui::TextEdit::singleline(&mut title))
+            .changed()
+        {
+            self.remember_edit_coalesced();
+            self.clips[index].title = title;
+            self.seek_timeline();
+        }
+        let mut title_size = self.clips[index].title_size as f32;
+        if ui
+            .add_enabled(
+                !clip_locked,
+                egui::Slider::new(&mut title_size, 16.0..=120.0).text("Размер титра"),
+            )
+            .changed()
+        {
+            self.remember_edit_coalesced();
+            self.clips[index].title_size = title_size as u32;
+            self.seek_timeline();
+        }
+        if linked_counterpart(&self.clips, &self.clips[index], self.video_tracks).is_some() {
+            ui.separator();
+            ui.label(format!("{} Связанная пара видео/аудио: перемещение, триммы, разрезание, удаление и скорость применяются к обоим клипам.", icons::LINK));
+            if ui
+                .button(format!("{} Разорвать связь", icons::LINK_BREAK))
+                .clicked()
+            {
+                self.unlink_clip(clip_id);
+            }
+            if ui
+                .button(format!(
+                    "{} Убрать аудио (видео останется без звука)",
+                    icons::SPEAKER_X
+                ))
+                .clicked()
+            {
+                self.remove_clip_audio(clip_id);
+            }
+        }
+        ui.add_space(12.0);
+        ui.label(
+            egui::RichText::new(&self.status)
+                .size(12.0)
+                .color(theme::TEXT_SECONDARY),
+        );
+    }
+
+    fn clip_slider<F, G>(
+        &mut self,
+        index: usize,
+        ui: &mut egui::Ui,
+        label: &str,
+        range: std::ops::RangeInclusive<f32>,
+        get: F,
+        set: G,
+    ) where
+        F: Fn(&Clip) -> f64,
+        G: Fn(&mut Clip, f64),
+    {
+        let mut value = get(&self.clips[index]) as f32;
+        let locked = self
+            .clips
+            .get(index)
+            .is_some_and(|clip| self.track_locked(clip.track));
+        if ui
+            .add_enabled(!locked, egui::Slider::new(&mut value, range).text(label))
+            .changed()
+        {
+            self.remember_edit_coalesced();
+            set(&mut self.clips[index], value as f64);
+            self.seek_timeline();
+        }
+    }
+
+    fn draw_transform_controls(&mut self, ui: &mut egui::Ui, index: usize, clip_locked: bool) {
+        let mut scale = self.clips[index].scale as f32;
+        if ui
+            .add_enabled(
+                !clip_locked,
+                egui::Slider::new(&mut scale, 0.5..=2.0).text("Масштаб"),
+            )
+            .changed()
+        {
+            self.remember_edit_coalesced();
+            self.clips[index].scale = scale as f64;
+            self.seek_timeline();
+        }
+        let mut transform_x = self.clips[index].transform_x as f32;
+        if ui
+            .add_enabled(
+                !clip_locked,
+                egui::Slider::new(&mut transform_x, -100.0..=100.0).text("Смещение X (px)"),
+            )
+            .changed()
+        {
+            self.remember_edit_coalesced();
+            self.clips[index].transform_x = transform_x as f64;
+            self.seek_timeline();
+        }
+        let mut transform_y = self.clips[index].transform_y as f32;
+        if ui
+            .add_enabled(
+                !clip_locked,
+                egui::Slider::new(&mut transform_y, -100.0..=100.0).text("Смещение Y (px)"),
+            )
+            .changed()
+        {
+            self.remember_edit_coalesced();
+            self.clips[index].transform_y = transform_y as f64;
+            self.seek_timeline();
+        }
+        // Ключевые кадры позиции (фаза 1): ключ ставится при текущем времени
+        // playhead внутри клипа со значениями слайдеров X/Y; между ключами
+        // позиция интерполируется линейно.
+        let clip_local_time = (self.playhead - self.clips[index].start)
+            .clamp(0.0, self.clips[index].duration.max(0.0));
+        let has_keys = !self.clips[index].transform_keys.is_empty();
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(!clip_locked, egui::Button::new("Ключевой кадр позиции").min_size(Vec2::new(0.0, 28.0)))
+                .clicked()
+            {
+                self.remember_edit();
+                let key = media::TransformKey {
+                    time: clip_local_time,
+                    x: self.clips[index].transform_x,
+                    y: self.clips[index].transform_y,
+                };
+                media::upsert_transform_key(&mut self.clips[index].transform_keys, key);
+                self.project_dirty = true;
+                self.seek_timeline();
+            }
+            if has_keys {
+                let (now_x, now_y) =
+                    media::transform_position_at(&self.clips[index], clip_local_time);
+                ui.label(format!("сейчас: X {now_x:.0} · Y {now_y:.0}"));
+            }
+        });
+        if has_keys {
+            let keys_snapshot: Vec<(usize, f64, f64, f64)> = self.clips[index]
+                .transform_keys
+                .iter()
+                .enumerate()
+                .map(|(i, key)| (i, key.time, key.x, key.y))
+                .collect();
+            for (key_index, key_time, key_x, key_y) in keys_snapshot {
+                ui.horizontal(|ui| {
+                    ui.label(format!("ключ {key_time:.2}с: X {key_x:.0} · Y {key_y:.0}"));
+                    if ui
+                        .add_enabled(
+                            !clip_locked,
+                            egui::Button::new(icons::X).min_size(Vec2::new(28.0, 28.0)),
+                        )
+                        .clicked()
+                    {
+                        self.remember_edit();
+                        media::remove_transform_key(
+                            &mut self.clips[index].transform_keys,
+                            key_index,
+                        );
+                        self.project_dirty = true;
+                        self.seek_timeline();
+                    }
+                });
+            }
+            ui.label(
+                egui::RichText::new(
+                    "Позиция анимируется линейно между ключами в превью и экспорте; при живом воспроизведении берётся значение на момент старта декодера.",
+                )
+                .size(12.0)
+                .color(theme::TEXT_SECONDARY),
+            );
+        }
+        let mut rotation = self.clips[index].rotation as f32;
+        if ui
+            .add_enabled(
+                !clip_locked,
+                egui::Slider::new(&mut rotation, -180.0..=180.0).text("Поворот"),
+            )
+            .changed()
+        {
+            self.remember_edit_coalesced();
+            self.clips[index].rotation = rotation as f64;
+            self.seek_timeline();
+        }
+    }
+
+    fn draw_effect_controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        index: usize,
+        clip_id: u64,
+        clip_locked: bool,
+    ) {
+        let original_effect = self.clips[index].effect;
+        let mut selected_effect = original_effect;
+        if clip_locked {
+            ui.label(format!(
+                "Эффект: {} (дорожка заблокирована)",
+                original_effect.label()
+            ));
+        } else {
+            egui::ComboBox::from_id_salt(("clip_effect_preset", clip_id))
+                .selected_text(selected_effect.label())
+                .width(ui.available_width())
+                .show_ui(ui, |ui| {
+                    for effect in [
+                        media::EffectPreset::None,
+                        media::EffectPreset::Monochrome,
+                        media::EffectPreset::WarmFilm,
+                        media::EffectPreset::CoolTone,
+                        media::EffectPreset::Vintage,
+                        media::EffectPreset::Sharpen,
+                        media::EffectPreset::SoftFocus,
+                    ] {
+                        ui.selectable_value(&mut selected_effect, effect, effect.label());
+                    }
+                });
+        }
+        if selected_effect != original_effect {
+            self.remember_edit_coalesced();
+            self.clips[index].effect = selected_effect;
+            self.seek_timeline();
+        }
+        let mut intensity = self.clips[index].effect_intensity as f32;
+        if ui
+            .add_enabled(
+                !clip_locked && selected_effect != media::EffectPreset::None,
+                egui::Slider::new(&mut intensity, 0.0..=1.0).text("Сила эффекта"),
+            )
+            .changed()
+        {
+            self.remember_edit_coalesced();
+            self.clips[index].effect_intensity = intensity as f64;
+            self.seek_timeline();
+        }
+        ui.label(
+            egui::RichText::new("Эффект применяется в предпросмотре и экспорте.")
+                .size(12.0)
+                .color(theme::TEXT_SECONDARY),
+        );
+        ui.separator();
+    }
+
+    /// Слои поверх V1–V3 в инспекторе клипа (страница «Монтаж»):
+    /// непрозрачность слоя; преобразование и эффекты — выше в инспекторе.
+    /// Композитинг проходит через предпросмотр и экспорт.
+    fn draw_layer_composite_controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        index: usize,
+        _clip_id: u64,
+        clip_locked: bool,
+    ) {
+        let (asset_name, track, has_video) = {
+            let clip = &self.clips[index];
+            let asset = self.media.iter().find(|asset| asset.id == clip.media_id);
+            (
+                asset
+                    .map(|asset| asset.name())
+                    .unwrap_or_else(|| "исходник не найден".to_string()),
+                clip.track,
+                asset.is_some_and(|asset| asset.has_video),
+            )
+        };
+        ui.label(
+            egui::RichText::new(format!(
+                "{} · {}",
+                asset_name,
+                track_label(track, self.video_tracks)
+            ))
+            .strong(),
+        );
+        ui.label(
+            egui::RichText::new("Слои V1–V3 компонуются в предпросмотре и экспорте.")
+                .size(12.0)
+                .color(theme::TEXT_SECONDARY),
+        );
+        ui.add_space(6.0);
+        egui::CollapsingHeader::new(egui::RichText::new("Прозрачность слоя").strong())
+            .default_open(true)
+            .show(ui, |ui| {
+                let mut opacity = self.clips[index].opacity as f32;
+                if ui
+                    .add_enabled(
+                        has_video && !clip_locked,
+                        egui::Slider::new(&mut opacity, 0.0..=1.0).text("Непрозрачность"),
+                    )
+                    .changed()
+                {
+                    self.remember_edit_coalesced();
+                    self.clips[index].opacity = opacity as f64;
+                    self.seek_timeline();
+                }
+                if has_video {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Сейчас: {}%",
+                            (self.clips[index].opacity * 100.0).round() as u32
+                        ))
+                        .size(12.0)
+                        .color(theme::TEXT_SECONDARY),
+                    );
+                    if self.clips[index].opacity < 0.999
+                        && ui
+                            .add_enabled(!clip_locked, egui::Button::new("Непрозрачность 100%"))
+                            .clicked()
+                    {
+                        self.remember_edit();
+                        self.clips[index].opacity = 1.0;
+                        self.seek_timeline();
+                    }
+                } else {
+                    ui.label(
+                        egui::RichText::new("Непрозрачность действует только для видеоклипов.")
+                            .size(12.0)
+                            .color(theme::TEXT_SECONDARY),
+                    );
+                }
+            });
+        ui.add_space(12.0);
+        ui.label(
+            egui::RichText::new(&self.status)
+                .size(12.0)
+                .color(theme::TEXT_SECONDARY),
+        );
+    }
+
+    fn draw_color_workspace_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        index: usize,
+        clip_id: u64,
+        clip_locked: bool,
+    ) {
+        let (asset_name, track) = {
+            let clip = &self.clips[index];
+            let name = self
+                .media
+                .iter()
+                .find(|asset| asset.id == clip.media_id)
+                .map(|asset| asset.name())
+                .unwrap_or_else(|| "исходник не найден".to_string());
+            (name, clip.track)
+        };
+        ui.label(
+            egui::RichText::new(format!(
+                "{} · {}",
+                asset_name,
+                track_label(track, self.video_tracks)
+            ))
+            .strong(),
+        );
+        ui.label(
+            egui::RichText::new(
+                "Коррекция выбранного клипа. Предпросмотр и экспорт выполняет системный FFmpeg; параметры сохраняются в проекте.",
+            )
+            .size(12.0)
+            .color(theme::TEXT_SECONDARY),
+        );
+        ui.add_space(6.0);
+        draw_frame_scopes(ui, self.timeline_rgba.as_deref());
+        ui.add_space(6.0);
+        egui::CollapsingHeader::new(egui::RichText::new("Коррекция").strong())
+            .default_open(true)
+            .show(ui, |ui| {
+                self.clip_slider(
+                    index,
+                    ui,
+                    "Яркость",
+                    -1.0..=1.0,
+                    |clip| clip.brightness,
+                    |clip, v| clip.brightness = v,
+                );
+                self.clip_slider(
+                    index,
+                    ui,
+                    "Контраст",
+                    0.0..=3.0,
+                    |clip| clip.contrast,
+                    |clip, v| clip.contrast = v,
+                );
+                self.clip_slider(
+                    index,
+                    ui,
+                    "Насыщенность",
+                    0.0..=3.0,
+                    |clip| clip.saturation,
+                    |clip, v| clip.saturation = v,
+                );
+            });
+        egui::CollapsingHeader::new(
+            egui::RichText::new("Тонирование · тени, средние тона и света").strong(),
+        )
+        .default_open(true)
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let mut lift = self.clips[index].lift;
+                if !clip_locked && color_wheel_widget(ui, "Lift", &mut lift) {
+                    self.remember_edit_coalesced();
+                    self.clips[index].lift = lift;
+                    self.seek_timeline();
+                }
+                let mut gamma = self.clips[index].gamma;
+                if !clip_locked && color_wheel_widget(ui, "Gamma", &mut gamma) {
+                    self.remember_edit_coalesced();
+                    self.clips[index].gamma = gamma;
+                    self.seek_timeline();
+                }
+                let mut gain = self.clips[index].gain;
+                if !clip_locked && color_wheel_widget(ui, "Gain", &mut gain) {
+                    self.remember_edit_coalesced();
+                    self.clips[index].gain = gain;
+                    self.seek_timeline();
+                }
+            });
+            ui.label(
+                egui::RichText::new(
+                    "Колесо задаёт оттенок области; маркер в центре — нейтральный тон.",
+                )
+                .size(12.0)
+                .color(theme::TEXT_SECONDARY),
+            );
+        });
+        egui::CollapsingHeader::new(egui::RichText::new("Эффект").strong())
+            .default_open(true)
+            .show(ui, |ui| {
+                self.draw_effect_controls(ui, index, clip_id, clip_locked);
+            });
+        ui.separator();
+        let neutral = clip_grade_is_neutral(&self.clips[index]);
+        if ui
+            .add_enabled(
+                !clip_locked && !neutral,
+                egui::Button::new("Сбросить коррекцию клипа"),
+            )
+            .clicked()
+        {
+            self.remember_edit();
+            reset_clip_grade(&mut self.clips[index]);
+            self.seek_timeline();
+        }
+        if neutral {
+            ui.label(
+                egui::RichText::new("Коррекция нейтральна: картинка клипа не изменена.")
+                    .size(12.0)
+                    .color(theme::TEXT_SECONDARY),
+            );
+        }
+        ui.add_space(12.0);
+        ui.label(
+            egui::RichText::new(&self.status)
+                .size(12.0)
+                .color(theme::TEXT_SECONDARY),
+        );
+    }
+
+    /// Страница «Звук»: микшер дорожек. Громкость
+    /// дорожки и мастер умножаются на громкость клипа в предпросмотре
+    /// (ffplay) и экспорте; mute/solo/lock — те же TrackControl, что у
+    /// заголовков дорожек таймлайна. Живых метров нет: ffplay не отдаёт
+    /// сигнал приложению, фиктивные индикаторы не добавляем.
+    fn draw_sound_workspace_ui(&mut self, ui: &mut egui::Ui, selected: Option<usize>) {
+        ui.label(egui::RichText::new("Микшер дорожек").strong());
+        ui.label(
+            egui::RichText::new(
+                "Громкость дорожек и мастер действуют в предпросмотре и экспорте, сохраняются в проекте и участвуют в отмене.",
+            )
+            .size(12.0)
+            .color(theme::TEXT_SECONDARY),
+        );
+        ui.add_space(6.0);
+        egui::CollapsingHeader::new(egui::RichText::new("Мастер").strong())
+            .default_open(true)
+            .show(ui, |ui| {
+                let mut master = self.master_volume as f32;
+                if ui
+                    .add(egui::Slider::new(&mut master, 0.0..=2.0).text("Уровень мастера"))
+                    .changed()
+                {
+                    self.remember_edit_coalesced();
+                    self.master_volume = master as f64;
+                }
+                if (self.master_volume - 1.0).abs() > f64::EPSILON
+                    && ui.button("Мастер в единицу").clicked()
+                {
+                    self.remember_edit();
+                    self.master_volume = 1.0;
+                }
+            });
+        let total_tracks = self.video_tracks + self.audio_tracks;
+        self.tracks =
+            media::normalize_track_controls(std::mem::take(&mut self.tracks), total_tracks);
+        egui::CollapsingHeader::new(egui::RichText::new("Дорожки").strong())
+            .default_open(true)
+            .show(ui, |ui| {
+                for track in 0..total_tracks {
+                    let control = self.tracks[track];
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(track_label(track, self.video_tracks)).strong(),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let lock_fill = if control.locked {
+                                Color32::from_rgb(170, 100, 40)
+                            } else {
+                                theme::BG_RAISED
+                            };
+                            if ui
+                                .add(egui::Button::new("L").fill(lock_fill).min_size(Vec2::new(28.0, 28.0)))
+                                .on_hover_text("Заблокировать/разблокировать правки клипов дорожки")
+                                .clicked()
+                            {
+                                self.remember_edit();
+                                self.tracks[track].locked = !self.tracks[track].locked;
+                            }
+                            let solo_fill = if control.solo {
+                                Color32::from_rgb(170, 60, 50)
+                            } else {
+                                theme::BG_RAISED
+                            };
+                            if ui
+                                .add(egui::Button::new("S").fill(solo_fill).min_size(Vec2::new(28.0, 28.0)))
+                                .on_hover_text("Соло дорожки")
+                                .clicked()
+                            {
+                                self.remember_edit();
+                                self.tracks[track].solo = !self.tracks[track].solo;
+                            }
+                            let mute_fill = if control.muted {
+                                Color32::from_rgb(170, 60, 50)
+                            } else {
+                                theme::BG_RAISED
+                            };
+                            if ui
+                                .add(egui::Button::new("M").fill(mute_fill).min_size(Vec2::new(28.0, 28.0)))
+                                .on_hover_text("Звук дорожки вкл/выкл (предпросмотр и экспорт)")
+                                .clicked()
+                            {
+                                self.remember_edit();
+                                self.tracks[track].muted = !self.tracks[track].muted;
+                            }
+                        });
+                    });
+                    let mut volume = control.volume as f32;
+                    if ui
+                        .add(egui::Slider::new(&mut volume, 0.0..=2.0).text("Громкость"))
+                        .changed()
+                    {
+                        self.remember_edit_coalesced();
+                        self.tracks[track].volume = volume as f64;
+                    }
+                    ui.separator();
+                }
+            });
+        egui::CollapsingHeader::new(egui::RichText::new("Выбранный клип").strong())
+            .default_open(true)
+            .show(ui, |ui| {
+                let Some(index) = selected else {
+                    ui.label(
+                        egui::RichText::new(
+                            "Выберите клип на таймлайне — здесь появятся его громкость и итоговая слышимость.",
+                        )
+                        .size(12.0)
+                        .color(theme::TEXT_SECONDARY),
+                    );
+                    return;
+                };
+                self.clip_slider(
+                    index,
+                    ui,
+                    "Громкость клипа",
+                    0.0..=2.0,
+                    |clip| clip.volume,
+                    |clip, v| clip.volume = v,
+                );
+                let clip = &self.clips[index];
+                let track_volume = media::control_for(&self.tracks, clip.track).volume;
+                let effective = media::audible_volume(clip, &self.tracks, self.master_volume);
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Итог: клип {:.2} × дорожка {:.2} × мастер {:.2} = {:.2}",
+                        clip.volume, track_volume, self.master_volume, effective
+                    ))
+                    .size(12.0)
+                    .color(theme::TEXT_SECONDARY),
+                );
+            });
+        ui.add_space(12.0);
+        ui.label(
+            egui::RichText::new(&self.status)
+                .size(12.0)
+                .color(theme::TEXT_SECONDARY),
+        );
+    }
+}
