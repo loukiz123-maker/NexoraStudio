@@ -2335,6 +2335,24 @@ impl Drop for KadrixApp {
     }
 }
 
+/// Позиция в исходнике для кадра предпросмотра. Seek за пределы файла
+/// (метаданные длительности округлены, клип может быть подрезан по границе
+/// медиа) даёт пустой кадр, поэтому результат зажимается к концу медиа.
+fn preview_source_at(clip: &Clip, media_duration: f64, playhead: f64) -> f64 {
+    let at = clip.source_in + (playhead - clip.start) * clip.speed;
+    if media_duration > 0.05 {
+        at.min(media_duration - 0.04).max(0.0)
+    } else {
+        at.max(0.0)
+    }
+}
+
+/// Чёрный кадр объяснён fade-in из чёрного: в начальной точке перехода
+/// gain равен нулю — картинка закономерно чёрная, это не ошибка декодера.
+fn fade_boundary_black(gain: f64, fade_in: f64) -> bool {
+    fade_in > 0.0 && gain <= 0.001
+}
+
 impl KadrixApp {
     fn receive_events(&mut self, ctx: &egui::Context) {
         while let Ok(event) = self.events_rx.try_recv() {
@@ -2866,8 +2884,9 @@ impl KadrixApp {
                         self.source_preview_error = Some(error);
                     }
                     PreviewTarget::Timeline => {
-                        self.timeline_texture = None;
-                        self.timeline_rgba = None;
+                        // Последний хороший кадр не затираем: единичный сбой
+                        // декодирования не должен превращать Program в
+                        // чёрный экран; причина видна в подсказке монитора.
                         self.timeline_preview_error = Some(error);
                     }
                 }
@@ -6475,8 +6494,13 @@ impl KadrixApp {
             self.timeline_texture = None;
             self.timeline_rgba = None;
         }
+        let fade_explains_black = active_video_clips.iter().any(|clip| {
+            let (gain, fade_in, _, _) = self.preview_transition_values(clip, self.playhead);
+            fade_boundary_black(gain, fade_in)
+        });
         let program_black_overlay: Option<(&str, u32)> = if program_frame_black
             && active_video_online
+            && !fade_explains_black
         {
             Some(("Чёрный кадр при активных видеоклипах под курсором: проверьте позицию курсора и доступность исходников (ошибки FFmpeg — в статус-строке)", 12))
         } else {
@@ -8403,11 +8427,14 @@ impl KadrixApp {
                     .media
                     .iter()
                     .find(|asset| asset.id == clip.media_id && asset.has_video)?;
+                if !asset.path.is_file() {
+                    return None;
+                }
                 let (transition_gain, fade_in, fade_out, elapsed) =
                     self.preview_transition_values(clip, self.playhead);
                 Some(PreviewLayer {
                     path: self.preview_path_for(asset),
-                    source_at: clip.source_in + (self.playhead - clip.start) * clip.speed,
+                    source_at: preview_source_at(clip, asset.duration, self.playhead),
                     clip: clip.clone(),
                     transition_gain,
                     fade_in,
@@ -9705,7 +9732,7 @@ impl KadrixApp {
                     self.preview_transition_values(clip, at);
                 Some(PreviewLayer {
                     path: self.preview_path_for(asset),
-                    source_at: clip.source_in + (at - clip.start) * clip.speed,
+                    source_at: preview_source_at(clip, asset.duration, at),
                     clip: clip.clone(),
                     transition_gain,
                     fade_in,
@@ -11336,6 +11363,59 @@ mod project_tests {
         assert_eq!(timeline_thumbnail_bucket(4.9, 100.0), 0);
         assert_eq!(timeline_thumbnail_bucket(5.0, 100.0), 1);
         assert_eq!(timeline_thumbnail_bucket(100.0, 100.0), 19);
+    }
+
+    #[test]
+    fn preview_source_at_clamps_to_media_end() {
+        let clip = Clip {
+            id: 1,
+            media_id: 1,
+            track: 0,
+            start: 10.0,
+            source_in: 100.0,
+            duration: 5.0,
+            speed: 2.0,
+            volume: 1.0,
+            scale: 1.0,
+            transform_x: 0.0,
+            transform_y: 0.0,
+            rotation: 0.0,
+            brightness: 0.0,
+            contrast: 1.0,
+            saturation: 1.0,
+            effect: super::media::EffectPreset::None,
+            effect_intensity: 0.0,
+            lift: [0.0; 3],
+            gamma: [0.0; 3],
+            gain: [0.0; 3],
+            title: String::new(),
+            title_size: 64,
+            transition_in: false,
+            transition_duration: 0.0,
+            link_group: None,
+        };
+        // Внутри медиа значение не меняется: 100 + (12-10)*2 = 104.
+        assert_eq!(preview_source_at(&clip, 600.0, 12.0), 104.0);
+        // За концом медиа (метаданные 110.0) — зажато к последним кадрам.
+        let clamped = preview_source_at(&clip, 110.0, 15.0);
+        assert!((clamped - 109.96).abs() < 1e-9, "clamped={clamped}");
+        // Неизвестная длительность: без зажатия сверху.
+        let unclamped = preview_source_at(&clip, 0.0, 14.9);
+        assert!((unclamped - 109.8).abs() < 1e-9, "unclamped={unclamped}");
+        // До начала клипа кадровая позиция идёт назад от source_in.
+        assert_eq!(preview_source_at(&clip, 600.0, 0.0), 80.0);
+        let mut head_trimmed = clip.clone();
+        head_trimmed.source_in = 0.5;
+        assert_eq!(preview_source_at(&head_trimmed, 600.0, 0.0), 0.0);
+    }
+
+    #[test]
+    fn fade_boundary_black_only_at_fade_start() {
+        assert!(fade_boundary_black(0.0, 0.5));
+        assert!(fade_boundary_black(0.001, 0.5));
+        assert!(!fade_boundary_black(0.5, 0.5));
+        assert!(!fade_boundary_black(0.0, 0.0));
+        assert!(!fade_boundary_black(1.0, 0.5));
     }
 
     #[test]
