@@ -7775,6 +7775,7 @@ impl KadrixApp {
                                     },
                                     None,
                                 ),
+                                TrimTool::Hand | TrimTool::Zoom => (DragMode::Move, None),
                                 TrimTool::Slip => (DragMode::Slip, None),
                                 TrimTool::Slide => (DragMode::Slide, None),
                                 TrimTool::Roll => {
