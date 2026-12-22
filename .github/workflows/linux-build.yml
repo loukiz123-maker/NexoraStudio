@@ -61,7 +61,7 @@ jobs:
               if ln.startswith("error"):
                   picked.extend(lines[idx:idx+10])
                   picked.append("=====")
-          body = "\n".join(picked[:420])
+          body = "\n".join(picked[:60])
           encoded = body.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
           print("::error title=Clippy errors::" + encoded)
           PY
