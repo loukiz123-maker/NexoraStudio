@@ -7851,7 +7851,10 @@ impl KadrixApp {
                         self.view_drag = None;
                     }
                 }
-                Some(ViewDrag::Zoom { start_x, start_time }) => {
+                Some(ViewDrag::Zoom {
+                    start_x,
+                    start_time,
+                }) => {
                     if let Some(pos) = pointer {
                         if (pos.x - start_x).abs() >= 4.0 {
                             let band = Rect::from_min_max(
