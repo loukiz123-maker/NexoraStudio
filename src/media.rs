@@ -2505,7 +2505,7 @@ pub fn measure_timeline_loudness(
     let mut labels: Vec<String> = Vec::new();
     let mut input_count = 0_usize;
     for clip in clips {
-        if clip.hidden || clip.duration <= 0.0 || clip.start >= duration {
+        if clip.duration <= 0.0 || clip.start >= duration {
             continue;
         }
         let Some(asset) = media
