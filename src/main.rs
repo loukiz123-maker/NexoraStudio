@@ -1863,7 +1863,11 @@ fn export_dimensions(preset: Option<(u32, u32)>, project: (u32, u32)) -> (u32, u
 /// разрешение и профиль кодирования (контейнер всегда MP4, H.264 + AAC).
 /// Индекс выбора 0 означает «нет пресета»: параметры задаются вручную.
 const PLATFORM_EXPORT_PRESETS: &[(&str, (u32, u32), media::RenderProfile)] = &[
-    ("YouTube · 1080p", (1920, 1080), media::RenderProfile::Balanced),
+    (
+        "YouTube · 1080p",
+        (1920, 1080),
+        media::RenderProfile::Balanced,
+    ),
     ("YouTube · 4K", (3840, 2160), media::RenderProfile::Balanced),
     (
         "Вертикаль 9:16 (Shorts, Reels, Клипы)",
@@ -1871,7 +1875,11 @@ const PLATFORM_EXPORT_PRESETS: &[(&str, (u32, u32), media::RenderProfile)] = &[
         media::RenderProfile::Fast,
     ),
     ("Telegram · 720p", (1280, 720), media::RenderProfile::Fast),
-    ("Квадрат 1:1 для соцсетей", (1080, 1080), media::RenderProfile::Fast),
+    (
+        "Квадрат 1:1 для соцсетей",
+        (1080, 1080),
+        media::RenderProfile::Fast,
+    ),
     ("Веб · 480p", (854, 480), media::RenderProfile::Fast),
 ];
 
