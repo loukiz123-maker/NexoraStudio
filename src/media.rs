@@ -2389,6 +2389,141 @@ mod tests {
     }
 
     #[test]
+    fn export_matches_preview_grade_on_solid_source() {
+        // Stage 5: превью таймлайна (compose_preview_frame) и экспорт
+        // (render_mp4) применяют одни и те же ffmpeg-фильтры eq +
+        // colorbalance — на сплошном источнике центральные пиксели обязаны
+        // совпадать в пределах кодек-шумa, и коррекция обязана быть видна.
+        let ffmpeg_ok = std::process::Command::new("ffmpeg")
+            .arg("-version")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success());
+        if !ffmpeg_ok {
+            eprintln!("ffmpeg unavailable, preview/export parity test skipped");
+            return;
+        }
+        let dir =
+            std::env::temp_dir().join(format!("nexora-grade-parity-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("steel.mp4");
+        let generated = std::process::Command::new("ffmpeg")
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=0x3366cc:s=640x360:r=25:d=2",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-crf",
+                "12",
+                "-pix_fmt",
+                "yuv420p",
+            ])
+            .arg(&source)
+            .status()
+            .unwrap();
+        assert!(generated.success(), "lavfi source generation failed");
+        let media = vec![super::Media {
+            id: 1,
+            path: source.clone(),
+            duration: 2.0,
+            width: 640,
+            height: 360,
+            fps: 25.0,
+            has_video: true,
+            has_audio: false,
+            favorite: false,
+            is_image: false,
+        }];
+        let clip = Clip {
+            id: 1,
+            media_id: 1,
+            track: 0,
+            start: 0.0,
+            source_in: 0.0,
+            duration: 1.0,
+            speed: 1.0,
+            volume: 1.0,
+            opacity: 1.0,
+            scale: 1.0,
+            transform_x: 0.0,
+            transform_y: 0.0,
+            transform_keys: Vec::new(),
+            rotation: 0.0,
+            brightness: 0.12,
+            contrast: 1.25,
+            saturation: 0.45,
+            effect: EffectPreset::None,
+            effect_intensity: 0.0,
+            lift: [0.04, -0.02, 0.0],
+            gamma: [0.0, 0.03, 0.0],
+            gain: [0.02, 0.0, -0.03],
+            title: String::new(),
+            title_size: 64,
+            transition_in: false,
+            transition_duration: 0.0,
+            link_group: None,
+        };
+        let destination = dir.join("graded.mp4");
+        let rendered = super::render_mp4(
+            std::slice::from_ref(&clip),
+            &media,
+            640,
+            360,
+            25,
+            1,
+            0,
+            &[],
+            1.0,
+            super::RenderProfile::Fast,
+            false,
+            &destination,
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            std::sync::Arc::new(|_: f64| {}),
+        );
+        assert!(rendered.is_ok(), "render_mp4 failed: {rendered:?}");
+        let center = |frame: &[u8], w: usize, h: usize| {
+            let i = ((h / 2) * w + w / 2) * 4;
+            (frame[i], frame[i + 1], frame[i + 2])
+        };
+        let preview = super::compose_preview_frame(&[super::PreviewLayer {
+            path: source.clone(),
+            source_at: 0.5,
+            clip: clip.clone(),
+            transition_gain: 1.0,
+            fade_in: 0.0,
+            fade_out: 0.0,
+            elapsed: 0.0,
+        }])
+        .unwrap();
+        let exported = super::decode_frame(&destination, 0.5).unwrap();
+        let (pr, pg, pb) = center(&preview, FRAME_WIDTH, FRAME_HEIGHT);
+        let (er, eg, eb) = center(&exported, 640, 360);
+        let near = |a: u8, b: u8| a.abs_diff(b) <= 8;
+        assert!(
+            near(pr, er) && near(pg, eg) && near(pb, eb),
+            "preview/export grade mismatch: preview=({pr},{pg},{pb}) export=({er},{eg},{eb})"
+        );
+        let plain = super::decode_frame(&source, 0.5).unwrap();
+        let (ur, ug, ub) = center(&plain, 640, 360);
+        let drift: i32 = pr.abs_diff(ur) as i32 + pg.abs_diff(ug) as i32 + pb.abs_diff(ub) as i32;
+        assert!(
+            drift > 24,
+            "grade had no visible effect in preview: preview=({pr},{pg},{pb}) plain=({ur},{ug},{ub})"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn export_audio_format_forces_stereo_48000() {
         assert_eq!(
             super::EXPORT_STEREO_AUDIO,
