@@ -2353,6 +2353,26 @@ fn fade_boundary_black(gain: f64, fade_in: f64) -> bool {
     fade_in > 0.0 && gain <= 0.001
 }
 
+/// Нейтральная цветокоррекция клипа: картинка не изменяется.
+fn clip_grade_is_neutral(clip: &Clip) -> bool {
+    clip.brightness == 0.0
+        && clip.contrast == 1.0
+        && clip.saturation == 1.0
+        && clip.lift == [0.0; 3]
+        && clip.gamma == [0.0; 3]
+        && clip.gain == [0.0; 3]
+}
+
+/// Сброс коррекции клипа к нейтральной (пресет эффекта не трогает).
+fn reset_clip_grade(clip: &mut Clip) {
+    clip.brightness = 0.0;
+    clip.contrast = 1.0;
+    clip.saturation = 1.0;
+    clip.lift = [0.0; 3];
+    clip.gamma = [0.0; 3];
+    clip.gain = [0.0; 3];
+}
+
 impl KadrixApp {
     fn receive_events(&mut self, ctx: &egui::Context) {
         while let Ok(event) = self.events_rx.try_recv() {
@@ -5617,6 +5637,175 @@ impl KadrixApp {
         self.source_tick = Instant::now();
     }
 
+    /// Рабочая область Color: только реально работающие параметры коррекции
+    /// выбранного клипа, сгруппированные по смыслу. Значения применяются в
+    /// превью и экспорте (eq/colorbalance/эффекты FFmpeg) и хранятся в проекте.
+    fn draw_color_workspace_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        index: usize,
+        clip_id: u64,
+        clip_locked: bool,
+    ) {
+        let (asset_name, track) = {
+            let clip = &self.clips[index];
+            let name = self
+                .media
+                .iter()
+                .find(|asset| asset.id == clip.media_id)
+                .map(|asset| asset.name())
+                .unwrap_or_else(|| "исходник не найден".to_string());
+            (name, clip.track)
+        };
+        ui.label(
+            egui::RichText::new(format!(
+                "{} · {}",
+                asset_name,
+                track_label(track, self.video_tracks)
+            ))
+            .strong(),
+        );
+        ui.label(
+            egui::RichText::new(
+                "Коррекция выбранного клипа. Предпросмотр и экспорт выполняет системный FFmpeg; параметры сохраняются в проекте.",
+            )
+            .size(11.0)
+            .color(theme::TEXT_SECONDARY),
+        );
+        ui.add_space(6.0);
+        egui::CollapsingHeader::new(egui::RichText::new("Коррекция").strong())
+            .default_open(true)
+            .show(ui, |ui| {
+                self.clip_slider(
+                    index,
+                    ui,
+                    "Яркость",
+                    -1.0..=1.0,
+                    |clip| clip.brightness,
+                    |clip, v| clip.brightness = v,
+                );
+                self.clip_slider(
+                    index,
+                    ui,
+                    "Контраст",
+                    0.0..=3.0,
+                    |clip| clip.contrast,
+                    |clip, v| clip.contrast = v,
+                );
+                self.clip_slider(
+                    index,
+                    ui,
+                    "Насыщенность",
+                    0.0..=3.0,
+                    |clip| clip.saturation,
+                    |clip, v| clip.saturation = v,
+                );
+            });
+        egui::CollapsingHeader::new(
+            egui::RichText::new("Тонирование · тени, средние тона и света").strong(),
+        )
+        .default_open(true)
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let mut lift = self.clips[index].lift;
+                if !clip_locked && color_wheel_widget(ui, "Lift", &mut lift) {
+                    self.remember_edit_coalesced();
+                    self.clips[index].lift = lift;
+                    self.seek_timeline();
+                }
+                let mut gamma = self.clips[index].gamma;
+                if !clip_locked && color_wheel_widget(ui, "Gamma", &mut gamma) {
+                    self.remember_edit_coalesced();
+                    self.clips[index].gamma = gamma;
+                    self.seek_timeline();
+                }
+                let mut gain = self.clips[index].gain;
+                if !clip_locked && color_wheel_widget(ui, "Gain", &mut gain) {
+                    self.remember_edit_coalesced();
+                    self.clips[index].gain = gain;
+                    self.seek_timeline();
+                }
+            });
+            ui.label(
+                egui::RichText::new("Колесо задаёт оттенок области; маркер в центре — нейтральный тон.")
+                    .size(10.0)
+                    .color(theme::TEXT_SECONDARY),
+            );
+        });
+        egui::CollapsingHeader::new(egui::RichText::new("Эффект").strong())
+            .default_open(true)
+            .show(ui, |ui| {
+                let original_effect = self.clips[index].effect;
+                let mut selected_effect = original_effect;
+                if clip_locked {
+                    ui.label(format!(
+                        "Эффект: {} (дорожка заблокирована)",
+                        original_effect.label()
+                    ));
+                } else {
+                    egui::ComboBox::from_id_salt(("clip_effect_preset", clip_id))
+                        .selected_text(selected_effect.label())
+                        .width(ui.available_width())
+                        .show_ui(ui, |ui| {
+                            for effect in [
+                                media::EffectPreset::None,
+                                media::EffectPreset::Monochrome,
+                                media::EffectPreset::WarmFilm,
+                                media::EffectPreset::CoolTone,
+                                media::EffectPreset::Vintage,
+                                media::EffectPreset::Sharpen,
+                                media::EffectPreset::SoftFocus,
+                            ] {
+                                ui.selectable_value(&mut selected_effect, effect, effect.label());
+                            }
+                        });
+                }
+                if selected_effect != original_effect {
+                    self.remember_edit_coalesced();
+                    self.clips[index].effect = selected_effect;
+                    self.seek_timeline();
+                }
+                let mut intensity = self.clips[index].effect_intensity as f32;
+                if ui
+                    .add_enabled(
+                        !clip_locked && selected_effect != media::EffectPreset::None,
+                        egui::Slider::new(&mut intensity, 0.0..=1.0).text("Сила эффекта"),
+                    )
+                    .changed()
+                {
+                    self.remember_edit_coalesced();
+                    self.clips[index].effect_intensity = intensity as f64;
+                    self.seek_timeline();
+                }
+            });
+        ui.separator();
+        let neutral = clip_grade_is_neutral(&self.clips[index]);
+        if ui
+            .add_enabled(
+                !clip_locked && !neutral,
+                egui::Button::new("Сбросить коррекцию клипа"),
+            )
+            .clicked()
+        {
+            self.remember_edit();
+            reset_clip_grade(&mut self.clips[index]);
+            self.seek_timeline();
+        }
+        if neutral {
+            ui.label(
+                egui::RichText::new("Коррекция нейтральна: картинка клипа не изменена.")
+                    .size(10.0)
+                    .color(theme::TEXT_SECONDARY),
+            );
+        }
+        ui.add_space(12.0);
+        ui.label(
+            egui::RichText::new(&self.status)
+                .size(10.0)
+                .color(Color32::from_gray(150)),
+        );
+    }
+
     fn draw_inspector_ui(&mut self, ui: &mut egui::Ui) {
         let title = match self.workspace {
             Workspace::Fusion => "Fusion · Узлы",
@@ -5790,6 +5979,10 @@ impl KadrixApp {
                 }
             }
         }
+        if self.workspace == Workspace::Color {
+            self.draw_color_workspace_ui(ui, index, clip_id, clip_locked);
+            return;
+        }
         ui.separator();
         ui.label("Преобразование");
         let mut scale = self.clips[index].scale as f32;
@@ -5889,56 +6082,7 @@ impl KadrixApp {
                 .size(10.0)
                 .color(Color32::from_gray(145)),
         );
-        if self.workspace == Workspace::Color {
-            ui.separator();
-            ui.label("Lift / Gamma / Gain");
-            ui.horizontal(|ui| {
-                let mut lift = self.clips[index].lift;
-                if color_wheel_widget(ui, "Lift", &mut lift) {
-                    self.remember_edit_coalesced();
-                    self.clips[index].lift = lift;
-                    self.seek_timeline();
-                }
-                let mut gamma = self.clips[index].gamma;
-                if color_wheel_widget(ui, "Gamma", &mut gamma) {
-                    self.remember_edit_coalesced();
-                    self.clips[index].gamma = gamma;
-                    self.seek_timeline();
-                }
-                let mut gain = self.clips[index].gain;
-                if color_wheel_widget(ui, "Gain", &mut gain) {
-                    self.remember_edit_coalesced();
-                    self.clips[index].gain = gain;
-                    self.seek_timeline();
-                }
-            });
-            ui.separator();
-            ui.label("Коррекция выбранного клипа");
-            self.clip_slider(
-                index,
-                ui,
-                "Яркость",
-                -1.0..=1.0,
-                |clip| clip.brightness,
-                |clip, v| clip.brightness = v,
-            );
-            self.clip_slider(
-                index,
-                ui,
-                "Контраст",
-                0.0..=3.0,
-                |clip| clip.contrast,
-                |clip, v| clip.contrast = v,
-            );
-            self.clip_slider(
-                index,
-                ui,
-                "Насыщенность",
-                0.0..=3.0,
-                |clip| clip.saturation,
-                |clip, v| clip.saturation = v,
-            );
-        } else if self.workspace == Workspace::Fairlight {
+        if self.workspace == Workspace::Fairlight {
             ui.separator();
             self.clip_slider(
                 index,
@@ -11408,6 +11552,50 @@ mod project_tests {
         let mut head_trimmed = clip.clone();
         head_trimmed.source_in = 0.5;
         assert_eq!(preview_source_at(&head_trimmed, 600.0, 0.0), 0.0);
+    }
+
+    #[test]
+    #[test]
+    fn clip_grade_neutral_reset_roundtrip() {
+        use super::{clip_grade_is_neutral, reset_clip_grade};
+        let mut clip = Clip {
+            id: 1,
+            media_id: 1,
+            track: 0,
+            start: 0.0,
+            source_in: 0.0,
+            duration: 1.0,
+            speed: 1.0,
+            volume: 1.0,
+            scale: 1.0,
+            transform_x: 0.0,
+            transform_y: 0.0,
+            rotation: 0.0,
+            brightness: 0.0,
+            contrast: 1.0,
+            saturation: 1.0,
+            effect: super::media::EffectPreset::None,
+            effect_intensity: 0.0,
+            lift: [0.0; 3],
+            gamma: [0.0; 3],
+            gain: [0.0; 3],
+            title: String::new(),
+            title_size: 64,
+            transition_in: false,
+            transition_duration: 0.0,
+            link_group: None,
+        };
+        assert!(clip_grade_is_neutral(&clip));
+        clip.brightness = 0.2;
+        assert!(!clip_grade_is_neutral(&clip));
+        clip.brightness = 0.0;
+        clip.lift = [0.1, 0.0, -0.1];
+        assert!(!clip_grade_is_neutral(&clip));
+        reset_clip_grade(&mut clip);
+        assert!(clip_grade_is_neutral(&clip));
+        assert_eq!(clip.contrast, 1.0);
+        assert_eq!(clip.saturation, 1.0);
+        assert_eq!(clip.gamma, [0.0; 3]);
     }
 
     #[test]
