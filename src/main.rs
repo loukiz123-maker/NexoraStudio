@@ -13899,12 +13899,13 @@ mod project_tests {
         clips[0].start = 8.0;
         clips[1].start = 8.0;
         let mut next_id = 12u64;
+        let (video_id, audio_id) = (clips[0].id, clips[1].id);
         let ids = super::alt_drag_duplicate(
             &mut clips,
-            clips[0].id,
+            video_id,
             &original_video,
             &candidate_video,
-            Some((clips[1].id, original_audio, candidate_audio)),
+            Some((audio_id, original_audio, candidate_audio)),
             &mut next_id,
             2,
         )
@@ -13948,9 +13949,10 @@ mod project_tests {
         candidate.start = 2.0; // перекрывает оригинал после его возврата
         clips[0].start = 2.0; // живое перетаскивание
         let mut next_id = 12u64;
+        let video_id = clips[0].id;
         let result = super::alt_drag_duplicate(
             &mut clips,
-            clips[0].id,
+            video_id,
             &original,
             &candidate,
             None,
