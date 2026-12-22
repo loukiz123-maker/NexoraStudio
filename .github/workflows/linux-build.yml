@@ -55,10 +55,29 @@ jobs:
           python3 - /tmp/clippy.log <<'PY'
           import pathlib, sys
           text = pathlib.Path(sys.argv[1]).read_text(errors="replace")
-          lines = [ln for ln in text.splitlines() if ln.strip()]
-          body = "\n".join(lines[-45:])
+          esc = chr(27)
+          lines = []
+          for ln in text.splitlines():
+              out = []
+              skip = False
+              for ch in ln:
+                  if ch == esc:
+                      skip = True
+                      continue
+                  if skip:
+                      if ch == "m":
+                          skip = False
+                      continue
+                  out.append(ch)
+              lines.append("".join(out))
+          picked = []
+          for idx, ln in enumerate(lines):
+              if ln.startswith("error[") or ln.startswith("error:"):
+                  picked.extend(lines[idx:idx+12])
+                  picked.append("=====")
+          body = "\n".join(picked[:120])
           encoded = body.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-          print("::error title=Clippy tail::" + encoded)
+          print("::error title=Clippy errors::" + encoded)
           PY
       - name: Run clippy
         run: cargo clippy --all-targets
