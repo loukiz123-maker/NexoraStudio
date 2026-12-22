@@ -12120,22 +12120,20 @@ fn main() -> eframe::Result<()> {
 #[cfg(test)]
 mod project_tests {
     use super::{
-        added_media_clips, add_media_to_bin, ambiguous_link_error, browser_empty_hint,
-        clip_drag_is_video,
-        collect_media_files, counterpart_source_start_values, counterpart_trim_end_keep,
-        counterpart_trimmed_start_values, destination_must_be_confirmed, drag_trim_end_values,
-        drag_trim_start_values, format_timecode, insert_clips_at, link_group_issues,
-        linked_counterpart, linked_delete_ids, linked_drag_candidate, linked_partner_lookup,
-        looks_like_project_file, next_marker_number, overwrite_clips_range, parse_xdg_user_dirs,
-        quantize_frame_time, read_project_document, restore_missing_audio_partners,
-        retimed_duration, retimed_pair_durations, roll_edit_at, safe_zone_rect,
-        shift_audio_tracks_for_video_insertion, shuttle_step_rate, slide_clip_by, slip_clip_by,
-        source_start_trim, split_clip_at, split_clip_with_linked, timeline_lane_height,
-        timeline_thumbnail_bucket, timeline_thumbnail_index, timeline_time_at_x,
-        timeline_x_at_time, trimmed_start_at, v1_clip_conflicts, waveform_clip_uv, Clip, DragMode,
-        DragSnapshot, EditMode, KadrixApp, Media, MediaBin, PartnerLookup, ProjectDocument,
-        TimelineMarker,
-        TrackControl, TrimTool, Workspace,
+        add_media_to_bin, added_media_clips, ambiguous_link_error, browser_empty_hint,
+        clip_drag_is_video, collect_media_files, counterpart_source_start_values,
+        counterpart_trim_end_keep, counterpart_trimmed_start_values, destination_must_be_confirmed,
+        drag_trim_end_values, drag_trim_start_values, format_timecode, insert_clips_at,
+        link_group_issues, linked_counterpart, linked_delete_ids, linked_drag_candidate,
+        linked_partner_lookup, looks_like_project_file, next_marker_number, overwrite_clips_range,
+        parse_xdg_user_dirs, quantize_frame_time, read_project_document,
+        restore_missing_audio_partners, retimed_duration, retimed_pair_durations, roll_edit_at,
+        safe_zone_rect, shift_audio_tracks_for_video_insertion, shuttle_step_rate, slide_clip_by,
+        slip_clip_by, source_start_trim, split_clip_at, split_clip_with_linked,
+        timeline_lane_height, timeline_thumbnail_bucket, timeline_thumbnail_index,
+        timeline_time_at_x, timeline_x_at_time, trimmed_start_at, v1_clip_conflicts,
+        waveform_clip_uv, Clip, DragMode, DragSnapshot, EditMode, KadrixApp, Media, MediaBin,
+        PartnerLookup, ProjectDocument, TimelineMarker, TrackControl, TrimTool, Workspace,
     };
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
