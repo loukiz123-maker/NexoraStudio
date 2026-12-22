@@ -2300,10 +2300,7 @@ pub fn render_mp4(
             format!(",drawtext={font}textfile='{path}':fontcolor=white:fontsize={}:x=(w-text_w)/2:y=h*0.78:box=1:boxcolor=black@0.45:boxborderw=12:expansion=none", clip.title_size.clamp(12, 180))
         };
         let opacity_filter = if clip.opacity < 0.999 {
-            format!(
-                ",colorchannelmixer=aa={:.4}",
-                clip.opacity.clamp(0.0, 1.0)
-            )
+            format!(",colorchannelmixer=aa={:.4}", clip.opacity.clamp(0.0, 1.0))
         } else {
             String::new()
         };
