@@ -169,7 +169,6 @@ fn prune_media_from_bins(bins: &mut [MediaBin], media_id: u64) {
     }
 }
 
-#[derive(Clone)]
 /// Русская плюрализация счётчика клипов: 1 клип, 2 клипа, 5 клипов.
 fn clips_word(count: u64) -> &'static str {
     let last_two = count % 100;
@@ -185,6 +184,7 @@ fn clips_word(count: u64) -> &'static str {
     }
 }
 
+#[derive(Clone)]
 struct ProjectCard {
     path: PathBuf,
     name: String,
