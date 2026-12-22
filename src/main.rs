@@ -15733,8 +15733,7 @@ mod project_tests {
         assert!(definitions
             .families
             .contains_key(&egui::FontFamily::Name("NotoSans-Bold".into())));
-        let bold_family =
-            &definitions.families[&egui::FontFamily::Name("NotoSans-Bold".into())];
+        let bold_family = &definitions.families[&egui::FontFamily::Name("NotoSans-Bold".into())];
         assert!(
             bold_family.iter().any(|name| name != "NotoSans-Bold"),
             "heading family must fall back to Phosphor so icons are not squares"
