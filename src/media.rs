@@ -1453,6 +1453,8 @@ mod tests {
     #[test]
     #[ignore = "export benchmark requires ffmpeg; run with --ignored"]
     fn export_benchmark_trim_from_late_position() {
+        use std::sync::atomic::AtomicBool;
+        use std::sync::{Arc, Mutex};
         let ffmpeg_ok = std::process::Command::new("ffmpeg")
             .arg("-version")
             .stdout(std::process::Stdio::null())
@@ -1530,7 +1532,7 @@ mod tests {
         let render = |source_in: f64, name: &str| -> (f64, u64) {
             let destination = dir.join(name);
             let started = std::time::Instant::now();
-            let result = render_mp4(
+            let result = super::render_mp4(
                 &[make_clip(source_in)],
                 &media,
                 1280,
