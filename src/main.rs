@@ -2054,6 +2054,9 @@ struct KadrixApp {
     vaapi_probe_started: bool,
     loudness_report: Option<media::LoudnessReport>,
     loudness_measuring: bool,
+    session_marker: Option<PathBuf>,
+    session_setup_done: bool,
+    previous_crash_notice: bool,
     export_started_at: Option<Instant>,
     photo_asset_id: Option<u64>,
     photo_texture: Option<egui::TextureHandle>,
@@ -2408,6 +2411,9 @@ impl Default for KadrixApp {
             vaapi_probe_started: false,
             loudness_report: None,
             loudness_measuring: false,
+            session_marker: None,
+            session_setup_done: false,
+            previous_crash_notice: false,
             export_started_at: None,
             photo_asset_id: None,
             photo_texture: None,
@@ -2633,6 +2639,24 @@ impl eframe::App for KadrixApp {
                 self.probe_paths(paths);
             }
         }
+        if !self.session_setup_done {
+            self.session_setup_done = true;
+            if let Some(dir) = app_cache_dir() {
+                let _ = std::fs::create_dir_all(&dir);
+                let stale = stale_session_markers(&dir, std::process::id());
+                if !stale.is_empty() {
+                    self.previous_crash_notice = true;
+                    for marker in stale {
+                        let _ = std::fs::remove_file(marker);
+                    }
+                }
+                let marker = session_marker_path(&dir, std::process::id());
+                if std::fs::write(&marker, b"").is_ok() {
+                    self.session_marker = Some(marker);
+                }
+            }
+        }
+        self.draw_crash_recovery_notice(ctx);
         if self.screen == AppScreen::Editor
             && self.active_project_path.is_some()
             && self.project_dirty
@@ -2692,6 +2716,9 @@ impl eframe::App for KadrixApp {
 
 impl Drop for KadrixApp {
     fn drop(&mut self) {
+        if let Some(marker) = &self.session_marker {
+            let _ = std::fs::remove_file(marker);
+        }
         if self.editor_settings_dirty {
             let _ = user_settings::save(&user_settings::settings_path(), &self.editor_settings);
         }
@@ -10509,6 +10536,41 @@ impl KadrixApp {
         });
     }
 
+    /// Уведомление о предыдущей аварийно завершённой сессии. Проект при
+    /// этом не потерян: автосейв пишет файл проекта каждые 60 секунд
+    /// атомарно (temp + rename), поэтому достаточно открыть проект.
+    fn draw_crash_recovery_notice(&mut self, ctx: &egui::Context) {
+        if !self.previous_crash_notice {
+            return;
+        }
+        let mut action: Option<bool> = None;
+        egui::Window::new("Предыдущая сессия завершена аварийно")
+            .id(egui::Id::new("crash-recovery-notice"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.set_min_width(420.0);
+                ui.label("Обнаружен след предыдущей сессии NexoraStudio, завершившейся без штатного закрытия.");
+                ui.label("Изменения проекта автосохраняются в файл проекта каждые 60 секунд и записываются атомарно, поэтому откройте нужный проект из списка — в нём будет состояние не старше одной минуты правок.");
+                ui.horizontal(|ui| {
+                    if ui.button("Открыть проекты").clicked() {
+                        action = Some(true);
+                    }
+                    if ui.button("Понятно").clicked() {
+                        action = Some(false);
+                    }
+                });
+            });
+        if let Some(open_projects) = action {
+            self.previous_crash_notice = false;
+            if open_projects {
+                self.screen = AppScreen::Projects;
+                self.status = "Откройте проект со свежим автосохранением.".into();
+            }
+        }
+    }
+
     fn draw_export_overwrite_dialog(&mut self, ctx: &egui::Context) {
         let Some(path) = self.pending_export_path.clone() else {
             return;
@@ -12073,6 +12135,51 @@ fn read_project_document(path: &Path) -> Result<ProjectDocument, String> {
     let bytes =
         std::fs::read(path).map_err(|error| format!("не удалось прочитать проект: {error}"))?;
     serde_json::from_slice(&bytes).map_err(|error| format!("неверный файл проекта: {error}"))
+}
+
+/// Каталог кэша приложения для служебных файлов сессии
+/// (маркеры аварийного завершения).
+fn app_cache_dir() -> Option<PathBuf> {
+    if let Ok(xdg) = std::env::var("XDG_CACHE_HOME") {
+        if !xdg.is_empty() {
+            return Some(PathBuf::from(xdg).join("kadrix-studio"));
+        }
+    }
+    std::env::var_os("HOME")
+        .map(|home| PathBuf::from(home).join(".cache").join("kadrix-studio"))
+}
+
+fn session_marker_path(dir: &Path, pid: u32) -> PathBuf {
+    dir.join(format!("session-{pid}.active"))
+}
+
+/// Маркеры сессий, чьи процессы уже не существуют (аварийное завершение):
+/// pid из имени файла отсутствует в /proc. Собственный pid не считается.
+fn stale_session_markers(dir: &Path, own_pid: u32) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut stale = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+        else {
+            continue;
+        };
+        let Some(pid) = name
+            .strip_prefix("session-")
+            .and_then(|rest| rest.strip_suffix(".active"))
+            .and_then(|rest| rest.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        if pid != own_pid && !Path::new(&format!("/proc/{pid}")).exists() {
+            stale.push(path);
+        }
+    }
+    stale
 }
 
 fn write_project_files(
@@ -14446,6 +14553,23 @@ mod project_tests {
         assert!(report.integrated_lufs.is_finite(), "{report:?}");
         assert!(report.integrated_lufs < 0.0, "{report:?}");
         assert!(report.true_peak_dbtp.is_finite(), "{report:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stale_session_markers_detects_dead_pid_and_ignores_own() {
+        let dir =
+            std::env::temp_dir().join(format!("nexora-session-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let own_pid = std::process::id();
+        std::fs::write(super::session_marker_path(&dir, own_pid), "").unwrap();
+        std::fs::write(super::session_marker_path(&dir, u32::MAX), "").unwrap();
+        std::fs::write(dir.join("other.txt"), "").unwrap();
+        let stale = super::stale_session_markers(&dir, own_pid);
+        assert_eq!(stale.len(), 1);
+        assert!(stale[0].ends_with("session-4294967295.active"));
+        assert!(super::stale_session_markers(&dir.join("missing"), own_pid).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
