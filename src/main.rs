@@ -14002,14 +14002,15 @@ mod project_tests {
         let mean_volume: f64 = text
             .lines()
             .find_map(|line| {
-                line.trim()
-                    .strip_prefix("mean_volume:")
-                    .and_then(|value| value.trim().trim_end_matches(" dB").trim().parse().ok())
+                let rest = line.split("mean_volume:").nth(1)?;
+                rest.trim().trim_end_matches(" dB").trim().parse().ok()
             })
             .unwrap_or(f64::NEG_INFINITY);
+        let tail_start = text.len().saturating_sub(400);
         assert!(
             mean_volume > -60.0,
-            "exported audio is silent or missing: mean_volume={mean_volume}"
+            "exported audio is silent or missing: mean_volume={mean_volume}; {}",
+            &text[tail_start..]
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
