@@ -11367,6 +11367,7 @@ mod project_tests {
 
     #[test]
     fn preview_source_at_clamps_to_media_end() {
+        use super::preview_source_at;
         let clip = Clip {
             id: 1,
             media_id: 1,
@@ -11411,6 +11412,7 @@ mod project_tests {
 
     #[test]
     fn fade_boundary_black_only_at_fade_start() {
+        use super::fade_boundary_black;
         assert!(fade_boundary_black(0.0, 0.5));
         assert!(fade_boundary_black(0.001, 0.5));
         assert!(!fade_boundary_black(0.5, 0.5));
