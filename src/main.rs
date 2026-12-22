@@ -6883,9 +6883,7 @@ impl KadrixApp {
                 }
                 if ui
                     .add_enabled(
-                        !self.export_choosing
-                            && self.pending_export_path.is_none()
-                            && has_video,
+                        !self.export_choosing && self.pending_export_path.is_none() && has_video,
                         egui::Button::new("Добавить в очередь экспорта"),
                     )
                     .clicked()
@@ -6983,7 +6981,8 @@ impl KadrixApp {
                             ExportJobStatus::Pending | ExportJobStatus::Rendering
                         )
                     });
-                    if has_finished && ui.button("Очистить завершённые").clicked() {
+                    if has_finished && ui.button("Очистить завершённые").clicked()
+                    {
                         self.export_queue.retain(|item| {
                             matches!(
                                 item.status,
