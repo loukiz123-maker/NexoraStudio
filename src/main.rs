@@ -1429,6 +1429,13 @@ fn timeline_thumbnail_bucket(source_at: f64, duration: f64) -> i64 {
     (at / TIMELINE_THUMBNAIL_INTERVAL_SECS).floor() as i64
 }
 
+/// Бакет hover-scrub миниатюры по доле ширины карточки: возвращает
+/// (номер 5-секундного бакета, время под указателем).
+fn hover_bucket(fraction: f32, duration: f64) -> (i64, f64) {
+    let at = (fraction.clamp(0.0, 1.0) as f64 * duration).clamp(0.0, duration.max(0.0));
+    (timeline_thumbnail_bucket(at, duration), at)
+}
+
 /// Виртуальный бин медиатеки (формат v6): только список media id своего
 /// проекта. Файлы на диске при добавлении/удалении из бина не трогаются.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -4425,10 +4432,36 @@ impl KadrixApp {
                 ui.painter().rect_filled(card, 4.0, fill);
                 let thumb = Rect::from_min_size(card.min + Vec2::new(6.0, 6.0), Vec2::new(100.0, 56.0));
                 ui.painter().rect_filled(thumb, 2.0, Color32::from_rgb(14, 16, 18));
-                if let Some(texture) = self.media_thumbnails.get(&id).and_then(|frames| frames.first()) {
+                let hover_pos = ui.input(|input| input.pointer.hover_pos());
+                let hovered_bucket = if asset.has_video && asset.duration > 0.0 {
+                    hover_pos
+                        .filter(|pos| thumb.contains(*pos))
+                        .map(|pos| hover_bucket((pos.x - thumb.min.x) / thumb.width(), asset.duration))
+                } else {
+                    None
+                };
+                if let Some((_, at)) = hovered_bucket {
+                    self.request_timeline_thumbnail(id, asset.path.clone(), asset.duration, at);
+                }
+                let texture = hovered_bucket
+                    .and_then(|(bucket, _)| self.timeline_thumbnails.get(&(id, bucket)))
+                    .or_else(|| self.media_thumbnails.get(&id).and_then(|frames| frames.first()));
+                if let Some(texture) = texture {
                     ui.painter().image(texture.id(), thumb, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
                 } else {
                     ui.painter().text(thumb.center(), Align2::CENTER_CENTER, if asset.has_video { icons::FILM_STRIP } else { icons::WAVEFORM }, FontId::proportional(22.0), Color32::from_gray(125));
+                }
+                if let Some((bucket, _)) = hovered_bucket {
+                    let at = (bucket as f64 * TIMELINE_THUMBNAIL_INTERVAL_SECS
+                        + TIMELINE_THUMBNAIL_INTERVAL_SECS * 0.5)
+                        .min((asset.duration - 0.01).max(0.0));
+                    ui.painter().text(
+                        Pos2::new(thumb.left() + 4.0, thumb.bottom() - 3.0),
+                        Align2::LEFT_BOTTOM,
+                        format_duration(at),
+                        FontId::proportional(9.0),
+                        Color32::WHITE,
+                    );
                 }
                 let info_x = thumb.right() + 8.0;
                 ui.painter().text(Pos2::new(info_x, card.top() + 15.0), Align2::LEFT_CENTER, asset.name(), FontId::proportional(11.0), Color32::from_gray(232));
@@ -11016,6 +11049,17 @@ mod project_tests {
         assert_eq!(frames("23595924", 0.0), Some(15000));
         assert_eq!(frames("+99999", 0.0), Some(15000));
         assert_eq!(frames("-99999", 0.0), Some(0));
+    }
+
+    #[test]
+    fn hover_bucket_maps_fraction_to_five_second_buckets() {
+        use super::hover_bucket;
+        assert_eq!(hover_bucket(0.0, 100.0).0, 0);
+        assert_eq!(hover_bucket(0.5, 100.0), (10, 50.0));
+        assert_eq!(hover_bucket(1.0, 100.0).0, 19);
+        assert_eq!(hover_bucket(-2.0, 100.0).0, 0);
+        assert_eq!(hover_bucket(2.0, 100.0).0, 19);
+        assert_eq!(hover_bucket(0.5, 0.0), (0, 0.0));
     }
 
     #[test]
