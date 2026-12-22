@@ -7861,7 +7861,12 @@ impl KadrixApp {
                                 Pos2::new(start_x.min(pos.x), rect.top()),
                                 Pos2::new(start_x.max(pos.x), rect.bottom()),
                             );
-                            painter.rect_stroke(band, 0.0, Stroke::new(1.0, theme::ACCENT));
+                            painter.rect_stroke(
+                                band,
+                                0.0,
+                                Stroke::new(1.0, theme::ACCENT),
+                                egui::StrokeKind::Inside,
+                            );
                         }
                     }
                     if !primary_down || pointer.is_none() {
