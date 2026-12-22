@@ -497,6 +497,7 @@ fn added_media_clips(
         scale: 1.0,
         transform_x: 0.0,
         transform_y: 0.0,
+        transform_keys: Vec::new(),
         rotation: 0.0,
         brightness: 0.0,
         contrast: 1.0,
@@ -3030,7 +3031,7 @@ impl KadrixApp {
                     self.project_open_in_flight = false;
                     match result {
                         Ok((project, path)) => {
-                            if !(1..=7).contains(&project.version) {
+                            if !(1..=8).contains(&project.version) {
                                 self.project_load_error = Some("Версия файла проекта не поддерживается. Выберите другой файл проекта.".into());
                             } else {
                                 let missing_media: Vec<(u64, PathBuf)> = project
@@ -6245,6 +6246,7 @@ impl KadrixApp {
                 scale: 1.0,
                 transform_x: 0.0,
                 transform_y: 0.0,
+                transform_keys: Vec::new(),
                 rotation: 0.0,
                 brightness: 0.0,
                 contrast: 1.0,
@@ -6346,6 +6348,62 @@ impl KadrixApp {
             self.remember_edit_coalesced();
             self.clips[index].transform_y = transform_y as f64;
             self.seek_timeline();
+        }
+        // Ключевые кадры позиции (фаза 1): ключ ставится при текущем времени
+        // playhead внутри клипа со значениями слайдеров X/Y; между ключами
+        // позиция интерполируется линейно.
+        let clip_local_time =
+            (self.playhead - self.clips[index].start).clamp(0.0, self.clips[index].duration.max(0.0));
+        let has_keys = !self.clips[index].transform_keys.is_empty();
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(!clip_locked, egui::Button::new("Ключевой кадр позиции"))
+                .clicked()
+            {
+                self.remember_edit();
+                let key = media::TransformKey {
+                    time: clip_local_time,
+                    x: self.clips[index].transform_x,
+                    y: self.clips[index].transform_y,
+                };
+                media::upsert_transform_key(&mut self.clips[index].transform_keys, key);
+                self.project_dirty = true;
+                self.seek_timeline();
+            }
+            if has_keys {
+                let (now_x, now_y) =
+                    media::transform_position_at(&self.clips[index], clip_local_time);
+                ui.label(format!("сейчас: X {now_x:.0} · Y {now_y:.0}"));
+            }
+        });
+        if has_keys {
+            let keys_snapshot: Vec<(usize, f64, f64, f64)> = self.clips[index]
+                .transform_keys
+                .iter()
+                .enumerate()
+                .map(|(i, key)| (i, key.time, key.x, key.y))
+                .collect();
+            for (key_index, key_time, key_x, key_y) in keys_snapshot {
+                ui.horizontal(|ui| {
+                    ui.label(format!("ключ {key_time:.2}с: X {key_x:.0} · Y {key_y:.0}"));
+                    if ui.add_enabled(!clip_locked, egui::Button::new("✕")).clicked() {
+                        self.remember_edit();
+                        media::remove_transform_key(
+                            &mut self.clips[index].transform_keys,
+                            key_index,
+                        );
+                        self.project_dirty = true;
+                        self.seek_timeline();
+                    }
+                });
+            }
+            ui.label(
+                egui::RichText::new(
+                    "Позиция анимируется линейно между ключами в превью и экспорте; при живом воспроизведении берётся значение на момент старта декодера.",
+                )
+                .size(10.0)
+                .color(theme::TEXT_SECONDARY),
+            );
         }
         let mut rotation = self.clips[index].rotation as f32;
         if ui
@@ -10331,7 +10389,7 @@ impl KadrixApp {
 
     fn project_document(&self) -> ProjectDocument {
         ProjectDocument {
-            version: 7,
+            version: 8,
             name: self.project_name.clone(),
             media: self.media.clone(),
             clips: self.clips.clone(),
@@ -13013,6 +13071,7 @@ mod project_tests {
             scale: 1.0,
             transform_x: 0.0,
             transform_y: 0.0,
+            transform_keys: Vec::new(),
             rotation: 0.0,
             brightness: 0.0,
             contrast: 1.0,
@@ -13091,6 +13150,7 @@ mod project_tests {
             scale: 1.0,
             transform_x: 0.0,
             transform_y: 0.0,
+            transform_keys: Vec::new(),
             rotation: 0.0,
             brightness: 0.1,
             contrast: 1.1,
@@ -13424,6 +13484,7 @@ mod project_tests {
             scale: 1.0,
             transform_x: 0.0,
             transform_y: 0.0,
+            transform_keys: Vec::new(),
             rotation: 0.0,
             brightness: 0.0,
             contrast: 1.0,
@@ -13471,6 +13532,7 @@ mod project_tests {
             scale: 1.0,
             transform_x: 0.0,
             transform_y: 0.0,
+            transform_keys: Vec::new(),
             rotation: 0.0,
             brightness: 0.0,
             contrast: 1.0,
@@ -13568,6 +13630,7 @@ mod project_tests {
             scale: 1.0,
             transform_x: 0.0,
             transform_y: 0.0,
+            transform_keys: Vec::new(),
             rotation: 0.0,
             brightness: 0.0,
             contrast: 1.0,
@@ -13625,6 +13688,7 @@ mod project_tests {
             scale: 1.0,
             transform_x: 0.0,
             transform_y: 0.0,
+            transform_keys: Vec::new(),
             rotation: 0.0,
             brightness: 0.0,
             contrast: 1.0,
@@ -14572,6 +14636,145 @@ mod project_tests {
     }
 
     #[test]
+    fn export_applies_position_keyframes_differing_from_static() {
+        let ffmpeg_ok = std::process::Command::new("ffmpeg")
+            .arg("-version")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success());
+        if !ffmpeg_ok {
+            return;
+        }
+        let dir =
+            std::env::temp_dir().join(format!("nexora-keys-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("keys-source.mp4");
+        let generated = std::process::Command::new("ffmpeg")
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=duration=6:size=640x360:rate=25",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=6:sample_rate=48000",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-shortest",
+            ])
+            .arg(&source)
+            .status()
+            .unwrap();
+        assert!(generated.success(), "lavfi keyframe source generation failed");
+        let asset = Media {
+            id: 7,
+            path: source,
+            duration: 6.0,
+            width: 640,
+            height: 360,
+            fps: 25.0,
+            has_video: true,
+            has_audio: true,
+            favorite: false,
+            is_image: false,
+        };
+        let mut clips = added_media_clips(&asset, 0, 0.0, 0.0, 4.0, 1, 1, 10);
+        clips[0].scale = 1.6;
+        let render_to = |clips: &[super::media::Clip], name: &str| {
+            let out = dir.join(name);
+            let rendered = super::media::render_mp4(
+                clips,
+                &[asset.clone()],
+                640,
+                360,
+                25,
+                1,
+                1,
+                &[],
+                1.0,
+                super::media::RenderProfile::Fast,
+                false,
+                &out,
+                Arc::new(Mutex::new(None)),
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(|_| {}),
+            );
+            assert!(rendered.is_ok(), "{rendered:?}");
+            out
+        };
+        let static_out = render_to(&clips, "static.mp4");
+        super::media::upsert_transform_key(
+            &mut clips[0].transform_keys,
+            super::media::TransformKey {
+                time: 0.0,
+                x: -120.0,
+                y: 0.0,
+            },
+        );
+        super::media::upsert_transform_key(
+            &mut clips[0].transform_keys,
+            super::media::TransformKey {
+                time: 2.0,
+                x: 0.0,
+                y: 0.0,
+            },
+        );
+        super::media::upsert_transform_key(
+            &mut clips[0].transform_keys,
+            super::media::TransformKey {
+                time: 4.0,
+                x: 120.0,
+                y: 0.0,
+            },
+        );
+        let animated_out = render_to(&clips, "animated.mp4");
+        let grab = |path: &std::path::Path, at: f64| -> Vec<u8> {
+            let output = std::process::Command::new("ffmpeg")
+                .args(["-hide_banner", "-loglevel", "error", "-ss", &format!("{at:.2}"), "-i"])
+                .arg(path)
+                .args([
+                    "-frames:v",
+                    "1",
+                    "-f",
+                    "rawvideo",
+                    "-pix_fmt",
+                    "rgba",
+                    "pipe:1",
+                ])
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "frame grab failed");
+            output.stdout
+        };
+        let static_frame = grab(&static_out, 3.8);
+        let animated_frame = grab(&animated_out, 3.8);
+        assert_eq!(static_frame.len(), 640 * 360 * 4);
+        assert_eq!(animated_frame.len(), 640 * 360 * 4);
+        let differing = static_frame
+            .iter()
+            .zip(animated_frame.iter())
+            .filter(|(a, b)| a != b)
+            .count();
+        assert!(
+            differing > static_frame.len() / 20,
+            "ключевая анимация должна заметно менять кадр: {differing}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn remove_audio_keeps_video_mutes_unlinks_and_undo_restores_pair() {
         let mut app = linked_pair_app();
         app.clips[0].volume = 0.7; // встроенный звук специально включён — действие должно заглушить
@@ -15123,6 +15326,7 @@ mod project_tests {
             scale: 1.0,
             transform_x: 0.0,
             transform_y: 0.0,
+            transform_keys: Vec::new(),
             rotation: 0.0,
             brightness: 0.0,
             contrast: 1.0,

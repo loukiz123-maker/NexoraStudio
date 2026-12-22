@@ -291,6 +291,11 @@ pub struct Clip {
     /// никогда не угадывает связи при загрузке по похожести клипов.
     #[serde(default)]
     pub link_group: Option<u64>,
+    /// Ключевые кадры позиции (формат v8): время от начала клипа и
+    /// смещение в пикселях эталона 640×360, как transform_x/transform_y.
+    /// Пустой список — статичная позиция; в проектах до v8 поля нет.
+    #[serde(default)]
+    pub transform_keys: Vec<TransformKey>,
 }
 
 fn default_transition_duration() -> f64 {
@@ -575,6 +580,102 @@ fn transform_block(
         canvas_h as f64 / 2.0,
         offset_y,
     )
+}
+
+/// Ключевой кадр позиции трансформации: время от начала клипа (секунды)
+/// и смещение слоя в пикселях эталона 640×360 (как transform_x/transform_y).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TransformKey {
+    pub time: f64,
+    pub x: f64,
+    pub y: f64,
+}
+
+/// Эффективная позиция клипа в локальное время `local_time` от его начала:
+/// без ключей — статичные transform_x/transform_y; с ключами — линейная
+/// интерполяция между соседними, до первого и после последнего —
+/// удержание крайнего значения.
+pub fn transform_position_at(clip: &Clip, local_time: f64) -> (f64, f64) {
+    if clip.transform_keys.is_empty() {
+        return (clip.transform_x, clip.transform_y);
+    }
+    let mut keys: Vec<&TransformKey> = clip.transform_keys.iter().collect();
+    keys.sort_by(|a, b| a.time.total_cmp(&b.time));
+    let t = local_time.clamp(0.0, clip.duration.max(0.0));
+    let first = keys[0];
+    if t <= first.time {
+        return (first.x, first.y);
+    }
+    for pair in keys.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        if t <= b.time {
+            let span = (b.time - a.time).max(1e-9);
+            let fraction = ((t - a.time) / span).clamp(0.0, 1.0);
+            return (a.x + (b.x - a.x) * fraction, a.y + (b.y - a.y) * fraction);
+        }
+    }
+    let last = keys[keys.len() - 1];
+    (last.x, last.y)
+}
+
+/// Добавить ключ позиции или заменить существующий в пределах 0.01 с;
+/// список остаётся отсортированным по времени.
+pub fn upsert_transform_key(keys: &mut Vec<TransformKey>, key: TransformKey) {
+    if let Some(existing) = keys.iter_mut().find(|k| (k.time - key.time).abs() < 0.01) {
+        *existing = key;
+    } else {
+        keys.push(key);
+    }
+    keys.sort_by(|a, b| a.time.total_cmp(&b.time));
+}
+
+pub fn remove_transform_key(keys: &mut Vec<TransformKey>, index: usize) {
+    if index < keys.len() {
+        keys.remove(index);
+    }
+}
+
+/// Разрезать клип с ключами позиции на подклипы по границам ключей: каждый
+/// подклип получает статичную позицию из середины своего интервала
+/// (экспортные графы оперируют статичными смещениями). Без ключей —
+/// исходный клип как есть. У подклипов после первого transition_in снят,
+/// чтобы фейд на стыке не повторялся на каждой границе ключа.
+fn expand_transform_keyframe_clips(clip: &Clip) -> Vec<Clip> {
+    if clip.transform_keys.is_empty() {
+        return vec![clip.clone()];
+    }
+    let mut bounds: Vec<f64> = vec![0.0];
+    for key in &clip.transform_keys {
+        if key.time > 0.0 && key.time < clip.duration {
+            bounds.push(key.time);
+        }
+    }
+    bounds.push(clip.duration);
+    bounds.sort_by(|a, b| a.total_cmp(b));
+    bounds.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+    let mut out: Vec<Clip> = Vec::new();
+    for window in bounds.windows(2) {
+        let (t0, t1) = (window[0], window[1]);
+        if t1 - t0 <= 1e-9 {
+            continue;
+        }
+        let (x, y) = transform_position_at(clip, (t0 + t1) / 2.0);
+        let mut sub = clip.clone();
+        if !out.is_empty() {
+            sub.transition_in = false;
+        }
+        sub.start = clip.start + t0;
+        sub.source_in = clip.source_in + t0 * clip.speed;
+        sub.duration = t1 - t0;
+        sub.transform_x = x;
+        sub.transform_y = y;
+        sub.transform_keys = Vec::new();
+        out.push(sub);
+    }
+    if out.is_empty() {
+        out.push(clip.clone());
+    }
+    out
 }
 
 /// Первый кадр статичного изображения, уменьшенный до 1280x720 (RGBA).
@@ -1095,9 +1196,10 @@ pub fn compose_preview_frame(layers: &[PreviewLayer]) -> Result<Vec<u8>, String>
         let scale = layer.clip.scale.clamp(0.05, 4.0);
         let scaled_width = ((FRAME_WIDTH as f64 * scale / 2.0).round() as usize * 2).max(2);
         let scaled_height = ((FRAME_HEIGHT as f64 * scale / 2.0).round() as usize * 2).max(2);
+        let (effective_x, effective_y) = transform_position_at(&layer.clip, layer.elapsed);
         let has_transform = layer.clip.rotation.abs() > 0.01
-            || layer.clip.transform_x.abs() > 0.01
-            || layer.clip.transform_y.abs() > 0.01;
+            || effective_x.abs() > 0.01
+            || effective_y.abs() > 0.01;
         let framing = if has_transform {
             let mode = if scale > 1.0 { "increase" } else { "decrease" };
             format!("scale={scaled_width}:{scaled_height}:force_original_aspect_ratio={mode}")
@@ -1111,8 +1213,8 @@ pub fn compose_preview_frame(layers: &[PreviewLayer]) -> Result<Vec<u8>, String>
                 FRAME_WIDTH as u32,
                 FRAME_HEIGHT as u32,
                 layer.clip.rotation,
-                layer.clip.transform_x,
-                layer.clip.transform_y,
+                effective_x,
+                effective_y,
             )
         } else {
             String::new()
@@ -1243,9 +1345,10 @@ pub fn start_playback_decoder(
             let scaled_width = ((FRAME_WIDTH as f64 * layer.clip.scale.clamp(0.05, 4.0) / 2.0).round() as usize * 2).max(2);
             let scaled_height = ((FRAME_HEIGHT as f64 * layer.clip.scale.clamp(0.05, 4.0) / 2.0).round() as usize * 2).max(2);
             let scale = layer.clip.scale.clamp(0.05, 4.0);
+            let (effective_x, effective_y) = transform_position_at(&layer.clip, layer.elapsed);
             let has_transform = layer.clip.rotation.abs() > 0.01
-                || layer.clip.transform_x.abs() > 0.01
-                || layer.clip.transform_y.abs() > 0.01;
+                || effective_x.abs() > 0.01
+                || effective_y.abs() > 0.01;
             let framing = if has_transform {
                 let mode = if scale > 1.0 { "increase" } else { "decrease" };
                 format!("scale={scaled_width}:{scaled_height}:force_original_aspect_ratio={mode}")
@@ -1259,8 +1362,8 @@ pub fn start_playback_decoder(
                     FRAME_WIDTH as u32,
                     FRAME_HEIGHT as u32,
                     layer.clip.rotation,
-                    layer.clip.transform_x,
-                    layer.clip.transform_y,
+                    effective_x,
+                    effective_y,
                 )
             } else {
                 String::new()
@@ -1629,6 +1732,7 @@ mod tests {
             scale: 1.0,
             transform_x: 0.0,
             transform_y: 0.0,
+            transform_keys: Vec::new(),
             rotation: 0.0,
             brightness: 0.0,
             contrast: 1.0,
@@ -1800,6 +1904,7 @@ mod tests {
             scale: 1.0,
             transform_x: 0.0,
             transform_y: 0.0,
+            transform_keys: Vec::new(),
             rotation: 0.0,
             brightness: 0.0,
             contrast: 1.0,
@@ -2007,6 +2112,142 @@ mod tests {
         assert_eq!(still_image_target_size(1000, 333), (1280, 426));
     }
 
+    fn keyframed_test_clip() -> Clip {
+        Clip {
+            id: 1,
+            media_id: 1,
+            track: 0,
+            start: 0.0,
+            source_in: 0.0,
+            duration: 4.0,
+            speed: 1.0,
+            volume: 1.0,
+            opacity: 1.0,
+            scale: 1.0,
+            transform_x: 10.0,
+            transform_y: 20.0,
+            transform_keys: Vec::new(),
+            rotation: 0.0,
+            brightness: 0.0,
+            contrast: 1.0,
+            saturation: 1.0,
+            effect: EffectPreset::None,
+            effect_intensity: 0.0,
+            lift: [0.0; 3],
+            gamma: [0.0; 3],
+            gain: [0.0; 3],
+            title: String::new(),
+            title_size: 64,
+            transition_in: false,
+            transition_duration: 0.0,
+            link_group: None,
+        }
+    }
+
+    #[test]
+    fn transform_position_interpolates_keys_and_holds_ends() {
+        let mut clip = keyframed_test_clip();
+        assert_eq!(super::transform_position_at(&clip, 1.0), (10.0, 20.0));
+        clip.transform_keys = vec![
+            super::TransformKey {
+                time: 1.0,
+                x: 0.0,
+                y: 0.0,
+            },
+            super::TransformKey {
+                time: 3.0,
+                x: 100.0,
+                y: 50.0,
+            },
+        ];
+        assert_eq!(super::transform_position_at(&clip, 0.0), (0.0, 0.0));
+        assert_eq!(super::transform_position_at(&clip, 1.0), (0.0, 0.0));
+        assert_eq!(super::transform_position_at(&clip, 2.0), (50.0, 25.0));
+        assert_eq!(super::transform_position_at(&clip, 3.0), (100.0, 50.0));
+        assert_eq!(super::transform_position_at(&clip, 99.0), (100.0, 50.0));
+    }
+
+    #[test]
+    fn transform_key_upsert_sorts_replaces_and_removes() {
+        let mut keys = Vec::new();
+        super::upsert_transform_key(
+            &mut keys,
+            super::TransformKey {
+                time: 2.0,
+                x: 1.0,
+                y: 2.0,
+            },
+        );
+        super::upsert_transform_key(
+            &mut keys,
+            super::TransformKey {
+                time: 0.5,
+                x: 3.0,
+                y: 4.0,
+            },
+        );
+        assert_eq!(
+            keys.iter().map(|key| key.time).collect::<Vec<_>>(),
+            vec![0.5, 2.0]
+        );
+        super::upsert_transform_key(
+            &mut keys,
+            super::TransformKey {
+                time: 2.005,
+                x: 9.0,
+                y: 9.0,
+            },
+        );
+        assert_eq!(keys.len(), 2);
+        assert_eq!((keys[1].x, keys[1].y), (9.0, 9.0));
+        super::remove_transform_key(&mut keys, 0);
+        assert_eq!(keys.len(), 1);
+        super::remove_transform_key(&mut keys, 42);
+        assert_eq!(keys.len(), 1);
+    }
+
+    #[test]
+    fn expand_keyframed_clip_covers_range_with_midpoint_positions() {
+        let mut clip = keyframed_test_clip();
+        clip.start = 10.0;
+        clip.source_in = 2.0;
+        clip.speed = 2.0;
+        clip.duration = 4.0;
+        clip.transition_in = true;
+        clip.transform_keys = vec![
+            super::TransformKey {
+                time: 0.0,
+                x: -100.0,
+                y: 0.0,
+            },
+            super::TransformKey {
+                time: 2.0,
+                x: 0.0,
+                y: 10.0,
+            },
+            super::TransformKey {
+                time: 4.0,
+                x: 100.0,
+                y: 20.0,
+            },
+        ];
+        let subs = super::expand_transform_keyframe_clips(&clip);
+        assert_eq!(subs.len(), 2);
+        assert_eq!(
+            (subs[0].start, subs[0].duration, subs[0].source_in),
+            (10.0, 2.0, 2.0)
+        );
+        assert_eq!((subs[0].transform_x, subs[0].transform_y), (-50.0, 5.0));
+        assert!(subs[0].transition_in);
+        assert_eq!(
+            (subs[1].start, subs[1].duration, subs[1].source_in),
+            (12.0, 2.0, 6.0)
+        );
+        assert_eq!((subs[1].transform_x, subs[1].transform_y), (50.0, 15.0));
+        assert!(!subs[1].transition_in);
+        assert!(subs.iter().all(|sub| sub.transform_keys.is_empty()));
+    }
+
     #[test]
     fn transform_offset_px_scales_from_reference_canvas() {
         use super::transform_offset_px;
@@ -2089,6 +2330,7 @@ mod tests {
             scale,
             transform_x,
             transform_y: 0.0,
+            transform_keys: Vec::new(),
             rotation: 0.0,
             brightness: 0.0,
             contrast: 1.0,
@@ -2595,7 +2837,7 @@ pub fn render_mp4(
         None
     };
     let use_vaapi = vaapi_device.is_some();
-    let mut video_clips: Vec<&Clip> = clips
+    let mut video_clips: Vec<Clip> = clips
         .iter()
         .filter(|clip| {
             clip.track == 0
@@ -2603,6 +2845,7 @@ pub fn render_mp4(
                     .iter()
                     .any(|asset| asset.id == clip.media_id && asset.has_video)
         })
+        .flat_map(expand_transform_keyframe_clips)
         .collect();
     video_clips.sort_by(|a, b| a.start.total_cmp(&b.start));
     let duration = timeline_content_duration(clips, media, video_tracks, audio_tracks);
@@ -2814,8 +3057,16 @@ pub fn render_mp4(
             concat_pairs.len()
         ));
     }
-    let overlay_video_clips =
-        select_overlay_video_clips(clips, media, video_tracks, duration, tracks);
+    let overlay_video_clips: Vec<Clip> = select_overlay_video_clips(
+        clips,
+        media,
+        video_tracks,
+        duration,
+        tracks,
+    )
+    .into_iter()
+    .flat_map(expand_transform_keyframe_clips)
+    .collect();
     let mut video_output_label = "vcat".to_owned();
     for (n, clip) in overlay_video_clips.iter().enumerate() {
         let asset = media
