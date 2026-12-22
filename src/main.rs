@@ -1529,6 +1529,140 @@ fn linked_drag_candidate(
     }
 }
 
+/// Позиция/окно клипа для Alt-дублирования: исходная точка оригинала
+/// и целевая позиция создаваемой копии.
+#[derive(Clone, Debug, PartialEq)]
+struct AltDuplicateSpec {
+    start: f64,
+    track: usize,
+    source_in: f64,
+    duration: f64,
+}
+
+/// Есть ли на дорожке `track` клип, перекрывающий интервал
+/// [start, start + duration)? Та же логика, что у `v1_clip_conflicts`,
+/// но для любой дорожки.
+fn track_placement_conflicts(clips: &[Clip], track: usize, start: f64, duration: f64) -> bool {
+    if !start.is_finite() || !duration.is_finite() || start < 0.0 || duration <= 0.0 {
+        return true;
+    }
+    let end = start + duration;
+    if !end.is_finite() {
+        return true;
+    }
+    clips
+        .iter()
+        .filter(|clip| clip.track == track)
+        .any(|other| {
+            if !other.start.is_finite() || !other.duration.is_finite() || other.duration <= 0.0 {
+                return true;
+            }
+            start < other.end() - 0.001 && end > other.start + 0.001
+        })
+}
+
+/// Завершение Alt-перетаскивания клипа: оригинал (и связанного партнёра)
+/// вернуть на исходные места, а копии со свежими id поставить в
+/// candidate-позиции. При конфликте копии не создаются, но оригиналы
+/// всё равно возвращаются на исходные места; Err — причина отказа.
+/// Возвращает id созданных копий (первый — копия перетаскиваемого клипа).
+fn alt_drag_duplicate(
+    clips: &mut Vec<Clip>,
+    clip_id: u64,
+    original: &AltDuplicateSpec,
+    candidate: &AltDuplicateSpec,
+    partner: Option<(u64, AltDuplicateSpec, AltDuplicateSpec)>,
+    next_id: &mut u64,
+    video_tracks: usize,
+) -> Result<Vec<u64>, String> {
+    let Some(source) = clips.iter().find(|clip| clip.id == clip_id).cloned() else {
+        return Err("Перетаскиваемый клип не найден — дублирование отменено.".into());
+    };
+    let partner_source = match &partner {
+        Some((partner_id, _, _)) => clips
+            .iter()
+            .find(|clip| clip.id == *partner_id)
+            .cloned(),
+        None => None,
+    };
+    fn restore(clips: &mut [Clip], id: u64, spec: &AltDuplicateSpec) {
+        if let Some(clip) = clips.iter_mut().find(|clip| clip.id == id) {
+            clip.start = spec.start;
+            clip.track = spec.track;
+            clip.source_in = spec.source_in;
+            clip.duration = spec.duration;
+        }
+    }
+    restore(clips, clip_id, original);
+    if let Some((partner_id, partner_original, _)) = &partner {
+        restore(clips, *partner_id, partner_original);
+    }
+    if track_placement_conflicts(clips, candidate.track, candidate.start, candidate.duration) {
+        return Err(
+            "Копия перекрывает другой клип на целевой дорожке — клип не продублирован, оригинал остался на месте."
+                .into(),
+        );
+    }
+    if let Some((_, _, partner_candidate)) = &partner {
+        if track_placement_conflicts(
+            clips,
+            partner_candidate.track,
+            partner_candidate.start,
+            partner_candidate.duration,
+        ) {
+            return Err(
+                "Копия связанного партнёра перекрывает другой клип на целевой дорожке — пара не продублирована, оригинал остался на месте."
+                    .into(),
+            );
+        }
+    }
+    let mut copy = source;
+    copy.id = *next_id;
+    copy.start = candidate.start;
+    copy.track = candidate.track;
+    copy.source_in = candidate.source_in;
+    copy.duration = candidate.duration;
+    let mut partner_copy = partner_source.map(|partner_clip| {
+        let (_, _, partner_candidate) = partner.as_ref().expect("partner source implies spec");
+        let mut copy = partner_clip;
+        copy.id = next_id.saturating_add(1);
+        copy.start = partner_candidate.start;
+        copy.track = partner_candidate.track;
+        copy.source_in = partner_candidate.source_in;
+        copy.duration = partner_candidate.duration;
+        copy
+    });
+    let mut ids = vec![copy.id];
+    if let Some(partner_clip) = &partner_copy {
+        ids.push(partner_clip.id);
+    }
+    if partner_copy.is_some() {
+        // Новая общая группа дублированной пары — id её видео-стороны
+        // (как в duplicate_clip).
+        let group = if copy.track < video_tracks {
+            copy.id
+        } else {
+            partner_copy
+                .as_ref()
+                .map(|partner_clip| partner_clip.id)
+                .unwrap_or(copy.id)
+        };
+        copy.link_group = Some(group);
+        if let Some(partner_clip) = partner_copy.as_mut() {
+            partner_clip.link_group = Some(group);
+        }
+    } else {
+        copy.link_group = None;
+    }
+    let consumed = ids.len() as u64;
+    clips.push(copy);
+    if let Some(partner_clip) = partner_copy {
+        clips.push(partner_clip);
+    }
+    *next_id = next_id.saturating_add(consumed);
+    Ok(ids)
+}
+
 /// Диапазон волны источника, видимый в клипе: source_in..source_in+duration×speed.
 fn waveform_clip_uv(clip: &Clip, media_duration: f64) -> (f32, f32) {
     if !media_duration.is_finite() || media_duration <= 0.0 {
@@ -5169,6 +5303,112 @@ impl KadrixApp {
         } else {
             "Клип продублирован сразу после оригинала.".into()
         };
+    }
+
+    /// Завершение перетаскивания с зажатым Alt в момент отпускания кнопки:
+    /// вместо перемещения оригинала создаётся его копия в целевой позиции.
+    /// Undo-снимок сделан в начале drag, поэтому новой записи истории здесь
+    /// не создаётся. Alt можно нажать уже во время перетаскивания.
+    fn finish_alt_drag_duplicate(&mut self, drag: &DragState) {
+        let spec_of = |clip: &Clip| AltDuplicateSpec {
+            start: clip.start,
+            track: clip.track,
+            source_in: clip.source_in,
+            duration: clip.duration,
+        };
+        let Some(current) = self
+            .clips
+            .iter()
+            .find(|clip| clip.id == drag.clip_id)
+            .cloned()
+        else {
+            self.clips = drag.baseline.clone();
+            return;
+        };
+        let candidate = spec_of(&current);
+        let original = AltDuplicateSpec {
+            start: drag.start,
+            track: drag.track,
+            source_in: drag.source_in,
+            duration: drag.duration,
+        };
+        let partner = drag.linked.as_ref().map(|(partner_id, snapshot)| {
+            let partner_candidate = self
+                .clips
+                .iter()
+                .find(|clip| clip.id == *partner_id)
+                .map(|clip| spec_of(clip))
+                .unwrap_or_else(|| AltDuplicateSpec {
+                    start: snapshot.start,
+                    track: snapshot.track,
+                    source_in: snapshot.source_in,
+                    duration: snapshot.duration,
+                });
+            (
+                *partner_id,
+                AltDuplicateSpec {
+                    start: snapshot.start,
+                    track: snapshot.track,
+                    source_in: snapshot.source_in,
+                    duration: snapshot.duration,
+                },
+                partner_candidate,
+            )
+        });
+        // Неоднозначная связь оригинала: отказываем, как в duplicate_clip.
+        let baseline_original = drag
+            .baseline
+            .iter()
+            .find(|clip| clip.id == drag.clip_id)
+            .cloned();
+        if let Some(baseline_clip) = baseline_original {
+            if let Some(error) = self.ambiguous_link_error_for(&baseline_clip) {
+                self.clips = drag.baseline.clone();
+                self.status = error;
+                return;
+            }
+        }
+        let mut locked_track = if self.track_locked(candidate.track) {
+            Some(candidate.track)
+        } else {
+            None
+        };
+        if locked_track.is_none() {
+            if let Some((_, _, partner_candidate)) = &partner {
+                if self.track_locked(partner_candidate.track) {
+                    locked_track = Some(partner_candidate.track);
+                }
+            }
+        }
+        if let Some(track) = locked_track {
+            self.clips = drag.baseline.clone();
+            self.status = format!(
+                "Дорожка {} заблокирована: дублирование перетаскиванием невозможно.",
+                track_label(track, self.video_tracks)
+            );
+            return;
+        }
+        match alt_drag_duplicate(
+            &mut self.clips,
+            drag.clip_id,
+            &original,
+            &candidate,
+            partner,
+            &mut self.next_id,
+            self.video_tracks,
+        ) {
+            Ok(ids) => {
+                self.selected_clip = ids.first().copied();
+                self.status = if ids.len() > 1 {
+                    "Клип вместе со связанным партнёром продублирован в новую позицию (Alt-перетаскивание); оригинал остался на месте."
+                        .into()
+                } else {
+                    "Клип продублирован в новую позицию (Alt-перетаскивание); оригинал остался на месте."
+                        .into()
+                };
+            }
+            Err(error) => self.status = error,
+        }
     }
 
     fn detach_audio(&mut self, id: u64) {
@@ -9201,7 +9441,13 @@ impl KadrixApp {
                 .iter()
                 .any(|(_, _, clip_response)| clip_response.drag_stopped())
         {
-            self.drag = None;
+            if let Some(drag) = self.drag.take() {
+                if matches!(drag.mode, DragMode::Move)
+                    && ui.ctx().input(|input| input.modifiers.alt)
+                {
+                    self.finish_alt_drag_duplicate(&drag);
+                }
+            }
             self.seek_timeline();
         }
         if let (Some(id), Some(pointer)) = (
@@ -13628,6 +13874,96 @@ mod project_tests {
         assert!(!clip_drag_is_video(Some(false), 0, 2));
         assert!(clip_drag_is_video(None, 0, 2));
         assert!(!clip_drag_is_video(None, 2, 2));
+    }
+
+    #[test]
+    fn alt_drag_duplicate_copies_pair_and_keeps_originals() {
+        let asset = import_test_asset(true, true);
+        let mut clips = added_media_clips(&asset, 0, 0.0, 0.0, 4.0, 2, 1, 10);
+        assert_eq!(clips.len(), 2);
+        let original_video = super::AltDuplicateSpec {
+            start: clips[0].start,
+            track: clips[0].track,
+            source_in: clips[0].source_in,
+            duration: clips[0].duration,
+        };
+        let original_audio = super::AltDuplicateSpec {
+            start: clips[1].start,
+            track: clips[1].track,
+            source_in: clips[1].source_in,
+            duration: clips[1].duration,
+        };
+        let mut candidate_video = original_video.clone();
+        candidate_video.start = 8.0;
+        let mut candidate_audio = original_audio.clone();
+        candidate_audio.start = 8.0;
+        // Живое перетаскивание уже сдвинуло оригиналы — alt_drag_duplicate
+        // обязан вернуть их на исходные места.
+        clips[0].start = 8.0;
+        clips[1].start = 8.0;
+        let mut next_id = 12u64;
+        let ids = super::alt_drag_duplicate(
+            &mut clips,
+            clips[0].id,
+            &original_video,
+            &candidate_video,
+            Some((clips[1].id, original_audio, candidate_audio)),
+            &mut next_id,
+            2,
+        )
+        .unwrap();
+        assert_eq!(ids, vec![12, 13]);
+        assert_eq!(next_id, 14);
+        assert_eq!(clips.len(), 4);
+        assert_eq!((clips[0].id, clips[0].start, clips[0].track), (10, 0.0, 0));
+        assert_eq!((clips[1].id, clips[1].start), (11, 0.0));
+        assert_eq!(
+            (
+                clips[2].id,
+                clips[2].start,
+                clips[2].track,
+                clips[2].link_group
+            ),
+            (12, 8.0, 0, Some(12))
+        );
+        assert_eq!(
+            (
+                clips[3].id,
+                clips[3].start,
+                clips[3].track,
+                clips[3].link_group
+            ),
+            (13, 8.0, clips[1].track, Some(12))
+        );
+    }
+
+    #[test]
+    fn alt_drag_duplicate_rejects_overlapping_copy_and_restores_original() {
+        let asset = import_test_asset(true, true);
+        let mut clips = added_media_clips(&asset, 0, 0.0, 0.0, 4.0, 2, 1, 10);
+        let original = super::AltDuplicateSpec {
+            start: clips[0].start,
+            track: clips[0].track,
+            source_in: clips[0].source_in,
+            duration: clips[0].duration,
+        };
+        let mut candidate = original.clone();
+        candidate.start = 2.0; // перекрывает оригинал после его возврата
+        clips[0].start = 2.0; // живое перетаскивание
+        let mut next_id = 12u64;
+        let result = super::alt_drag_duplicate(
+            &mut clips,
+            clips[0].id,
+            &original,
+            &candidate,
+            None,
+            &mut next_id,
+            2,
+        );
+        assert!(result.is_err());
+        assert_eq!(clips.len(), 2);
+        assert_eq!(clips[0].start, 0.0);
+        assert_eq!(next_id, 12);
     }
 
     #[test]
