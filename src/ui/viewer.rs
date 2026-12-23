@@ -340,8 +340,7 @@ impl KadrixApp {
             self.timeline_rgba = None;
         }
         let fade_explains_black = {
-            let effs =
-                media::effective_transitions(&self.clips, &self.media, self.video_tracks);
+            let effs = media::effective_transitions(&self.clips, &self.media, self.video_tracks);
             effs.iter().any(|e| {
                 e.kind == media::TransitionKind::DipBlack
                     && self.playhead >= e.window().0

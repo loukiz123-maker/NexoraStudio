@@ -4148,7 +4148,9 @@ pub fn timeline_playback_audio_args(
         }
         let volume = audible_volume(clip, tracks, master_volume);
         let in_win = audio_window.in_win.map(|(start, dur)| (start - shift, dur));
-        let out_win = audio_window.out_win.map(|(start, dur)| (start - shift, dur));
+        let out_win = audio_window
+            .out_win
+            .map(|(start, dur)| (start - shift, dur));
         let fade = audio_junction_gain_filter(in_win, out_win);
         let input_id = sources.len();
         args.push("-ss".to_owned());

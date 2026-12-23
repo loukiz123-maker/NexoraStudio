@@ -9501,7 +9501,6 @@ mod project_tests {
         assert_eq!(clip.gamma, [0.0; 3]);
     }
 
-
     #[test]
     fn master_volume_participates_in_undo_redo() {
         let mut app = linked_pair_app();
