@@ -19,14 +19,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Install rustfmt
         run: rustup component add rustfmt
-      - name: TEMP fmt diff hex
-        run: |
-          cargo fmt --all -- --check > /tmp/fmt-diff.txt 2>&1 || true
-          python3 - <<'PYEOF'
-          import pathlib
-          data = pathlib.Path("/tmp/fmt-diff.txt").read_bytes()
-          print("::error title=fmt hex::" + data.hex())
-          PYEOF
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Install native GUI build dependencies

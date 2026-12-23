@@ -2843,7 +2843,10 @@ mod tests {
             joined.contains("atempo=2.0000,atempo=2.0000"),
             "atempo chain missing: {joined}"
         );
-        assert!(joined.contains("alimiter=limit=0.89"), "limiter missing: {joined}");
+        assert!(
+            joined.contains("alimiter=limit=0.89"),
+            "limiter missing: {joined}"
+        );
     }
 
     #[test]
@@ -3242,7 +3245,9 @@ pub fn measure_timeline_loudness(
             labels.len()
         ));
     }
-    graph.push_str("[aout]alimiter=limit=0.89,loudnorm=I=-16:TP=-1.5:LRA=11:print_format=json[lnout]");
+    graph.push_str(
+        "[aout]alimiter=limit=0.89,loudnorm=I=-16:TP=-1.5:LRA=11:print_format=json[lnout]",
+    );
     args.extend([
         "-filter_complex".into(),
         graph,
