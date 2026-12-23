@@ -789,7 +789,7 @@ mod tests {
         settings.show_inspector = false;
         settings.swap_side_panels = true;
         settings.dock_layout_json = Some("{\"custom\":true}".into());
-        settings.track_height = 48.0;
+        settings.video_track_height = 48.0;
         settings.ui_scale = 1.3;
         settings.active_workspace = "Color".into();
         settings.shortcuts[0].key = "F".into();
@@ -797,7 +797,7 @@ mod tests {
         assert!(settings.show_media_panel && settings.show_inspector);
         assert!(!settings.swap_side_panels);
         assert!(settings.dock_layout_json.is_none());
-        assert_eq!(settings.track_height, 0.0);
+        assert_eq!(settings.video_track_height, 72.0);
         assert_eq!(settings.ui_scale, 1.0);
         assert_eq!(settings.active_workspace, "Color");
         assert_eq!(settings.shortcuts[0].key, "F");

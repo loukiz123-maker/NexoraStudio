@@ -50,21 +50,6 @@ jobs:
           exit "$result"
       - name: Install clippy
         run: rustup component add clippy
-      - name: TEMP clippy diagnostics
-        if: always()
-        run: |
-          cargo clippy --all-targets 2> clippy.txt || true
-          python3 - <<'PYEOF'
-          import pathlib, re
-          data = pathlib.Path("clippy.txt").read_bytes()
-          text = data.decode("utf-8", "replace")
-          text = re.sub(r"\x1b\[[0-9;]*m", "", text)
-          lines = [ln for ln in text.splitlines() if ln.startswith(("error", "warning: unused", "   -->"))]
-          hx = "\n".join(lines).encode("utf-8").hex()
-          for n, i in enumerate(range(0, min(len(hx), 90000), 1800)):
-              chunk = f"{n:03d}:" + hx[i:i+1800]
-              print(f"::error title=CLIPPYHEX{n:03d}::{chunk}")
-          PYEOF
       - name: Run clippy
         run: cargo clippy --all-targets
       - name: Run unit tests
