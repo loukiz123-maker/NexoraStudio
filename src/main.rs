@@ -600,6 +600,7 @@ fn added_media_clips(
         title: String::new(),
         title_size: 64,
         transition_in: false,
+        transition_kind: None,
         transition_duration: 0.5,
         link_group: None,
     };
@@ -2079,7 +2080,12 @@ struct KadrixApp {
     /// Ширина области таймлайна в px с прошлого кадра (для fit_zoom).
     timeline_view_width: f32,
     selected_clip: Option<u64>,
-    transition_target: Option<u64>,
+    /// Правый клип выбранного на таймлайне перехода (стык).
+    selected_transition: Option<u64>,
+    /// Вид перехода, перетаскиваемый с вкладки «Переходы».
+    transition_drag: Option<media::TransitionKind>,
+    show_transitions_tab: bool,
+    apply_all_confirm: bool,
     source_texture: Option<egui::TextureHandle>,
     timeline_texture: Option<egui::TextureHandle>,
     timeline_rgba: Option<Vec<u8>>,
@@ -2447,7 +2453,10 @@ impl Default for KadrixApp {
             pending_media_removal: None,
             timeline_view_width: 0.0,
             selected_clip: None,
-            transition_target: None,
+            selected_transition: None,
+            transition_drag: None,
+            show_transitions_tab: false,
+            apply_all_confirm: false,
             source_texture: None,
             timeline_texture: None,
             timeline_rgba: None,
@@ -2805,7 +2814,6 @@ impl eframe::App for KadrixApp {
         self.draw_menu_bar(ctx);
         self.draw_editor_settings(ctx);
         self.draw_editor_dock(ctx);
-        self.draw_transition_dialog(ctx);
         self.draw_export_overwrite_dialog(ctx);
         self.draw_missing_media_dialog(ctx);
         if ctx.input(|input| !input.raw.hovered_files.is_empty()) {
@@ -5467,6 +5475,7 @@ impl KadrixApp {
                 title: String::new(),
                 title_size: 64,
                 transition_in: false,
+                transition_kind: None,
                 transition_duration: 0.5,
                 link_group: None,
             };
@@ -5583,38 +5592,6 @@ impl KadrixApp {
         });
     }
 
-    fn preview_transition_values(&self, clip: &Clip, at: f64) -> (f64, f64, f64, f64) {
-        let has_previous = self.clips.iter().any(|previous| {
-            previous.id != clip.id
-                && previous.track == clip.track
-                && (previous.end() - clip.start).abs() <= 0.02
-        });
-        let fade_in = if clip.transition_in && has_previous {
-            clip.transition_duration.min(clip.duration * 0.5).max(0.01)
-        } else {
-            0.0
-        };
-        let fade_out = self
-            .clips
-            .iter()
-            .find(|next| {
-                next.track == clip.track
-                    && next.transition_in
-                    && (next.start - clip.end()).abs() <= 0.02
-            })
-            .map(|next| next.transition_duration.min(clip.duration * 0.5).max(0.01))
-            .unwrap_or(0.0);
-        let elapsed = (at - clip.start).max(0.0);
-        let mut gain = 1.0_f64;
-        if fade_in > 0.0 && elapsed < fade_in {
-            gain = gain.min((elapsed / fade_in).clamp(0.0, 1.0));
-        }
-        if fade_out > 0.0 && elapsed > clip.duration - fade_out {
-            gain = gain.min(((clip.duration - elapsed) / fade_out).clamp(0.0, 1.0));
-        }
-        (gain, fade_in, fade_out, elapsed)
-    }
-
     fn seek_timeline(&mut self) {
         if self.playing {
             // Воспроизведение продолжается с новой позиции: декодеры
@@ -5631,37 +5608,8 @@ impl KadrixApp {
             return;
         }
         self.active_preview = PreviewTarget::Timeline;
-        let mut layers: Vec<PreviewLayer> = self
-            .clips
-            .iter()
-            .filter(|clip| {
-                clip.track < self.video_tracks
-                    && self.playhead >= clip.start
-                    && self.playhead < clip.end()
-                    && media::video_track_visible(&self.tracks, clip.track, self.video_tracks)
-            })
-            .filter_map(|clip| {
-                let asset = self
-                    .media
-                    .iter()
-                    .find(|asset| asset.id == clip.media_id && asset.has_video)?;
-                if !asset.path.is_file() {
-                    return None;
-                }
-                let (transition_gain, fade_in, fade_out, elapsed) =
-                    self.preview_transition_values(clip, self.playhead);
-                Some(PreviewLayer {
-                    path: asset.path.clone(),
-                    source_at: preview_source_at(clip, asset.duration, self.playhead),
-                    clip: clip.clone(),
-                    transition_gain,
-                    fade_in,
-                    fade_out,
-                    elapsed,
-                })
-            })
-            .collect();
-        layers.sort_by_key(|layer| layer.clip.track);
+        let layers =
+            self.video_layers_for_range(self.playhead, self.playhead, true, false);
         if layers.is_empty() {
             self.timeline_preview_error = None;
             self.timeline_texture = None;
@@ -5726,66 +5674,153 @@ impl KadrixApp {
         });
     }
 
-    fn draw_transition_dialog(&mut self, ctx: &egui::Context) {
-        let Some(target_id) = self.transition_target else {
+    fn junction_right_ids(&self) -> Vec<u64> {
+        let mut out = Vec::new();
+        for track in 0..self.video_tracks {
+            let mut row: Vec<&Clip> = self
+                .clips
+                .iter()
+                .filter(|clip| clip.track == track)
+                .collect();
+            row.sort_by(|a, b| a.start.total_cmp(&b.start));
+            for pair in row.windows(2) {
+                let (left, right) = (pair[0], pair[1]);
+                if left.id != right.id && (left.end() - right.start).abs() <= 0.02 {
+                    out.push(right.id);
+                }
+            }
+        }
+        out
+    }
+
+    fn eff_duration_for(&self, right_id: u64) -> Option<f64> {
+        media::effective_transitions(&self.clips, &self.media, self.video_tracks)
+            .iter()
+            .find(|e| e.right_id == right_id)
+            .map(|e| e.duration)
+    }
+
+    fn transition_added_status(&self, right_id: u64, prefix: &str) -> String {
+        match self.eff_duration_for(right_id) {
+            Some(eff) => {
+                let requested = self
+                    .clips
+                    .iter()
+                    .find(|clip| clip.id == right_id)
+                    .and_then(|clip| clip.transition())
+                    .map(|t| t.duration)
+                    .unwrap_or(eff);
+                if eff + 0.001 < requested {
+                    format!("{prefix}: фактически {eff:.2} с (ограничено запасными кадрами).")
+                } else {
+                    format!("{prefix}.")
+                }
+            }
+            None => format!("{prefix}, но запасных кадров нет: переход пока не действует."),
+        }
+    }
+
+    fn apply_transition_to_junction(
+        &mut self,
+        right_id: u64,
+        kind: media::TransitionKind,
+        duration: f64,
+        remember: bool,
+    ) {
+        if remember {
+            self.remember_edit();
+        }
+        if let Some(clip) = self.clips.iter_mut().find(|clip| clip.id == right_id) {
+            clip.set_transition(Some(media::ClipTransition {
+                kind,
+                duration: duration.clamp(0.1, 2.0),
+            }));
+        }
+        self.project_dirty = true;
+        self.selected_transition = Some(right_id);
+        self.apply_all_confirm = false;
+        self.seek_timeline();
+    }
+
+    fn remove_transition_at(&mut self, right_id: u64, remember: bool) {
+        if remember {
+            self.remember_edit();
+        }
+        if let Some(clip) = self.clips.iter_mut().find(|clip| clip.id == right_id) {
+            clip.set_transition(None);
+        }
+        if self.selected_transition == Some(right_id) {
+            self.selected_transition = None;
+        }
+        self.apply_all_confirm = false;
+        self.project_dirty = true;
+        self.seek_timeline();
+    }
+
+    fn apply_transition_to_all(
+        &mut self,
+        kind: media::TransitionKind,
+        duration: f64,
+    ) -> usize {
+        let targets = self.junction_right_ids();
+        if targets.is_empty() {
+            return 0;
+        }
+        self.remember_edit();
+        for right_id in &targets {
+            if let Some(clip) = self.clips.iter_mut().find(|clip| clip.id == *right_id) {
+                clip.set_transition(Some(media::ClipTransition {
+                    kind,
+                    duration: duration.clamp(0.1, 2.0),
+                }));
+            }
+        }
+        self.project_dirty = true;
+        self.apply_all_confirm = false;
+        self.seek_timeline();
+        targets.len()
+    }
+
+    fn apply_transition_kind(&mut self, kind: media::TransitionKind) {
+        let target = self
+            .selected_transition
+            .filter(|id| self.clips.iter().any(|clip| clip.id == id))
+            .or_else(|| {
+                let selected = self.selected_clip?;
+                self.junction_right_ids()
+                    .contains(&selected)
+                    .then_some(selected)
+            });
+        let Some(right_id) = target else {
+            self.status = "Сначала выберите стык на таймлайне или клип после стыка.".into();
             return;
         };
-        let Some(next) = self.clips.iter().find(|clip| clip.id == target_id).cloned() else {
-            self.transition_target = None;
-            return;
-        };
-        let previous = self
+        let duration = self
             .clips
             .iter()
-            .filter(|clip| clip.track == next.track && (clip.end() - next.start).abs() <= 0.02)
-            .max_by(|left, right| left.start.total_cmp(&right.start))
-            .cloned();
-        let Some(previous) = previous else {
-            self.transition_target = None;
-            return;
+            .find(|clip| clip.id == right_id)
+            .and_then(|clip| clip.transition())
+            .map(|t| t.duration)
+            .unwrap_or(0.5);
+        self.apply_transition_to_junction(right_id, kind, duration, true);
+        self.status = self.transition_added_status(right_id, "Переход применён");
+    }
+
+    fn delete_selected_transition(&mut self) -> bool {
+        let Some(right_id) = self.selected_transition else {
+            return false;
         };
-        let max_duration = (previous.duration.min(next.duration) * 0.5).clamp(0.05, 2.0);
-        let mut duration = next.transition_duration.clamp(0.05, max_duration);
-        let mut open = true;
-        let mut action: Option<bool> = None;
-        let mut close_clicked = false;
-        egui::Window::new("Переход между клипами")
-            .id(egui::Id::new("clip-transition-dialog"))
-            .collapsible(false).resizable(false).open(&mut open)
-            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-            .show(ctx, |ui| {
-                ui.set_min_width(300.0);
-                ui.label("Затемнение через чёрный цвет");
-                ui.label(egui::RichText::new("Изображение и звук V1 плавно гаснут и проявляются на стыке.").color(Color32::from_gray(165)));
-                ui.add(egui::Slider::new(&mut duration, 0.05..=max_duration).text("Длительность, сек"));
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    if ui.button(if next.transition_in { "Обновить" } else { "Добавить переход" }).clicked() { action = Some(true); }
-                    if next.transition_in && ui.button("Убрать").clicked() { action = Some(false); }
-                    if ui.button("Закрыть").clicked() { close_clicked = true; }
-                });
-                ui.label(egui::RichText::new("Эффект сохраняется в проекте и применяется в предпросмотре и при экспорте MP4.").size(10.0).color(Color32::from_gray(145)));
-            });
-        if close_clicked {
-            open = false;
+        let has = self
+            .clips
+            .iter()
+            .any(|clip| clip.id == right_id && clip.transition().is_some());
+        if !has {
+            self.selected_transition = None;
+            return false;
         }
-        if let Some(enabled) = action {
-            self.remember_edit();
-            if let Some(clip) = self.clips.iter_mut().find(|clip| clip.id == target_id) {
-                clip.transition_in = enabled;
-                clip.transition_duration = duration;
-            }
-            self.project_dirty = true;
-            self.status = if enabled {
-                "Переход добавлен.".into()
-            } else {
-                "Переход удалён.".into()
-            };
-            self.seek_timeline();
-            self.transition_target = None;
-        } else if !open {
-            self.transition_target = None;
-        }
+        self.remove_transition_at(right_id, true);
+        self.status = "Переход удалён.".into();
+        true
     }
 
     fn draw_missing_media_dialog(&mut self, ctx: &egui::Context) {
@@ -6397,7 +6432,6 @@ impl KadrixApp {
         let modal_open = self.create_project_open
             || self.rename_project.is_some()
             || self.delete_project.is_some()
-            || self.transition_target.is_some()
             || self.export_choosing
             || self.pending_export_path.is_some()
             || self.project_load_error.is_some()
@@ -6478,7 +6512,9 @@ impl KadrixApp {
         if self.shortcut_pressed(ctx, "ripple_delete") {
             self.ripple_delete_selected();
         } else if self.shortcut_pressed(ctx, "delete_clip") {
-            self.delete_selected();
+            if !self.delete_selected_transition() {
+                self.delete_selected();
+            }
         }
         if self.shortcut_pressed(ctx, "trim_start") {
             self.ripple_trim_start();
@@ -7198,7 +7234,7 @@ impl KadrixApp {
 
     fn playback_clip_signatures(&self, at: f64) -> (Vec<u64>, Vec<u64>, Vec<(u64, u32, u32)>) {
         let active = self.active_playback_clips(at);
-        let video_ids = active
+        let mut video_ids: Vec<u64> = active
             .iter()
             .filter(|clip| {
                 clip.track < self.video_tracks
@@ -7210,6 +7246,19 @@ impl KadrixApp {
             })
             .map(|clip| clip.id)
             .collect();
+        for e in media::effective_transitions(&self.clips, &self.media, self.video_tracks) {
+            let (w0, w1) = e.window();
+            if at >= w0
+                && at < w1
+                && media::video_track_visible(&self.tracks, e.track, self.video_tracks)
+            {
+                for id in [e.left_id, e.right_id] {
+                    if !video_ids.contains(&id) {
+                        video_ids.push(id);
+                    }
+                }
+            }
+        }
         let audible = |clip: &Clip| {
             media::audible_volume(clip, &self.tracks, self.master_volume) > 0.0001
                 && media::track_audio_audible(&self.tracks, clip.track, self.video_tracks)
@@ -7238,35 +7287,106 @@ impl KadrixApp {
         (video_ids, audio_ids, audio_volumes)
     }
 
-    fn active_video_layers(&self, at: f64) -> Vec<PreviewLayer> {
-        let mut layers: Vec<PreviewLayer> = self
-            .clips
-            .iter()
-            .filter(|clip| {
-                clip.track < self.video_tracks
-                    && at >= clip.start
-                    && at < clip.end()
-                    && media::video_track_visible(&self.tracks, clip.track, self.video_tracks)
-            })
-            .filter_map(|clip| {
-                let asset = self.media.iter().find(|asset| {
-                    asset.id == clip.media_id && asset.has_video && asset.path.is_file()
-                })?;
-                let (transition_gain, fade_in, fade_out, elapsed) =
-                    self.preview_transition_values(clip, at);
-                Some(PreviewLayer {
-                    path: self.preview_path_for(asset),
-                    source_at: preview_source_at(clip, asset.duration, at),
-                    clip: clip.clone(),
-                    transition_gain,
-                    fade_in,
-                    fade_out,
-                    elapsed,
+    fn video_layers_for_range(
+        &self,
+        seg_start: f64,
+        seg_end: f64,
+        instant: bool,
+        proxy: bool,
+    ) -> Vec<PreviewLayer> {
+        let effs = media::effective_transitions(&self.clips, &self.media, self.video_tracks);
+        let mut layers: Vec<PreviewLayer> = Vec::new();
+        for clip in &self.clips {
+            if clip.track >= self.video_tracks
+                || !media::video_track_visible(&self.tracks, clip.track, self.video_tracks)
+            {
+                continue;
+            }
+            let Some(asset) = self.media.iter().find(|asset| {
+                asset.id == clip.media_id && asset.has_video && asset.path.is_file()
+            }) else {
+                continue;
+            };
+            let nominal = if instant {
+                seg_start >= clip.start && seg_start < clip.end()
+            } else {
+                clip.start < seg_end && clip.end() > seg_start
+            };
+            let eff_in = effs.iter().find(|e| e.right_id == clip.id).copied();
+            let eff_out = effs.iter().find(|e| e.left_id == clip.id).copied();
+            let in_window = eff_in.map_or(false, |e| {
+                let (w0, w1) = e.window();
+                if instant {
+                    seg_start >= w0 && seg_start < w1
+                } else {
+                    w0 < seg_end && w1 > seg_start
+                }
+            });
+            let out_window = eff_out.map_or(false, |e| {
+                let (w0, w1) = e.window();
+                if instant {
+                    seg_start >= w0 && seg_start < w1
+                } else {
+                    w0 < seg_end && w1 > seg_start
+                }
+            });
+            if !nominal && !in_window && !out_window {
+                continue;
+            }
+            let blend_in = if in_window {
+                eff_in.map(|e| {
+                    let (w0, _) = e.window();
+                    media::LayerBlend {
+                        kind: e.kind,
+                        progress: ((seg_start - w0) / e.duration.max(0.001)).clamp(0.0, 1.0),
+                        offset: w0 - seg_start,
+                        duration: e.duration,
+                    }
                 })
-            })
-            .collect();
-        layers.sort_by_key(|layer| layer.clip.track);
+            } else {
+                None
+            };
+            let blend_out = if out_window {
+                eff_out.map(|e| {
+                    let (w0, _) = e.window();
+                    media::LayerBlend {
+                        kind: e.kind,
+                        progress: ((seg_start - w0) / e.duration.max(0.001)).clamp(0.0, 1.0),
+                        offset: w0 - seg_start,
+                        duration: e.duration,
+                    }
+                })
+            } else {
+                None
+            };
+            layers.push(PreviewLayer {
+                path: if proxy {
+                    self.preview_path_for(asset)
+                } else {
+                    asset.path.clone()
+                },
+                source_at: preview_source_at(clip, asset.duration, seg_start),
+                clip: clip.clone(),
+                transition_gain: 1.0,
+                fade_in: 0.0,
+                fade_out: 0.0,
+                elapsed: seg_start - clip.start,
+                blend_in,
+                blend_out,
+            });
+        }
+        layers.sort_by(|a, b| {
+            a.clip
+                .track
+                .cmp(&b.clip.track)
+                .then_with(|| a.clip.start.total_cmp(&b.clip.start))
+        });
         layers
+    }
+
+    fn active_video_layers(&self, seg_start: f64) -> Vec<PreviewLayer> {
+        let seg_end = self.next_video_boundary(seg_start);
+        self.video_layers_for_range(seg_start, seg_end, false, true)
     }
 
     fn start_playback_for_cursor(&mut self) {
@@ -7331,13 +7451,25 @@ impl KadrixApp {
     }
 
     fn next_video_boundary(&self, from: f64) -> f64 {
-        self.clips
-            .iter()
-            .filter(|clip| clip.track < self.video_tracks)
-            .flat_map(|clip| [clip.start, clip.end()])
-            .filter(|time| *time > from + 0.0001)
-            .min_by(f64::total_cmp)
-            .unwrap_or_else(|| self.timeline_duration())
+        let mut best = self.timeline_duration();
+        for clip in &self.clips {
+            if clip.track < self.video_tracks {
+                for time in [clip.start, clip.end()] {
+                    if time > from + 0.0001 && time < best {
+                        best = time;
+                    }
+                }
+            }
+        }
+        for e in media::effective_transitions(&self.clips, &self.media, self.video_tracks) {
+            let (w0, w1) = e.window();
+            for time in [w0, w1] {
+                if time > from + 0.0001 && time < best {
+                    best = time;
+                }
+            }
+        }
+        best
     }
 
     fn clear_next_playback(&mut self) {
@@ -8843,6 +8975,7 @@ mod project_tests {
             title: String::new(),
             title_size: 64,
             transition_in: false,
+            transition_kind: None,
             transition_duration: 0.5,
             link_group: None,
         };
@@ -8922,6 +9055,7 @@ mod project_tests {
             title: String::new(),
             title_size: 64,
             transition_in: true,
+            transition_kind: None,
             transition_duration: 0.75,
             link_group: None,
         };
@@ -8971,6 +9105,13 @@ mod project_tests {
         assert!(reloaded.tracks[1].muted && reloaded.tracks[1].solo);
         assert!(reloaded.use_proxies);
         assert_eq!(reloaded.clips[0].transition_duration, 0.75);
+        assert_eq!(
+            reloaded.clips[0].transition(),
+            Some(super::media::ClipTransition {
+                kind: super::media::TransitionKind::DipBlack,
+                duration: 0.75,
+            })
+        );
     }
 
     #[test]
@@ -9298,6 +9439,7 @@ mod project_tests {
             title: String::new(),
             title_size: 64,
             transition_in: false,
+            transition_kind: None,
             transition_duration: 0.0,
             link_group: None,
         };
@@ -9346,6 +9488,7 @@ mod project_tests {
             title: String::new(),
             title_size: 64,
             transition_in: false,
+            transition_kind: None,
             transition_duration: 0.0,
             link_group: None,
         };
@@ -9444,6 +9587,7 @@ mod project_tests {
             title: String::new(),
             title_size: 64,
             transition_in: false,
+            transition_kind: None,
             transition_duration: 0.5,
             link_group: None,
         };
@@ -9531,7 +9675,8 @@ mod project_tests {
             gain: [0.0; 3],
             title: String::new(),
             title_size: 64,
-            transition_in: true,
+            transition_in: false,
+            transition_kind: None,
             transition_duration: 0.5,
             link_group: None,
         }
@@ -11264,6 +11409,59 @@ mod project_tests {
     }
 
     #[test]
+    fn apply_transition_to_all_covers_every_junction_and_undoes() {
+        let mut app = linked_pair_app();
+        let mut second = app.clips[0].clone();
+        second.id = 20;
+        second.start = 4.0;
+        second.duration = 2.0;
+        second.link_group = None;
+        let mut third = second.clone();
+        third.id = 21;
+        third.start = 6.0;
+        app.clips.push(second);
+        app.clips.push(third);
+        assert_eq!(app.junction_right_ids(), vec![20, 21]);
+        let count = app.apply_transition_to_all(super::media::TransitionKind::Crossfade, 1.0);
+        assert_eq!(count, 2);
+        for id in [20, 21] {
+            let clip = app.clips.iter().find(|clip| clip.id == id).unwrap();
+            assert_eq!(
+                clip.transition(),
+                Some(super::media::ClipTransition {
+                    kind: super::media::TransitionKind::Crossfade,
+                    duration: 1.0,
+                })
+            );
+        }
+        app.undo();
+        for id in [20, 21] {
+            let clip = app.clips.iter().find(|clip| clip.id == id).unwrap();
+            assert_eq!(clip.transition(), None);
+        }
+    }
+
+    #[test]
+    fn delete_selected_transition_keeps_clip_and_undoes() {
+        let mut app = linked_pair_app();
+        let mut follower = app.clips[0].clone();
+        follower.id = 20;
+        follower.start = 4.0;
+        follower.duration = 2.0;
+        follower.link_group = None;
+        app.clips.push(follower);
+        app.apply_transition_to_junction(20, super::media::TransitionKind::DipWhite, 0.8, true);
+        app.selected_transition = Some(20);
+        assert!(app.delete_selected_transition());
+        let clip = app.clips.iter().find(|clip| clip.id == 20).expect("clip stays");
+        assert_eq!(clip.transition(), None);
+        assert_eq!(app.selected_transition, None);
+        app.undo();
+        let clip = app.clips.iter().find(|clip| clip.id == 20).unwrap();
+        assert_eq!(clip.transition().map(|t| t.kind), Some(super::media::TransitionKind::DipWhite));
+    }
+
+    #[test]
     fn audio_log_is_capped_and_keeps_latest() {
         let mut queue = std::collections::VecDeque::new();
         for i in 0..600 {
@@ -11325,6 +11523,7 @@ mod project_tests {
             title: String::new(),
             title_size: 64,
             transition_in: false,
+            transition_kind: None,
             transition_duration: 0.5,
             link_group: None,
         }

@@ -48,6 +48,7 @@ impl KadrixApp {
                 .min_size(Vec2::new(0.0, 28.0));
             if ui.add(library).clicked() {
                 self.browser_tab = false;
+                self.show_transitions_tab = false;
             }
             let explorer = egui::Button::new(format!("{} Проводник", icons::FOLDER))
                 .fill(if self.browser_tab {
@@ -58,8 +59,23 @@ impl KadrixApp {
                 .min_size(Vec2::new(0.0, 28.0));
             if ui.add(explorer).clicked() {
                 self.browser_tab = true;
+                self.show_transitions_tab = false;
+            }
+            let transitions_btn = egui::Button::new("Переходы")
+                .fill(if self.show_transitions_tab {
+                    theme::ACCENT
+                } else {
+                    Color32::TRANSPARENT
+                })
+                .min_size(Vec2::new(0.0, 28.0));
+            if ui.add(transitions_btn).clicked() {
+                self.show_transitions_tab = !self.show_transitions_tab;
             }
         });
+        if self.show_transitions_tab {
+            self.draw_transitions_tab(ui);
+            return;
+        }
         if !self.browser_tab {
             egui::ComboBox::from_id_salt("material-category")
                 .selected_text(self.material_category.label())
@@ -782,17 +798,199 @@ impl KadrixApp {
                 .map(|next| next.id)
         });
         if let Some(next_id) = next_clip {
-            if ui.button("Настроить затемнение на стыке V1…").clicked()
-            {
-                self.transition_target = Some(next_id);
+            if ui.button("Настроить переход на стыке V1…").clicked() {
+                self.selected_clip = Some(next_id);
+                self.selected_transition = Some(next_id);
             }
         } else {
-            ui.label("Для перехода «затемнение через чёрный» выберите клип V1 перед стыком и нажмите + на таймлайне.");
+            ui.label("Переход настраивается на стыке клипов: выберите стык на таймлайне или откройте вкладку «Переходы».");
         }
-        ui.label(
-            egui::RichText::new("Сейчас поддерживается только этот переход на соседних клипах V1.")
-                .size(12.0)
-                .color(theme::TEXT_SECONDARY),
-        );
     }
+}
+
+impl KadrixApp {
+    fn draw_transitions_tab(&mut self, ui: &mut egui::Ui) {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(50));
+        ui.label(
+            egui::RichText::new(
+                "Перетащите переход на стык клипов на таймлайне или нажмите на плитку, чтобы применить к выбранному стыку.",
+            )
+            .size(12.0)
+            .color(theme::TEXT_SECONDARY),
+        );
+        ui.add_space(4.0);
+        let time = ui.ctx().input(|input| input.time);
+        let phase = (time * 0.35) % 1.0;
+        let progress = if phase < 0.5 {
+            phase * 2.0
+        } else {
+            2.0 - phase * 2.0
+        };
+        let tile_w = ((ui.available_width() - 6.0) / 2.0).max(80.0);
+        for pair in crate::media::TransitionKind::ALL.chunks(2) {
+            ui.horizontal(|ui| {
+                for &kind in pair {
+                    let (tile, response) =
+                        ui.allocate_exact_size(Vec2::new(tile_w, 74.0), Sense::click_and_drag());
+                    let bg = if response.hovered() || response.dragged() {
+                        theme::CARD_SELECTED
+                    } else {
+                        theme::BG_RAISED
+                    };
+                    ui.painter().rect_filled(tile, 5.0, bg);
+                    let inner = Rect::from_min_size(
+                        tile.min + Vec2::new(8.0, 8.0),
+                        Vec2::new(tile_w - 16.0, 38.0),
+                    );
+                    paint_transition_tile(ui.painter(), inner, kind, progress);
+                    ui.painter().text(
+                        Pos2::new(tile.center().x, tile.bottom() - 11.0),
+                        Align2::CENTER_CENTER,
+                        kind.ru_name(),
+                        FontId::proportional(12.0),
+                        theme::TEXT_PRIMARY,
+                    );
+                    if response.drag_started() {
+                        self.transition_drag = Some(kind);
+                    }
+                    if response.clicked() {
+                        self.apply_transition_kind(kind);
+                    }
+                    if response.dragged() {
+                        if let Some(ptr) = response.interact_pointer_pos() {
+                            let ghost = Rect::from_min_size(
+                                ptr - Vec2::new(50.0, 12.0),
+                                Vec2::new(140.0, 24.0),
+                            );
+                            let layer = ui.ctx().layer_painter(egui::LayerId::new(
+                                egui::Order::Foreground,
+                                ui.id().with(("transition-drag-ghost", kind as u8)),
+                            ));
+                            layer.rect_filled(ghost, 4.0, Color32::from_black_alpha(165));
+                            layer.text(
+                                ghost.center(),
+                                Align2::CENTER_CENTER,
+                                kind.ru_name(),
+                                FontId::proportional(12.0),
+                                Color32::WHITE,
+                            );
+                        }
+                    }
+                    ui.add_space(6.0);
+                }
+            });
+            ui.add_space(6.0);
+        }
+    }
+}
+
+fn paint_transition_tile(
+    painter: &egui::Painter,
+    rect: Rect,
+    kind: crate::media::TransitionKind,
+    p: f64,
+) {
+    use crate::media::TransitionKind as Tk;
+    let a = Color32::from_rgb(66, 104, 156);
+    let b = Color32::from_rgb(206, 122, 62);
+    let mix = |from: Color32, to: Color32, t: f64| -> Color32 {
+        let t = t.clamp(0.0, 1.0);
+        let channel = |x: u8, y: u8| (x as f64 + (y as f64 - x as f64) * t).round() as u8;
+        Color32::from_rgb(
+            channel(from.r(), to.r()),
+            channel(from.g(), to.g()),
+            channel(from.b(), to.b()),
+        )
+    };
+    let clipped = painter.with_clip_rect(rect);
+    let w = rect.width();
+    let h = rect.height();
+    match kind {
+        Tk::Crossfade => {
+            clipped.rect_filled(rect, 3.0, a);
+            clipped.rect_filled(
+                rect,
+                3.0,
+                Color32::from_rgba_unmultiplied(
+                    b.r(),
+                    b.g(),
+                    b.b(),
+                    (p.clamp(0.0, 1.0) * 255.0) as u8,
+                ),
+            );
+        }
+        Tk::DipBlack => {
+            let col = if p < 0.5 {
+                mix(Color32::BLACK, a, 1.0 - 2.0 * p)
+            } else {
+                mix(Color32::BLACK, b, 2.0 * p - 1.0)
+            };
+            clipped.rect_filled(rect, 3.0, col);
+        }
+        Tk::DipWhite => {
+            let col = if p < 0.5 {
+                mix(a, Color32::WHITE, 2.0 * p)
+            } else {
+                mix(Color32::WHITE, b, 2.0 * p - 1.0)
+            };
+            clipped.rect_filled(rect, 3.0, col);
+        }
+        Tk::WipeLeft => {
+            clipped.rect_filled(rect, 3.0, a);
+            let bw = w * p as f32;
+            clipped.rect_filled(
+                Rect::from_min_size(Pos2::new(rect.right() - bw, rect.top()), Vec2::new(bw, h)),
+                0.0,
+                b,
+            );
+        }
+        Tk::WipeRight => {
+            clipped.rect_filled(rect, 3.0, a);
+            let bw = w * p as f32;
+            clipped.rect_filled(Rect::from_min_size(rect.min, Vec2::new(bw, h)), 0.0, b);
+        }
+        Tk::SlideLeft => {
+            clipped.rect_filled(
+                Rect::from_min_size(
+                    Pos2::new(rect.left() - w * p as f32, rect.top()),
+                    Vec2::new(w, h),
+                ),
+                0.0,
+                a,
+            );
+            clipped.rect_filled(
+                Rect::from_min_size(
+                    Pos2::new(rect.left() + w * (1.0 - p) as f32, rect.top()),
+                    Vec2::new(w, h),
+                ),
+                0.0,
+                b,
+            );
+        }
+        Tk::SlideRight => {
+            clipped.rect_filled(
+                Rect::from_min_size(
+                    Pos2::new(rect.left() + w * p as f32, rect.top()),
+                    Vec2::new(w, h),
+                ),
+                0.0,
+                a,
+            );
+            clipped.rect_filled(
+                Rect::from_min_size(
+                    Pos2::new(rect.left() - w * (1.0 - p) as f32, rect.top()),
+                    Vec2::new(w, h),
+                ),
+                0.0,
+                b,
+            );
+        }
+    }
+    clipped.rect_stroke(
+        rect,
+        3.0,
+        Stroke::new(1.0, theme::BORDER),
+        egui::StrokeKind::Inside,
+    );
 }

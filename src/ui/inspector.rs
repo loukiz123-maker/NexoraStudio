@@ -45,6 +45,7 @@ impl KadrixApp {
                 ),
             );
         }
+        self.draw_transition_section(ui);
         let asset = self
             .media
             .iter()
@@ -228,6 +229,133 @@ impl KadrixApp {
             self.remember_edit_coalesced();
             set(&mut self.clips[index], value as f64);
             self.seek_timeline();
+        }
+    }
+
+    fn draw_transition_section(&mut self, ui: &mut egui::Ui) {
+        let right_id = self
+            .selected_transition
+            .filter(|id| self.clips.iter().any(|clip| clip.id == id))
+            .or_else(|| {
+                let selected = self.selected_clip?;
+                (self
+                    .clips
+                    .iter()
+                    .any(|clip| clip.id == selected && clip.transition().is_some())
+                    || self.junction_right_ids().contains(&selected))
+                .then_some(selected)
+            })
+            .or_else(|| {
+                let selected = self.selected_clip?;
+                let (selected_end, track) = self
+                    .clips
+                    .iter()
+                    .find(|clip| clip.id == selected)
+                    .map(|clip| (clip.end(), clip.track))?;
+                self.clips
+                    .iter()
+                    .find(|clip| {
+                        clip.track == track && (clip.start - selected_end).abs() <= 0.02
+                    })
+                    .map(|clip| clip.id)
+            });
+        let Some(right_id) = right_id else {
+            return;
+        };
+        let Some(right_clip) = self
+            .clips
+            .iter()
+            .find(|clip| clip.id == right_id)
+            .cloned()
+        else {
+            return;
+        };
+        let locked = self.track_locked(right_clip.track);
+        ui.separator();
+        ui.label(egui::RichText::new("Переход на стыке").strong());
+        let current = right_clip.transition();
+        let mut kind = current
+            .map(|t| t.kind)
+            .unwrap_or(crate::media::TransitionKind::Crossfade);
+        let mut duration = current.map(|t| t.duration).unwrap_or(0.5);
+        ui.add_enabled_ui(!locked, |ui| {
+            let mut apply_kind: Option<crate::media::TransitionKind> = None;
+            egui::ComboBox::from_id_salt("transition-kind")
+                .selected_text(kind.ru_name())
+                .width(ui.available_width())
+                .show_ui(ui, |ui| {
+                    for k in crate::media::TransitionKind::ALL {
+                        if ui.selectable_value(&mut kind, k, k.ru_name()).clicked() {
+                            apply_kind = Some(k);
+                        }
+                    }
+                });
+            if let Some(k) = apply_kind {
+                self.apply_transition_to_junction(right_id, k, duration, true);
+                self.status = self.transition_added_status(right_id, "Переход применён");
+                return;
+            }
+            if ui
+                .add(egui::Slider::new(&mut duration, 0.1..=2.0).text("Длительность, сек"))
+                .changed()
+            {
+                self.remember_edit_coalesced();
+                if let Some(clip) = self.clips.iter_mut().find(|clip| clip.id == right_id) {
+                    clip.set_transition(Some(crate::media::ClipTransition {
+                        kind,
+                        duration,
+                    }));
+                }
+                self.project_dirty = true;
+                self.seek_timeline();
+            }
+            if let Some(eff) = self.eff_duration_for(right_id) {
+                if (eff - duration).abs() > 0.001 {
+                    ui.label(
+                        egui::RichText::new(format!("Фактическая длительность: {eff:.2} с"))
+                            .size(12.0)
+                            .color(theme::TEXT_SECONDARY),
+                    );
+                }
+            } else if current.is_some() {
+                ui.label(
+                    egui::RichText::new("Запасных кадров на стыке нет: переход не действует")
+                        .size(12.0)
+                        .color(theme::TEXT_SECONDARY),
+                );
+            }
+            if current.is_some() && ui.button("Удалить переход").clicked() {
+                self.remove_transition_at(right_id, true);
+                self.status = "Переход удалён.".into();
+                return;
+            }
+            if !self.apply_all_confirm {
+                if ui.button("Применить ко всем стыкам").clicked() {
+                    self.apply_all_confirm = true;
+                }
+            } else {
+                ui.label("Применить этот переход ко всем стыкам?");
+                ui.horizontal(|ui| {
+                    if ui.button("Да").clicked() {
+                        let count = self.apply_transition_to_all(kind, duration);
+                        self.status = if count > 0 {
+                            format!("Переход применён к стыкам: {count}.")
+                        } else {
+                            "Стыков для перехода не найдено.".into()
+                        };
+                    }
+                    if ui.button("Нет").clicked() {
+                        self.apply_all_confirm = false;
+                    }
+                });
+            }
+        });
+        if locked {
+            ui.label(
+                egui::RichText::new("Дорожка заблокирована: переход изменить нельзя")
+                    .size(12.0)
+                    .color(theme::TEXT_SECONDARY),
+            );
         }
     }
 

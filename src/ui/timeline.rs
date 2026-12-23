@@ -931,6 +931,12 @@ impl KadrixApp {
                     clip_action = Some((clip.id, 5));
                     ui.close_menu();
                 }
+                if clip.transition().is_some()
+                    && ui.button(format!("{} Убрать переход", icons::LINK_BREAK)).clicked()
+                {
+                    clip_action = Some((clip.id, 12));
+                    ui.close_menu();
+                }
                 if ui.button(format!("{} Дублировать", icons::COPY)).clicked() {
                     clip_action = Some((clip.id, 3));
                     ui.close_menu();
@@ -997,48 +1003,128 @@ impl KadrixApp {
         for (media_id, path, duration, source_at) in timeline_thumbnail_requests {
             self.request_timeline_thumbnail(media_id, path, duration, source_at);
         }
-        let mut open_transition: Option<u64> = None;
-        let mut adjacent_video_clips: Vec<&Clip> = self
-            .clips
-            .iter()
-            .filter(|clip| {
-                clip.track == 0
-                    && self
-                        .media
-                        .iter()
-                        .any(|asset| asset.id == clip.media_id && asset.has_video)
-            })
-            .collect();
-        adjacent_video_clips.sort_by(|left, right| left.start.total_cmp(&right.start));
-        for pair in adjacent_video_clips.windows(2) {
-            let (left_clip, right_clip) = (pair[0], pair[1]);
-            if (left_clip.end() - right_clip.start).abs() > 0.02 {
-                continue;
-            }
-            let x = left + ((right_clip.start - self.timeline_offset) as f32 * pps);
-            if x < rect.left() || x > rect.right() {
-                continue;
-            }
-            let y = rect.top() + lane_tops.first().copied().unwrap_or(ruler_h) + video_lane_h * 0.5;
-            let button_rect = Rect::from_center_size(Pos2::new(x, y), Vec2::splat(28.0));
-            let label = if right_clip.transition_in {
-                icons::CHECK
-            } else {
-                icons::PLUS
-            };
-            let button = ui.put(button_rect, egui::Button::new(label)).on_hover_text(
-                if right_clip.transition_in {
-                    "Изменить переход"
+        // Квадраты стыков: заполненный — переход есть, серый — нет. Клик
+        // выбирает переход (или добавляет «Смешивание»); перетаскивание
+        // плитки с вкладки «Переходы» применяет её вид к стыку.
+        let pointer_pos = ui.ctx().input(|input| input.pointer.hover_pos());
+        let pointer_released = ui.ctx().input(|input| input.pointer.primary_released());
+        let mut drop_target: Option<u64> = None;
+        let mut square_click: Option<u64> = None;
+        for track in 0..self.video_tracks {
+            let lane_top = lane_tops.get(track).copied().unwrap_or(ruler_h);
+            let lane_h = lane_h_at(track);
+            let mut row: Vec<&Clip> = self
+                .clips
+                .iter()
+                .filter(|clip| {
+                    clip.track == track
+                        && self
+                            .media
+                            .iter()
+                            .any(|asset| asset.id == clip.media_id && asset.has_video)
+                })
+                .collect();
+            row.sort_by(|a, b| a.start.total_cmp(&b.start));
+            for pair in row.windows(2) {
+                let (left_clip, right_clip) = (pair[0], pair[1]);
+                if left_clip.id == right_clip.id
+                    || (left_clip.end() - right_clip.start).abs() > 0.02
+                {
+                    continue;
+                }
+                let x = left + ((right_clip.start - self.timeline_offset) as f32 * pps);
+                if x < left || x > rect.right() {
+                    continue;
+                }
+                let y = rect.top() + lane_top + lane_h * 0.5;
+                let has_transition = right_clip.transition().is_some();
+                let is_selected = self.selected_transition == Some(right_clip.id);
+                let hovered_for_drop = self.transition_drag.is_some()
+                    && pointer_pos.map_or(false, |pos| {
+                        (pos.x - x).abs() <= 26.0
+                            && pos.y >= rect.top() + lane_top
+                            && pos.y <= rect.top() + lane_top + lane_h
+                    });
+                if hovered_for_drop {
+                    drop_target = Some(right_clip.id);
+                }
+                let size = if hovered_for_drop {
+                    17.0
+                } else if is_selected {
+                    14.0
                 } else {
-                    "Добавить переход между клипами"
-                },
-            );
-            if button.clicked() {
-                open_transition = Some(right_clip.id);
+                    11.0
+                };
+                let square = Rect::from_center_size(Pos2::new(x, y), Vec2::splat(size));
+                let response = ui.interact(
+                    square,
+                    ui.id().with(("junction-square", right_clip.id)),
+                    Sense::click(),
+                );
+                let fill = if hovered_for_drop || is_selected || has_transition {
+                    theme::ACCENT
+                } else {
+                    Color32::from_gray(90)
+                };
+                painter.rect_filled(square, 2.0, fill);
+                painter.rect_stroke(
+                    square.shrink(1.5),
+                    1.0,
+                    Stroke::new(1.0, Color32::from_white_alpha(170)),
+                    egui::StrokeKind::Inside,
+                );
+                let tip = if has_transition {
+                    format!(
+                        "Переход «{}». Нажмите, чтобы настроить",
+                        right_clip
+                            .transition()
+                            .map(|t| t.kind.ru_name())
+                            .unwrap_or("")
+                    )
+                } else {
+                    "Стык клипов. Перетащите сюда переход или нажмите, чтобы добавить".to_owned()
+                };
+                if response.clicked() {
+                    square_click = Some(right_clip.id);
+                }
+                let _ = response.on_hover_text(tip);
             }
         }
-        if let Some(target) = open_transition {
-            self.transition_target = Some(target);
+        if self.transition_drag.is_some() && pointer_released {
+            if let Some(right_id) = drop_target {
+                if let Some(kind) = self.transition_drag.take() {
+                    let duration = self
+                        .clips
+                        .iter()
+                        .find(|clip| clip.id == right_id)
+                        .and_then(|clip| clip.transition())
+                        .map(|t| t.duration)
+                        .unwrap_or(0.5);
+                    self.apply_transition_to_junction(right_id, kind, duration, true);
+                    self.status = self.transition_added_status(right_id, "Переход применён");
+                }
+            } else {
+                self.transition_drag = None;
+            }
+        }
+        if let Some(right_id) = square_click {
+            self.selected_clip = Some(right_id);
+            if self
+                .clips
+                .iter()
+                .any(|clip| clip.id == right_id && clip.transition().is_some())
+            {
+                self.selected_transition = Some(right_id);
+                self.apply_all_confirm = false;
+            } else {
+                self.apply_transition_to_junction(
+                    right_id,
+                    crate::media::TransitionKind::Crossfade,
+                    0.5,
+                    true,
+                );
+                self.status = self.transition_added_status(right_id, "Переход добавлен");
+            }
         }
         if let Some((id, action)) = clip_action {
             self.selected_clip = Some(id);
@@ -1058,6 +1144,10 @@ impl KadrixApp {
                 4 => self.split_selected(),
                 5 => self.ripple_delete_selected(),
                 6 => self.delete_selected(),
+                12 => {
+                    self.remove_transition_at(id, true);
+                    self.status = "Переход удалён.".into();
+                }
                 7 => {
                     if let Some(path) = self
                         .clips

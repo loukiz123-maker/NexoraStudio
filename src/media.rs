@@ -246,6 +246,75 @@ impl EffectPreset {
     }
 }
 
+/// Вид перехода на стыке двух соседних видеоклипов. Имена для ffmpeg
+/// `xfade`: превью (композит и декодер сегмента) и экспорт повторяют
+/// одни и те же формулы, паритет проверяется синтетическими тестами.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TransitionKind {
+    /// Линейное смешивание двух кадров.
+    #[default]
+    Crossfade,
+    /// Уход в чёрный и проявление из чёрного (старое поведение проектов).
+    DipBlack,
+    /// Уход в белый и проявление из белого.
+    DipWhite,
+    /// Новое изображение вытесняет старое справа налево.
+    WipeLeft,
+    /// Новое изображение вытесняет старое слева направо.
+    WipeRight,
+    /// Оба кадра сдвигаются влево, новый въезжает справа.
+    SlideLeft,
+    /// Оба кадра сдвигаются вправо, новый въезжает слева.
+    SlideRight,
+}
+
+impl TransitionKind {
+    pub const ALL: [TransitionKind; 7] = [
+        TransitionKind::Crossfade,
+        TransitionKind::DipBlack,
+        TransitionKind::DipWhite,
+        TransitionKind::WipeLeft,
+        TransitionKind::WipeRight,
+        TransitionKind::SlideLeft,
+        TransitionKind::SlideRight,
+    ];
+
+    pub fn ffmpeg_name(&self) -> &'static str {
+        match self {
+            TransitionKind::Crossfade => "fade",
+            TransitionKind::DipBlack => "fadeblack",
+            TransitionKind::DipWhite => "fadewhite",
+            TransitionKind::WipeLeft => "wipeleft",
+            TransitionKind::WipeRight => "wiperight",
+            TransitionKind::SlideLeft => "slideleft",
+            TransitionKind::SlideRight => "slideright",
+        }
+    }
+
+    pub fn ru_name(&self) -> &'static str {
+        match self {
+            TransitionKind::Crossfade => "Смешивание",
+            TransitionKind::DipBlack => "Через чёрный",
+            TransitionKind::DipWhite => "Через белый",
+            TransitionKind::WipeLeft => "Вытеснение влево",
+            TransitionKind::WipeRight => "Вытеснение вправо",
+            TransitionKind::SlideLeft => "Сдвиг влево",
+            TransitionKind::SlideRight => "Сдвиг вправо",
+        }
+    }
+}
+
+/// Запрошенный пользователем переход на стыке (правый клип стыка).
+/// Длительность — полная ширина окна перехода, центрированного на стыке;
+/// фактическая ширина может быть меньше из-за нехватки запасных кадров
+/// (`effective_transitions`).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ClipTransition {
+    pub kind: TransitionKind,
+    #[serde(default = "default_transition_duration")]
+    pub duration: f64,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Clip {
     pub id: u64,
@@ -285,6 +354,11 @@ pub struct Clip {
     pub transition_in: bool,
     #[serde(default = "default_transition_duration")]
     pub transition_duration: f64,
+    /// Вид перехода; `None` у старых проектов (тогда `transition_in`
+    /// означает «через чёрный», как раньше). Существование перехода
+    /// определяется парой полей `transition_in`/`transition_duration`.
+    #[serde(default)]
+    pub transition_kind: Option<TransitionKind>,
     /// Группа связанной пары видео↔аудио: клипы с одинаковым link_group на
     /// противоположных сторонах редактируются вместе. None — не связан;
     /// старые проекты без поля загружаются как несвязанные, и приложение
@@ -306,6 +380,129 @@ fn default_effect_intensity() -> f64 {
 }
 fn default_clip_opacity() -> f64 {
     1.0
+}
+
+/// Фактический переход на стыке после учёта запасных кадров и соседних
+/// переходов. Окно центрировано на стыке: [cut - half, cut + half).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EffTransition {
+    pub left_id: u64,
+    pub right_id: u64,
+    pub track: usize,
+    pub kind: TransitionKind,
+    pub cut: f64,
+    pub duration: f64,
+    pub half: f64,
+}
+
+impl EffTransition {
+    pub fn window(&self) -> (f64, f64) {
+        (self.cut - self.half, self.cut + self.half)
+    }
+}
+
+/// Эффективные переходы всех видеодорожек: для каждого стыка соседних
+/// клипов, где правый клип запрашивает переход, ширина окна ограничена
+/// запасными кадрами слева (конец левого клипа в исходнике) и справа
+/// (начало правого), длительностями клипов и тем, что окна одного клипа
+/// на входе и выходе не перекрываются. Стыки без кадров для перехода
+/// (half < 0.01) в результат не попадают.
+pub fn effective_transitions(
+    clips: &[Clip],
+    media: &[Media],
+    video_tracks: usize,
+) -> Vec<EffTransition> {
+    let mut out = Vec::new();
+    let mut track_ids: Vec<usize> = clips
+        .iter()
+        .map(|clip| clip.track)
+        .filter(|track| *track < video_tracks)
+        .collect();
+    track_ids.sort_unstable();
+    track_ids.dedup();
+    let handle = |clip: &Clip, after: bool| -> f64 {
+        let Some(asset) = media
+            .iter()
+            .find(|asset| asset.id == clip.media_id && asset.has_video && asset.duration > 0.0)
+        else {
+            return 0.0;
+        };
+        let speed = clip.speed.clamp(0.25, 4.0);
+        if after {
+            ((asset.duration - (clip.source_in + clip.duration * speed)) / speed).max(0.0)
+        } else {
+            (clip.source_in / speed).max(0.0)
+        }
+    };
+    for track in track_ids {
+        let mut row: Vec<&Clip> = clips
+            .iter()
+            .filter(|clip| clip.track == track)
+            .collect();
+        row.sort_by(|a, b| a.start.total_cmp(&b.start));
+        let mut consumed_at_start = 0.0_f64;
+        for pair in row.windows(2) {
+            let (left, right) = (pair[0], pair[1]);
+            let Some(transition) = right.transition() else {
+                consumed_at_start = 0.0;
+                continue;
+            };
+            if left.id == right.id || (left.end() - right.start).abs() > 0.02 {
+                consumed_at_start = 0.0;
+                continue;
+            }
+            let half = (transition.duration * 0.5)
+                .min(handle(left, true))
+                .min(handle(right, false))
+                .min((left.duration - consumed_at_start).max(0.0))
+                .min(right.duration.max(0.0));
+            if !half.is_finite() || half < 0.01 {
+                consumed_at_start = 0.0;
+                continue;
+            }
+            out.push(EffTransition {
+                left_id: left.id,
+                right_id: right.id,
+                track,
+                kind: transition.kind,
+                cut: right.start,
+                duration: 2.0 * half,
+                half,
+            });
+            consumed_at_start = half;
+        }
+    }
+    out
+}
+
+/// Гейн-кривые звукового окна перехода в локальном времени сегмента:
+/// входящий звук — sin-подъём по окну, исходящий — sin-спад; окно
+/// задаётся (старт, длительность) в секундах от начала сегмента.
+pub fn audio_junction_gain_filter(
+    in_win: Option<(f64, f64)>,
+    out_win: Option<(f64, f64)>,
+) -> String {
+    let mut gain = "1".to_owned();
+    if let Some((start, dur)) = in_win {
+        if dur > 0.0001 {
+            gain = format!(
+                "min({gain},sin(1.5707963*min(1,max(0,(t-{start:.4})/{dur:.4}))))"
+            );
+        }
+    }
+    if let Some((start, dur)) = out_win {
+        if dur > 0.0001 {
+            gain = format!(
+                "min({gain},sin(1.5707963*min(1,max(0,({:.4}-t)/{dur:.4}))))",
+                start + dur
+            );
+        }
+    }
+    if gain == "1" {
+        String::new()
+    } else {
+        format!(",volume='max(0,{gain})'")
+    }
 }
 
 pub fn audio_transition_gain_filter(
@@ -429,6 +626,34 @@ fn default_speed() -> f64 {
 }
 
 impl Clip {
+    /// Запрошенный переход этого клипа (он является правым клипом стыка).
+    pub fn transition(&self) -> Option<ClipTransition> {
+        if self.transition_in {
+            Some(ClipTransition {
+                kind: self
+                    .transition_kind
+                    .unwrap_or(TransitionKind::DipBlack),
+                duration: self.transition_duration.clamp(0.1, 2.0),
+            })
+        } else {
+            None
+        }
+    }
+
+    pub fn set_transition(&mut self, transition: Option<ClipTransition>) {
+        match transition {
+            Some(transition) => {
+                self.transition_in = true;
+                self.transition_kind = Some(transition.kind);
+                self.transition_duration = transition.duration.clamp(0.1, 2.0);
+            }
+            None => {
+                self.transition_in = false;
+                self.transition_kind = None;
+            }
+        }
+    }
+
     pub fn end(&self) -> f64 {
         self.start + self.duration
     }
@@ -476,6 +701,17 @@ impl ColorGrade {
     }
 }
 
+/// Участие слоя в переходе на стыке. `progress` — положение внутри окна
+/// в момент запроса кадра (для статичного композита паузы); `offset` и
+/// `duration` — окно в локальном времени сегмента декодера.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LayerBlend {
+    pub kind: TransitionKind,
+    pub progress: f64,
+    pub offset: f64,
+    pub duration: f64,
+}
+
 pub struct PreviewLayer {
     pub path: PathBuf,
     pub source_at: f64,
@@ -484,6 +720,10 @@ pub struct PreviewLayer {
     pub fade_in: f64,
     pub fade_out: f64,
     pub elapsed: f64,
+    /// Слой — входящий партнёр перехода (правый клип стыка).
+    pub blend_in: Option<LayerBlend>,
+    /// Слой — исходящий партнёр перехода (левый клип стыка).
+    pub blend_out: Option<LayerBlend>,
 }
 
 pub struct FrameRequest {
@@ -1322,7 +1562,86 @@ pub fn compose_preview_frame(
             "colorbalance=rs={:.4}:gs={:.4}:bs={:.4}:rm={:.4}:gm={:.4}:bm={:.4}:rh={:.4}:gh={:.4}:bh={:.4}",
             layer.clip.lift[0], layer.clip.lift[1], layer.clip.lift[2], layer.clip.gamma[0], layer.clip.gamma[1], layer.clip.gamma[2], layer.clip.gain[0], layer.clip.gain[1], layer.clip.gain[2]
         );
-        let alpha_scale = (layer.transition_gain * layer.clip.opacity).clamp(0.0, 1.0);
+        let mut alpha_scale = (layer.transition_gain * layer.clip.opacity).clamp(0.0, 1.0);
+        let mut blend_filter = String::new();
+        let mut overlay_x: i64 = 0;
+        if let Some(blend) = layer.blend_out {
+            let p = blend.progress.clamp(0.0, 1.0);
+            match blend.kind {
+                TransitionKind::DipBlack => {
+                    let scale = (1.0 - (2.0 * p).min(1.0)).clamp(0.0, 1.0);
+                    blend_filter.push_str(&format!(
+                        ",lutrgb=r='val*{scale:.4}':g='val*{scale:.4}':b='val*{scale:.4}'"
+                    ));
+                }
+                TransitionKind::DipWhite => {
+                    let k = (2.0 * p).min(1.0);
+                    blend_filter.push_str(&format!(
+                        ",lutrgb=r='val+(255-val)*{k:.4}':g='val+(255-val)*{k:.4}':b='val+(255-val)*{k:.4}'"
+                    ));
+                }
+                TransitionKind::SlideLeft => {
+                    overlay_x = -((canvas_w as f64 * p).round() as i64);
+                }
+                TransitionKind::SlideRight => {
+                    overlay_x = (canvas_w as f64 * p).round() as i64;
+                }
+                _ => {}
+            }
+        }
+        if let Some(blend) = layer.blend_in {
+            let p = blend.progress.clamp(0.0, 1.0);
+            match blend.kind {
+                TransitionKind::Crossfade => {
+                    alpha_scale *= p;
+                }
+                TransitionKind::DipBlack => {
+                    let scale = (2.0 * p - 1.0).clamp(0.0, 1.0);
+                    if p < 0.5 {
+                        alpha_scale = 0.0;
+                    }
+                    blend_filter.push_str(&format!(
+                        ",lutrgb=r='val*{scale:.4}':g='val*{scale:.4}':b='val*{scale:.4}'"
+                    ));
+                }
+                TransitionKind::DipWhite => {
+                    let k = (1.0 - (2.0 * p - 1.0).clamp(0.0, 1.0)).clamp(0.0, 1.0);
+                    if p < 0.5 {
+                        alpha_scale = 0.0;
+                    }
+                    blend_filter.push_str(&format!(
+                        ",lutrgb=r='val+(255-val)*{k:.4}':g='val+(255-val)*{k:.4}':b='val+(255-val)*{k:.4}'"
+                    ));
+                }
+                TransitionKind::WipeLeft => {
+                    let bw = (canvas_w as f64 * p).round() as i64;
+                    if bw < 2 {
+                        alpha_scale = 0.0;
+                    } else {
+                        blend_filter.push_str(&format!(
+                            ",crop=w={bw}:h={canvas_h}:x={}:y=0",
+                            canvas_w as i64 - bw
+                        ));
+                        overlay_x = canvas_w as i64 - bw;
+                    }
+                }
+                TransitionKind::WipeRight => {
+                    let bw = (canvas_w as f64 * p).round() as i64;
+                    if bw < 2 {
+                        alpha_scale = 0.0;
+                    } else {
+                        blend_filter.push_str(&format!(",crop=w={bw}:h={canvas_h}:x=0:y=0"));
+                        overlay_x = 0;
+                    }
+                }
+                TransitionKind::SlideLeft => {
+                    overlay_x = ((1.0 - p) * canvas_w as f64).round() as i64;
+                }
+                TransitionKind::SlideRight => {
+                    overlay_x = -(((1.0 - p) * canvas_w as f64).round() as i64);
+                }
+            }
+        }
         let transition_filter = if alpha_scale < 0.9999 {
             format!(",lutrgb=a='val*{alpha_scale:.4}'")
         } else {
@@ -1354,7 +1673,7 @@ pub fn compose_preview_frame(
         let layer_label = format!("preview_layer{index}");
         let composite_label = format!("preview_composite{index}");
         graph.push_str(&format!(
-            "[{input_id}:v:0]scale={canvas_w}:{canvas_h}:force_original_aspect_ratio=decrease,pad={canvas_w}:{canvas_h}:(ow-iw)/2:(oh-ih)/2,{framing}{rotation},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{effect_filter}{title_filter},format=rgba{transition_filter},format=rgba[{layer_label}];[{output_label}][{layer_label}]overlay=x=0:y=0:eof_action=pass:shortest=1:repeatlast=0,format=rgba[{composite_label}];",
+            "[{input_id}:v:0]scale={canvas_w}:{canvas_h}:force_original_aspect_ratio=decrease,pad={canvas_w}:{canvas_h}:(ow-iw)/2:(oh-ih)/2,{framing}{rotation},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{effect_filter}{title_filter}{blend_filter},format=rgba{transition_filter},format=rgba[{layer_label}];[{output_label}][{layer_label}]overlay=x={overlay_x}:y=0:eof_action=pass:shortest=1:repeatlast=0,format=rgba[{composite_label}];",
             layer.clip.brightness, layer.clip.contrast, layer.clip.saturation
         ));
         output_label = composite_label;
@@ -1432,6 +1751,10 @@ pub fn start_playback_decoder(
         let mut args = vec!["-hide_banner".to_owned(), "-loglevel".into(), "error".into()];
         let mut graph = format!("color=c=black:s={canvas_w}x{canvas_h}:r={fps}:d={duration:.4},format=rgba[playback_base0];");
         let mut output_label = "playback_base0".to_owned();
+        let mut prev_layer_label = String::new();
+        let mut prev_output_label = String::new();
+        let mut prev_blend_out: Option<LayerBlend> = None;
+        let mut prev_track: Option<usize> = None;
         let mut temp_files = TempFileCleanup(Vec::new());
         for (index, layer) in layers.iter().enumerate() {
             let speed = layer.clip.speed.clamp(0.25, 4.0);
@@ -1474,12 +1797,38 @@ pub fn start_playback_decoder(
                 "colorbalance=rs={:.4}:gs={:.4}:bs={:.4}:rm={:.4}:gm={:.4}:bm={:.4}:rh={:.4}:gh={:.4}:bh={:.4}",
                 layer.clip.lift[0], layer.clip.lift[1], layer.clip.lift[2], layer.clip.gamma[0], layer.clip.gamma[1], layer.clip.gamma[2], layer.clip.gain[0], layer.clip.gain[1], layer.clip.gain[2]
             );
+            let paired_xfade = match (layer.blend_in, prev_blend_out) {
+                (Some(blend_in), Some(blend_out)) => {
+                    blend_in.kind == blend_out.kind
+                        && prev_track == Some(layer.clip.track)
+                        && blend_in.offset >= -0.001
+                }
+                _ => false,
+            };
             let mut transition_filter = String::new();
-            if layer.fade_in > 0.0 && layer.elapsed < layer.fade_in {
-                transition_filter.push_str(&format!(",fade=t=in:st={:.4}:d={:.4}:alpha=1", -layer.elapsed, layer.fade_in));
-            }
-            if layer.fade_out > 0.0 {
-                transition_filter.push_str(&format!(",fade=t=out:st={:.4}:d={:.4}:alpha=1", layer.clip.duration - layer.fade_out - layer.elapsed, layer.fade_out));
+            if let Some(blend) = layer.blend_in {
+                if !paired_xfade {
+                    transition_filter.push_str(&format!(
+                        ",fade=t=in:st={:.4}:d={:.4}:alpha=1",
+                        blend.offset,
+                        blend.duration.max(0.01)
+                    ));
+                }
+            } else if let Some(blend) = layer.blend_out {
+                if blend.offset < -0.001 {
+                    transition_filter.push_str(&format!(
+                        ",fade=t=out:st={:.4}:d={:.4}:alpha=1",
+                        blend.offset,
+                        blend.duration.max(0.01)
+                    ));
+                }
+            } else {
+                if layer.fade_in > 0.0 && layer.elapsed < layer.fade_in {
+                    transition_filter.push_str(&format!(",fade=t=in:st={:.4}:d={:.4}:alpha=1", -layer.elapsed, layer.fade_in));
+                }
+                if layer.fade_out > 0.0 {
+                    transition_filter.push_str(&format!(",fade=t=out:st={:.4}:d={:.4}:alpha=1", layer.clip.duration - layer.fade_out - layer.elapsed, layer.fade_out));
+                }
             }
             let effect_filter = layer.clip.effect.ffmpeg_filter(layer.clip.effect_intensity);
             let title_filter = if layer.clip.title.trim().is_empty() {
@@ -1504,9 +1853,26 @@ pub fn start_playback_decoder(
             let layer_label = format!("playback_layer{index}");
             let composite_label = format!("playback_composite{index}");
             graph.push_str(&format!(
-                "[{}:v:0]setpts=(PTS-STARTPTS)/{speed:.4},fps={fps},scale={canvas_w}:{canvas_h}:force_original_aspect_ratio=decrease,pad={canvas_w}:{canvas_h}:(ow-iw)/2:(oh-ih)/2,{framing}{rotation},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{effect_filter}{title_filter},format=rgba{opacity_filter}{transition_filter},format=rgba[{layer_label}];[{}][{layer_label}]overlay=x=0:y=0:eof_action=pass:shortest=0:repeatlast=0,format=rgba[{composite_label}];",
-                index, layer.clip.brightness, layer.clip.contrast, layer.clip.saturation, output_label
+                "[{}:v:0]setpts=(PTS-STARTPTS)/{speed:.4},fps={fps},scale={canvas_w}:{canvas_h}:force_original_aspect_ratio=decrease,pad={canvas_w}:{canvas_h}:(ow-iw)/2:(oh-ih)/2,{framing}{rotation},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{effect_filter}{title_filter},format=rgba{opacity_filter}{transition_filter},format=rgba[{layer_label}];",
+                index, layer.clip.brightness, layer.clip.contrast, layer.clip.saturation
             ));
+            if paired_xfade {
+                let blend = layer.blend_in.expect("paired blend");
+                graph.push_str(&format!(
+                    "[{prev_layer_label}]format=yuva420p[playback_xa{index}];[{layer_label}]format=yuva420p[playback_xb{index}];[playback_xa{index}][playback_xb{index}]xfade=transition={}:duration={:.4}:offset={:.4},format=rgba[playback_xf{index}];[{prev_output_label}][playback_xf{index}]overlay=x=0:y=0:eof_action=pass:shortest=0:repeatlast=0,format=rgba[{composite_label}];",
+                    blend.kind.ffmpeg_name(),
+                    blend.duration.max(0.01),
+                    blend.offset.max(0.0)
+                ));
+            } else {
+                graph.push_str(&format!(
+                    "[{output_label}][{layer_label}]overlay=x=0:y=0:eof_action=pass:shortest=0:repeatlast=0,format=rgba[{composite_label}];"
+                ));
+            }
+            prev_layer_label = layer_label.clone();
+            prev_output_label = output_label.clone();
+            prev_blend_out = layer.blend_out;
+            prev_track = Some(layer.clip.track);
             output_label = composite_label;
         }
         args.extend(["-filter_complex".into(), graph, "-map".into(), format!("[{output_label}]"), "-t".into(), format!("{duration:.4}"), "-pix_fmt".into(), "rgba".into(), "-f".into(), "rawvideo".into(), "pipe:1".into()]);
@@ -1857,6 +2223,7 @@ mod tests {
             title: String::new(),
             title_size: 64,
             transition_in: false,
+            transition_kind: None,
             transition_duration: 0.5,
             link_group: None,
         }
@@ -2028,7 +2395,8 @@ mod tests {
             gain: [0.0; 3],
             title: String::new(),
             title_size: 64,
-            transition_in: true,
+            transition_in: false,
+            transition_kind: None,
             transition_duration: 0.0,
             link_group: None,
         };
@@ -2252,6 +2620,7 @@ mod tests {
             title: String::new(),
             title_size: 64,
             transition_in: false,
+            transition_kind: None,
             transition_duration: 0.0,
             link_group: None,
         }
@@ -2393,6 +2762,278 @@ mod tests {
     }
 
     #[test]
+    fn effective_transitions_clamp_by_handles_and_neighbors() {
+        let asset = Media {
+            id: 7,
+            path: PathBuf::from("clip.mp4"),
+            duration: 20.0,
+            width: 640,
+            height: 360,
+            fps: 25.0,
+            has_video: true,
+            has_audio: true,
+            favorite: false,
+            is_image: false,
+        };
+        let make = |id: u64, start: f64, source_in: f64, duration: f64| {
+            let mut clip = keyframed_test_clip();
+            clip.id = id;
+            clip.media_id = 7;
+            clip.start = start;
+            clip.source_in = source_in;
+            clip.duration = duration;
+            clip
+        };
+        let mut a = make(1, 0.0, 2.0, 4.0);
+        a.set_transition(None);
+        let mut b = make(2, 4.0, 0.0, 4.0);
+        // Запасных кадров перед B нет (source_in = 0): переход не действует.
+        b.set_transition(Some(super::ClipTransition {
+            kind: super::TransitionKind::Crossfade,
+            duration: 1.0,
+        }));
+        let mut c = make(3, 8.0, 3.0, 1.5);
+        c.set_transition(Some(super::ClipTransition {
+            kind: super::TransitionKind::DipBlack,
+            duration: 2.0,
+        }));
+        let mut d = make(4, 9.5, 1.0, 1.0);
+        d.set_transition(Some(super::ClipTransition {
+            kind: super::TransitionKind::WipeLeft,
+            duration: 2.0,
+        }));
+        let clips = vec![a, b, c, d];
+        let effs = super::effective_transitions(&clips, &[asset], 1);
+        assert_eq!(effs.len(), 2, "{effs:?}");
+        assert_eq!(effs[0].right_id, 3);
+        assert_eq!(effs[0].kind, super::TransitionKind::DipBlack);
+        assert_eq!(effs[0].duration, 2.0);
+        assert_eq!(effs[0].cut, 8.0);
+        // Второй переход ужат соседним окном: у C осталось 0.5 с после
+        // первого окна, поэтому half = 0.5 и длительность 1.0.
+        assert_eq!(effs[1].right_id, 4);
+        assert_eq!(effs[1].duration, 1.0);
+        assert_eq!(effs[1].window(), (9.0, 10.0));
+    }
+
+    #[test]
+    fn synthetic_transition_compose_shapes_and_export_xfade() {
+        use std::sync::atomic::AtomicBool;
+        use std::sync::{Arc, Mutex};
+        let dir = std::env::temp_dir().join(format!(
+            "nexora-synth-transitions-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let gen = |name: &str, color: &str| {
+            let path = dir.join(name);
+            let status = std::process::Command::new("ffmpeg")
+                .args([
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-y",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    &format!("color=c={color}:s=640x360:r=25:d=4"),
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "ultrafast",
+                    "-crf",
+                    "12",
+                    "-pix_fmt",
+                    "yuv420p",
+                ])
+                .arg(&path)
+                .status()
+                .unwrap();
+            assert!(status.success(), "lavfi {name} generation failed");
+            path
+        };
+        let red = gen("red.mp4", "red");
+        let blue = gen("blue.mp4", "blue");
+        let mut clip_a = keyframed_test_clip();
+        clip_a.id = 1;
+        clip_a.media_id = 1;
+        clip_a.transform_x = 0.0;
+        clip_a.transform_y = 0.0;
+        clip_a.duration = 2.0;
+        clip_a.source_in = 1.0;
+        let mut clip_b = clip_a.clone();
+        clip_b.id = 2;
+        clip_b.media_id = 2;
+        clip_b.start = 2.0;
+        let make_layer = |path: &std::path::Path, clip: &Clip, source_at: f64| {
+            super::PreviewLayer {
+                path: path.to_path_buf(),
+                source_at,
+                clip: clip.clone(),
+                transition_gain: 1.0,
+                fade_in: 0.0,
+                fade_out: 0.0,
+                elapsed: 0.0,
+                blend_in: None,
+                blend_out: None,
+            }
+        };
+        let pixel = |frame: &[u8], x: usize, y: usize| {
+            let i = (y * 640 + x) * 4;
+            (frame[i], frame[i + 1], frame[i + 2], frame[i + 3])
+        };
+        // Смешивание в середине окна: фиолетовый центр.
+        let mut layer_b = make_layer(&blue, &clip_b, 1.0);
+        layer_b.blend_in = Some(super::LayerBlend {
+            kind: super::TransitionKind::Crossfade,
+            progress: 0.5,
+            offset: 0.0,
+            duration: 1.0,
+        });
+        let frame = super::compose_preview_frame(
+            &[make_layer(&red, &clip_a, 1.0), layer_b],
+            640,
+            360,
+        )
+        .unwrap();
+        let (r, g, b, _) = pixel(&frame, 320, 180);
+        assert!(
+            r > 80 && b > 80 && g < 70,
+            "crossfade midpoint not mixed: r{r} g{g} b{b}"
+        );
+        // Вытеснение влево в середине: слева красный, справа синий.
+        let mut layer_b = make_layer(&blue, &clip_b, 1.0);
+        layer_b.blend_in = Some(super::LayerBlend {
+            kind: super::TransitionKind::WipeLeft,
+            progress: 0.5,
+            offset: 0.0,
+            duration: 1.0,
+        });
+        let frame =
+            super::compose_preview_frame(&[make_layer(&red, &clip_a, 1.0), layer_b], 640, 360)
+                .unwrap();
+        let (lr, lg, lb, _) = pixel(&frame, 100, 180);
+        let (rr, rg, rb, _) = pixel(&frame, 540, 180);
+        assert!(
+            lr > 150 && lg < 100 && lb < 100,
+            "wipeleft left should be red: r{lr} g{lg} b{lb}"
+        );
+        assert!(
+            rb > 120 && rr < 100,
+            "wipeleft right should be blue: r{rr} g{rg} b{rb}"
+        );
+        // Через чёрный на четверти окна: красный затемнён вдвое.
+        let mut layer_a = make_layer(&red, &clip_a, 1.0);
+        layer_a.blend_out = Some(super::LayerBlend {
+            kind: super::TransitionKind::DipBlack,
+            progress: 0.25,
+            offset: 0.0,
+            duration: 1.0,
+        });
+        let mut layer_b = make_layer(&blue, &clip_b, 1.0);
+        layer_b.blend_in = Some(super::LayerBlend {
+            kind: super::TransitionKind::DipBlack,
+            progress: 0.25,
+            offset: 0.0,
+            duration: 1.0,
+        });
+        let frame = super::compose_preview_frame(&[layer_a, layer_b], 640, 360).unwrap();
+        let (r, g, b, _) = pixel(&frame, 320, 180);
+        assert!(
+            r > 60 && r < 185 && g < 70 && b < 70,
+            "dipblack quarter not halved: r{r} g{g} b{b}"
+        );
+
+        // Экспорт: те же стыки через настоящий xfade.
+        let media = vec![
+            Media {
+                id: 1,
+                path: red.clone(),
+                duration: 4.0,
+                width: 640,
+                height: 360,
+                fps: 25.0,
+                has_video: true,
+                has_audio: false,
+                favorite: false,
+                is_image: false,
+            },
+            Media {
+                id: 2,
+                path: blue.clone(),
+                duration: 4.0,
+                width: 640,
+                height: 360,
+                fps: 25.0,
+                has_video: true,
+                has_audio: false,
+                favorite: false,
+                is_image: false,
+            },
+        ];
+        let tracks = vec![TrackControl::default(), TrackControl::default()];
+        let render = |clips: &[Clip], dest: &std::path::Path| {
+            super::render_mp4(
+                clips,
+                &media,
+                640,
+                360,
+                25,
+                1,
+                1,
+                &tracks,
+                1.0,
+                super::RenderProfile::Fast,
+                false,
+                dest,
+                Arc::new(Mutex::new(None)),
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(|_| {}),
+            )
+        };
+        let mut export_b = clip_b.clone();
+        export_b.set_transition(Some(super::ClipTransition {
+            kind: super::TransitionKind::Crossfade,
+            duration: 1.0,
+        }));
+        let out = dir.join("crossfade.mp4");
+        let rendered = render(&[clip_a.clone(), export_b.clone()], &out);
+        assert!(rendered.is_ok(), "{rendered:?}");
+        let mid = super::decode_frame(&out, 2.0).unwrap();
+        let (r, g, b, _) = pixel(&mid, 320, 180);
+        assert!(
+            r > 70 && b > 70 && g < 80,
+            "export crossfade midpoint not mixed: r{r} g{g} b{b}"
+        );
+        let before = super::decode_frame(&out, 1.0).unwrap();
+        let (r, g, b, _) = pixel(&before, 320, 180);
+        assert!(r > 150 && b < 100, "export before cut should be red: r{r} b{b}");
+        let after = super::decode_frame(&out, 3.0).unwrap();
+        let (r, g, b, _) = pixel(&after, 320, 180);
+        assert!(b > 120 && r < 100, "export after cut should be blue: r{r} b{b}");
+
+        export_b.set_transition(Some(super::ClipTransition {
+            kind: super::TransitionKind::WipeLeft,
+            duration: 1.0,
+        }));
+        let wipe_out = dir.join("wipeleft.mp4");
+        let rendered = render(&[clip_a, export_b], &wipe_out);
+        assert!(rendered.is_ok(), "{rendered:?}");
+        let mid = super::decode_frame(&wipe_out, 2.0).unwrap();
+        let (lr, _, lb, _) = pixel(&mid, 100, 180);
+        let (rr, _, rb, _) = pixel(&mid, 540, 180);
+        assert!(
+            lr > 150 && lb < 100,
+            "export wipeleft left should be red: r{lr} b{lb}"
+        );
+        assert!(
+            rb > 120 && rr < 100,
+            "export wipeleft right should be blue: r{rr} b{rb}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn synthetic_preview_transform_keeps_full_frame() {
         let ffmpeg_ok = std::process::Command::new("ffmpeg")
             .arg("-version")
@@ -2456,6 +3097,7 @@ mod tests {
             title: String::new(),
             title_size: 64,
             transition_in: false,
+            transition_kind: None,
             transition_duration: 0.5,
             link_group: None,
         };
@@ -2467,6 +3109,8 @@ mod tests {
             fade_in: 0.0,
             fade_out: 0.0,
             elapsed: 0.0,
+            blend_in: None,
+            blend_out: None,
         };
         let pixel = |frame: &[u8], x: usize, y: usize| {
             let i = (y * FRAME_WIDTH + x) * 4;
@@ -2591,6 +3235,7 @@ mod tests {
             title: "Проверка".to_owned(),
             title_size: 64,
             transition_in: false,
+            transition_kind: None,
             transition_duration: 0.0,
             link_group: None,
         };
@@ -2626,6 +3271,8 @@ mod tests {
                 fade_in: 0.0,
                 fade_out: 0.0,
                 elapsed: 0.0,
+                blend_in: None,
+                blend_out: None,
             }],
             FRAME_WIDTH as u32,
             FRAME_HEIGHT as u32,
@@ -2791,6 +3438,7 @@ mod tests {
             title: String::new(),
             title_size: 64,
             transition_in: false,
+            transition_kind: None,
             transition_duration: 0.5,
             link_group: None,
         };
@@ -3309,28 +3957,62 @@ pub fn measure_timeline_loudness(
 /// Фейды перехода видеоклипа на той же дорожке (логика как в экспорте V1
 /// и в превью): fade_in — если у клипа есть переход и предыдущий клип
 /// примыкает, fade_out — если следующий клип входит с переходом.
-fn transition_fades_for(clip: &Clip, clips: &[Clip]) -> (f64, f64) {
-    let has_previous = clips.iter().any(|previous| {
-        previous.id != clip.id
-            && previous.track == clip.track
-            && (previous.end() - clip.start).abs() <= 0.02
-    });
-    let fade_in = if clip.transition_in && has_previous {
-        clip.transition_duration.min(clip.duration * 0.5).max(0.01)
-    } else {
-        0.0
-    };
-    let fade_out = clips
-        .iter()
-        .find(|next| {
-            next.track == clip.track
-                && next.transition_in
-                && (next.start - clip.end()).abs() <= 0.02
-        })
-        .map(|next| next.transition_duration.min(clip.duration * 0.5).max(0.01))
-        .unwrap_or(0.0);
-    (fade_in, fade_out)
+/// Звуковое окно следования клипа с переходами: ручки `h_in`/`h_out` в
+/// секундах таймлайна (урезаны запасом кадров именно этого клипа) и
+/// локальные окна гейна относительно `clip.start - h_in`.
+pub struct ClipAudioWindow {
+    pub h_in: f64,
+    pub h_out: f64,
+    pub in_win: Option<(f64, f64)>,
+    pub out_win: Option<(f64, f64)>,
 }
+
+pub fn clip_audio_window(
+    clip: &Clip,
+    clips: &[Clip],
+    media: &[Media],
+    video_tracks: usize,
+    effs: &[EffTransition],
+) -> ClipAudioWindow {
+    let video_id = if clip.track >= video_tracks {
+        linked_counterpart_in(clip, clips, true, video_tracks).map(|partner| partner.id)
+    } else {
+        Some(clip.id)
+    };
+    let (eff_in, eff_out) = match video_id {
+        Some(video_id) => (
+            effs.iter().find(|e| e.right_id == video_id).copied(),
+            effs.iter().find(|e| e.left_id == video_id).copied(),
+        ),
+        None => (None, None),
+    };
+    let speed = clip.speed.clamp(0.25, 4.0);
+    let asset_duration = media
+        .iter()
+        .find(|asset| asset.id == clip.media_id)
+        .map(|asset| asset.duration)
+        .unwrap_or(0.0);
+    let h_in = eff_in
+        .map(|e| e.half.min((clip.source_in / speed).max(0.0)))
+        .unwrap_or(0.0);
+    let h_out = eff_out
+        .map(|e| {
+            e.half.min(
+                ((asset_duration - (clip.source_in + clip.duration * speed)) / speed).max(0.0),
+            )
+        })
+        .unwrap_or(0.0);
+    let ext_start = clip.start - h_in;
+    let in_win = eff_in.map(|e| (e.cut - e.half - ext_start, e.duration));
+    let out_win = eff_out.map(|e| (e.cut - e.half - ext_start, e.duration));
+    ClipAudioWindow {
+        h_in,
+        h_out,
+        in_win,
+        out_win,
+    }
+}
+
 
 fn linked_counterpart_in<'a>(
     clip: &Clip,
@@ -3352,13 +4034,16 @@ fn linked_counterpart_in<'a>(
 
 /// Аудио-фейд связанного видеоклипа для экспортного микса: переход пары
 /// применяется к фактическому слышимому потоку (партнёр на A-дорожке).
-fn export_partner_audio_fade(clip: &Clip, clips: &[Clip], video_tracks: usize) -> String {
-    let Some(partner) = linked_counterpart_in(clip, clips, true, video_tracks) else {
-        return String::new();
-    };
-    let (fade_in, fade_out) = transition_fades_for(partner, clips);
-    let elapsed = (clip.start - partner.start).max(0.0);
-    audio_transition_gain_filter(partner.duration, elapsed, fade_in, fade_out)
+fn export_partner_audio_fade(
+    clip: &Clip,
+    clips: &[Clip],
+    media: &[Media],
+    video_tracks: usize,
+    effs: &[EffTransition],
+) -> (f64, f64, String) {
+    let window = clip_audio_window(clip, clips, media, video_tracks, effs);
+    let fade = audio_junction_gain_filter(window.in_win, window.out_win);
+    (window.h_in, window.h_out, fade)
 }
 
 /// Описание одного живого аудио-источника движка воспроизведения
@@ -3425,6 +4110,7 @@ pub fn timeline_playback_audio_args(
         track_audio_audible(tracks, clip.track, video_tracks)
             && audible_volume(clip, tracks, master_volume) > 0.0001
     };
+    let effs = effective_transitions(clips, media, video_tracks);
     let mut args: Vec<String> = vec![
         "-hide_banner".to_owned(),
         "-loglevel".to_owned(),
@@ -3434,7 +4120,7 @@ pub fn timeline_playback_audio_args(
     let mut labels: Vec<String> = Vec::new();
     let mut sources: Vec<AudioSourceDesc> = Vec::new();
     for clip in clips {
-        if clip.duration <= 0.0 || clip.end() <= from {
+        if clip.duration <= 0.0 {
             continue;
         }
         let Some(asset) = media
@@ -3455,25 +4141,24 @@ pub fn timeline_playback_audio_args(
                 }
             }
         }
-        let seg_start = clip.start.max(from);
-        let offset = seg_start - clip.start;
         let speed = clip.speed.clamp(0.25, 4.0);
-        let trim_start = clip.source_in + offset * speed;
-        let src_duration = ((clip.end() - seg_start) * speed).max(0.0);
+        let window = clip_audio_window(clip, clips, media, video_tracks, &effs);
+        let ext_start = clip.start - window.h_in;
+        let ext_end = clip.end() + window.h_out;
+        if ext_end <= from {
+            continue;
+        }
+        let seg_start = ext_start.max(from);
+        let shift = seg_start - ext_start;
+        let trim_start = clip.source_in - window.h_in * speed + shift * speed;
+        let src_duration = ((ext_end - seg_start) * speed).max(0.0);
+        if src_duration <= 0.0 {
+            continue;
+        }
         let volume = audible_volume(clip, tracks, master_volume);
-        let fade = if clip.track >= video_tracks {
-            match linked_counterpart_in(clip, clips, true, video_tracks) {
-                Some(partner) => {
-                    let (fade_in, fade_out) = transition_fades_for(partner, clips);
-                    let elapsed = (seg_start - partner.start).max(0.0);
-                    audio_transition_gain_filter(partner.duration, elapsed, fade_in, fade_out)
-                }
-                None => String::new(),
-            }
-        } else {
-            let (fade_in, fade_out) = transition_fades_for(clip, clips);
-            audio_transition_gain_filter(clip.duration, offset, fade_in, fade_out)
-        };
+        let in_win = window.in_win.map(|(start, dur)| (start - shift, dur));
+        let out_win = window.out_win.map(|(start, dur)| (start - shift, dur));
+        let fade = audio_junction_gain_filter(in_win, out_win);
         let input_id = sources.len();
         args.push("-ss".to_owned());
         args.push(format!("{trim_start:.4}"));
@@ -3618,7 +4303,14 @@ pub fn render_mp4(
         args.push(device.to_string_lossy().into_owned());
     }
     let mut graph = String::new();
-    let mut concat_pairs: Vec<String> = Vec::new();
+    let effs = effective_transitions(clips, media, video_tracks);
+    struct BaseEntry {
+        v: String,
+        trans_from_prev: Option<(TransitionKind, f64, f64)>,
+        clip_end: Option<f64>,
+    }
+    let mut base_entries: Vec<BaseEntry> = Vec::new();
+    let mut base_audio: Vec<String> = Vec::new();
     let mut input_count = 0_usize;
     let staged_destination = reserve_export_staging_file(destination).map_err(|error| {
         format!("не удалось создать временный файл экспорта рядом с назначением: {error}")
@@ -3634,9 +4326,12 @@ pub fn render_mp4(
         let gap = (clip.start - timeline_end).max(0.0);
         if gap > 0.01 {
             let v = format!("gapv{segment_id}");
-            let a = format!("gapa{segment_id}");
-            graph.push_str(&format!("color=c=black:s={width}x{height}:r={fps}:d={gap:.4},format=yuv420p[{v}];anullsrc=r=48000:cl=stereo,atrim=duration={gap:.4}[{a}];"));
-            concat_pairs.push(format!("[{v}][{a}]"));
+            graph.push_str(&format!("color=c=black:s={width}x{height}:r={fps}:d={gap:.4},format=yuv420p,setsar=1[{v}];"));
+            base_entries.push(BaseEntry {
+                v,
+                trans_from_prev: None,
+                clip_end: None,
+            });
             timeline_end += gap;
             segment_id += 1;
         }
@@ -3652,11 +4347,15 @@ pub fn render_mp4(
         // клипа сохраняется (если дорожка не muted и нет чужого audio-соло).
         if !video_track_visible(tracks, clip.track, video_tracks) {
             let v = format!("gapv{segment_id}");
-            let a = format!("gapa{segment_id}");
             graph.push_str(&format!(
-                "color=c=black:s={width}x{height}:r={fps}:d={:.4},format=yuv420p[{v}];",
+                "color=c=black:s={width}x{height}:r={fps}:d={:.4},format=yuv420p,setsar=1[{v}];",
                 clip.duration
             ));
+            base_entries.push(BaseEntry {
+                v,
+                trans_from_prev: None,
+                clip_end: None,
+            });
             if asset.has_audio {
                 let hidden_input = input_count;
                 input_count += 1;
@@ -3666,21 +4365,32 @@ pub fn render_mp4(
                 } else {
                     0.0
                 };
-                graph.push_str(&format!("[{hidden_input}:a:0]atrim=start={:.4}:duration={:.4},asetpts=PTS-STARTPTS,{},aresample=48000,{EXPORT_STEREO_AUDIO},apad,atrim=duration={:.4},volume={:.4}[{a}];", audio_trim_start, clip.duration * clip.speed, atempo_chain(clip.speed), clip.duration, effective_volume));
-            } else {
-                graph.push_str(&format!(
-                    "anullsrc=r=48000:cl=stereo,atrim=duration={:.4}[{a}];",
-                    clip.duration
-                ));
+                let a = format!("a{segment_id}");
+                let delay = (clip.start.max(0.0) * 1000.0) as u64;
+                graph.push_str(&format!("[{hidden_input}:a:0]atrim=start={:.4}:duration={:.4},asetpts=PTS-STARTPTS,{},aresample=48000,{EXPORT_STEREO_AUDIO},volume={:.4},adelay={delay}|{delay}[{a}];", audio_trim_start, clip.duration * clip.speed, atempo_chain(clip.speed), effective_volume));
+                base_audio.push(a);
             }
-            concat_pairs.push(format!("[{v}][{a}]"));
             timeline_end = clip.end();
             segment_id += 1;
             continue;
         }
+        let eff_in = effs.iter().find(|e| e.right_id == clip.id).copied();
+        let eff_out = effs.iter().find(|e| e.left_id == clip.id).copied();
+        let prev_clip_end = base_entries.last().and_then(|entry| entry.clip_end);
+        let trans_from_prev = match (eff_in, prev_clip_end) {
+            (Some(e), Some(end)) if (end - clip.start).abs() <= 0.02 => {
+                Some((e.kind, e.half, e.cut))
+            }
+            _ => None,
+        };
+        let ext_in = trans_from_prev.map(|(_, half, _)| half).unwrap_or(0.0);
+        let ext_out = eff_out.map(|e| e.half).unwrap_or(0.0);
+        let ext_dur = clip.duration + ext_in + ext_out;
+        let speed_v = clip.speed.clamp(0.25, 4.0);
         let input_id = input_count;
         input_count += 1;
-        let trim_start = push_export_input(&mut args, &asset.path, clip.source_in);
+        let trim_start =
+            push_export_input(&mut args, &asset.path, clip.source_in - ext_in * speed_v);
         let video_label = format!("v{segment_id}");
         let audio_label = format!("a{segment_id}");
         let has_transform = clip.rotation.abs() > 0.01
@@ -3734,79 +4444,94 @@ pub fn render_mp4(
             .unwrap_or_default();
             format!(",drawtext={font}textfile='{path}':fontcolor=white:fontsize={}:x=(w-text_w)/2:y=h*0.78:box=1:boxcolor=black@0.45:boxborderw=12:expansion=none", title_fontsize_px(clip.title_size, height))
         };
-        let has_previous = video_clips
-            .iter()
-            .any(|previous| previous.id != clip.id && (previous.end() - clip.start).abs() <= 0.02);
-        let fade_in = if clip.transition_in && has_previous {
-            clip.transition_duration.min(clip.duration * 0.5).max(0.01)
-        } else {
-            0.0
-        };
-        let fade_out = video_clips
-            .iter()
-            .find(|next| next.transition_in && (next.start - clip.end()).abs() <= 0.02)
-            .map(|next| next.transition_duration.min(clip.duration * 0.5).max(0.01))
-            .unwrap_or(0.0);
-        let mut transition_filter = String::new();
-        if fade_in > 0.0 {
-            transition_filter.push_str(&format!(",fade=t=in:st=0:d={fade_in:.4}:color=black"));
-        }
-        if fade_out > 0.0 {
-            transition_filter.push_str(&format!(
-                ",fade=t=out:st={:.4}:d={fade_out:.4}:color=black",
-                (clip.duration - fade_out).max(0.0)
-            ));
-        }
         let opacity = clip.opacity.clamp(0.0, 1.0);
         let video_tail = if opacity < 0.999 {
             format!(
                 ",fps={fps},format=rgba,colorchannelmixer=aa={opacity:.4},format=yuva420p[vop{segment_id}];color=c=black:s={width}x{height}:r={fps}:d={:.4},format=rgba[vbase{segment_id}];[vbase{segment_id}][vop{segment_id}]overlay=0:0:eof_action=pass:shortest=1[{video_label}];",
-                clip.duration
+                ext_dur
             )
         } else {
             format!(",fps={fps},format=yuv420p[{video_label}];")
         };
         graph.push_str(&format!(
-            "[{input_id}:v:0]trim=start={:.4}:duration={:.4},setpts=(PTS-STARTPTS)/{:.4},scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,{framing}{rotation},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{effect_filter}{transition_filter}{title_filter}{video_tail}",
-            trim_start, clip.duration * clip.speed, clip.speed, clip.brightness, clip.contrast, clip.saturation
+            "[{input_id}:v:0]trim=start={:.4}:duration={:.4},setpts=(PTS-STARTPTS)/{:.4},scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,{framing}{rotation},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{effect_filter}{title_filter}{video_tail}",
+            trim_start, ext_dur * clip.speed, clip.speed, clip.brightness, clip.contrast, clip.saturation
         ));
         if asset.has_audio {
-            let audio_transition = if clip.track == 0 {
-                audio_transition_gain_filter(clip.duration, 0.0, fade_in, fade_out)
-            } else {
-                String::new()
-            };
+            let window = clip_audio_window(clip, clips, media, video_tracks, &effs);
             let effective_volume = if track_audio_audible(tracks, clip.track, video_tracks) {
                 audible_volume(clip, tracks, master_volume)
             } else {
                 0.0
             };
-            graph.push_str(&format!("[{input_id}:a:0]atrim=start={:.4}:duration={:.4},asetpts=PTS-STARTPTS,{},aresample=48000,{EXPORT_STEREO_AUDIO},apad,atrim=duration={:.4},volume={:.4}{audio_transition}[{audio_label}];", trim_start, clip.duration * clip.speed, atempo_chain(clip.speed), clip.duration, effective_volume));
-        } else {
-            graph.push_str(&format!(
-                "anullsrc=r=48000:cl=stereo,atrim=duration={:.4}[{audio_label}];",
-                clip.duration
-            ));
+            let audio_fade = audio_junction_gain_filter(window.in_win, window.out_win);
+            let delay = ((clip.start - window.h_in).max(0.0) * 1000.0) as u64;
+            let audio_trim = trim_start + (ext_in - window.h_in) * clip.speed;
+            let audio_dur = (clip.duration + window.h_in + window.h_out) * clip.speed;
+            graph.push_str(&format!("[{input_id}:a:0]atrim=start={:.4}:duration={:.4},asetpts=PTS-STARTPTS,{},aresample=48000,{EXPORT_STEREO_AUDIO},volume={:.4}{audio_fade},adelay={delay}|{delay}[{audio_label}];", audio_trim, audio_dur, atempo_chain(clip.speed), effective_volume));
+            base_audio.push(audio_label.clone());
         }
-        concat_pairs.push(format!("[{video_label}][{audio_label}]"));
+        base_entries.push(BaseEntry {
+            v: video_label,
+            trans_from_prev,
+            clip_end: Some(clip.end()),
+        });
         timeline_end = clip.end();
         segment_id += 1;
     }
 
-    if concat_pairs.is_empty() {
-        graph.push_str(&format!("color=c=black:s={width}x{height}:r={fps}:d={duration:.4},format=yuv420p[vcat];anullsrc=r=48000:cl=stereo,atrim=duration={duration:.4}[acat];"));
+    let mut video_output_label: String;
+    if base_entries.is_empty() {
+        graph.push_str(&format!("color=c=black:s={width}x{height}:r={fps}:d={duration:.4},format=yuv420p,setsar=1[vcat];anullsrc=r=48000:cl=stereo,atrim=duration={duration:.4}[acat];"));
+        video_output_label = "vcat".to_owned();
     } else {
         let tail = (duration - timeline_end).max(0.0);
         if tail > 0.001 {
             let v = format!("gapv{segment_id}");
-            let a = format!("gapa{segment_id}");
-            graph.push_str(&format!("color=c=black:s={width}x{height}:r={fps}:d={tail:.4},format=yuv420p[{v}];anullsrc=r=48000:cl=stereo,atrim=duration={tail:.4}[{a}];"));
-            concat_pairs.push(format!("[{v}][{a}]"));
+            graph.push_str(&format!("color=c=black:s={width}x{height}:r={fps}:d={tail:.4},format=yuv420p,setsar=1[{v}];"));
+            base_entries.push(BaseEntry {
+                v,
+                trans_from_prev: None,
+                clip_end: None,
+            });
+        }
+        // Видео базовой дорожки: xfade на переходах, concat на разрывах.
+        // Окно перехода центрировано на стыке, поэтому суммарная длина
+        // совпадает с номинальной длиной таймлайна.
+        let mut cur = base_entries[0].v.clone();
+        for (i, entry) in base_entries.iter().enumerate().skip(1) {
+            if let Some((kind, half, cut)) = entry.trans_from_prev {
+                let next_label = format!("vxf{i}");
+                graph.push_str(&format!(
+                    "[{cur}][{}]xfade=transition={}:duration={:.4}:offset={:.4},format=yuv420p,setsar=1[{next_label}];",
+                    entry.v,
+                    kind.ffmpeg_name(),
+                    2.0 * half,
+                    (cut - half).max(0.0)
+                ));
+                cur = next_label;
+            } else {
+                let next_label = format!("vcat{i}");
+                graph.push_str(&format!(
+                    "[{cur}][{}]concat=n=2:v=1,format=yuv420p,setsar=1[{next_label}];",
+                    entry.v
+                ));
+                cur = next_label;
+            }
+        }
+        video_output_label = cur;
+        // Звук базовой дорожки: сегменты с ручками расставлены adelay и
+        // суммируются amix (окна гейнов уже применены по сегментам).
+        graph.push_str(&format!(
+            "anullsrc=r=48000:cl=stereo,atrim=duration={duration:.4}[abase];"
+        ));
+        let mut audio_labels = String::from("[abase]");
+        for label in &base_audio {
+            audio_labels.push_str(&format!("[{label}]"));
         }
         graph.push_str(&format!(
-            "{}concat=n={}:v=1:a=1[vcat][acat];",
-            concat_pairs.concat(),
-            concat_pairs.len()
+            "{audio_labels}amix=inputs={}:duration=longest:dropout_transition=0:normalize=0,atrim=duration={duration:.4}[acat];",
+            base_audio.len() + 1
         ));
     }
     let overlay_video_clips: Vec<Clip> =
@@ -3814,89 +4539,191 @@ pub fn render_mp4(
             .into_iter()
             .flat_map(expand_transform_keyframe_clips)
             .collect();
-    let mut video_output_label = "vcat".to_owned();
-    for (n, clip) in overlay_video_clips.iter().enumerate() {
-        let asset = media
-            .iter()
-            .find(|asset| asset.id == clip.media_id && asset.has_video)
-            .ok_or("Видеофайл на верхней дорожке не найден.")?;
-        let visible_start = clip.start.max(0.0);
-        let visible_end = clip.end().min(duration);
-        let visible_duration = (visible_end - visible_start).max(0.0);
-        if visible_duration <= 0.001 {
-            continue;
+    // Оверлейные дорожки: цепочка на каждую дорожку (xfade на стыках,
+    // прозрачные сегменты на разрывах), затем цепочка поверх видео.
+    {
+        struct OvEntry {
+            v: String,
+            trans_from_prev: Option<(TransitionKind, f64, f64)>,
+            clip_end: Option<f64>,
+            ext_start: f64,
+            ext_end: f64,
         }
-        let speed = clip.speed.clamp(0.25, 4.0);
-        let source_start = clip.source_in + (visible_start - clip.start).max(0.0) * speed;
-        let source_duration = visible_duration * speed;
-        let input_id = input_count;
-        input_count += 1;
-        let trim_start = push_export_input(&mut args, &asset.path, source_start);
-
-        let scale = clip.scale.clamp(0.05, 4.0);
-        let scaled_width = ((width as f64 * scale / 2.0).round() as u32 * 2).max(2);
-        let scaled_height = ((height as f64 * scale / 2.0).round() as u32 * 2).max(2);
-        let has_transform = clip.rotation.abs() > 0.01
-            || clip.transform_x.abs() > 0.01
-            || clip.transform_y.abs() > 0.01;
-        let framing = if has_transform {
-            let mode = if scale > 1.0 { "increase" } else { "decrease" };
-            format!("scale={scaled_width}:{scaled_height}:force_original_aspect_ratio={mode}")
-        } else if scale > 1.0 {
-            format!("scale={scaled_width}:{scaled_height}:force_original_aspect_ratio=increase,crop={width}:{height}")
-        } else {
-            format!("scale={scaled_width}:{scaled_height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black@0")
-        };
-        let balance = format!(
-            "colorbalance=rs={:.4}:gs={:.4}:bs={:.4}:rm={:.4}:gm={:.4}:bm={:.4}:rh={:.4}:gh={:.4}:bh={:.4}",
-            clip.lift[0], clip.lift[1], clip.lift[2], clip.gamma[0], clip.gamma[1], clip.gamma[2], clip.gain[0], clip.gain[1], clip.gain[2]
-        );
-        let rotation = if has_transform {
-            transform_block(
-                width,
-                height,
-                clip.rotation,
-                transform_offset_px(clip.transform_x, width as f64, TRANSFORM_REFERENCE_WIDTH),
-                transform_offset_px(clip.transform_y, height as f64, TRANSFORM_REFERENCE_HEIGHT),
-            )
-        } else {
-            String::new()
-        };
-        let effect_filter = clip.effect.ffmpeg_filter(clip.effect_intensity);
-        let title_filter = if clip.title.trim().is_empty() {
-            String::new()
-        } else {
-            let title_path = std::env::temp_dir().join(format!(
-                "kadrix-title-overlay-{}-{n}.txt",
-                std::process::id()
+        let mut overlay_tracks: Vec<usize> =
+            overlay_video_clips.iter().map(|clip| clip.track).collect();
+        overlay_tracks.sort_unstable();
+        overlay_tracks.dedup();
+        let mut ov_id = 0usize;
+        for track in overlay_tracks {
+            let track_clips: Vec<&Clip> = overlay_video_clips
+                .iter()
+                .filter(|clip| clip.track == track)
+                .collect();
+            let mut entries: Vec<OvEntry> = Vec::new();
+            let mut prev_end: Option<f64> = None;
+            for clip in &track_clips {
+                let asset = media
+                    .iter()
+                    .find(|asset| asset.id == clip.media_id && asset.has_video)
+                    .ok_or("Видеофайл на верхней дорожке не найден.")?;
+                let seg = ov_id;
+                ov_id += 1;
+                let eff_in = effs
+                    .iter()
+                    .find(|e| e.right_id == clip.id && e.track == track)
+                    .copied();
+                let eff_out = effs
+                    .iter()
+                    .find(|e| e.left_id == clip.id && e.track == track)
+                    .copied();
+                let contiguous = prev_end.map_or(false, |end| (end - clip.start).abs() <= 0.02)
+                    && entries
+                        .last()
+                        .map_or(false, |entry| entry.clip_end.is_some());
+                let trans_from_prev = if contiguous {
+                    eff_in.map(|e| (e.kind, e.half, e.cut))
+                } else {
+                    None
+                };
+                let ext_in = trans_from_prev.map(|(_, half, _)| half).unwrap_or(0.0);
+                let ext_out = eff_out.map(|e| e.half).unwrap_or(0.0);
+                let ext_start = (clip.start - ext_in).max(0.0);
+                let ext_end = (clip.end() + ext_out).min(duration);
+                if ext_end - ext_start <= 0.001 {
+                    prev_end = Some(clip.end());
+                    continue;
+                }
+                if let Some(end) = prev_end {
+                    let gap = ext_start - end;
+                    if gap > 0.001 && trans_from_prev.is_none() {
+                        let v = format!("ovgap{seg}");
+                        graph.push_str(&format!(
+                            "color=c=black@0.0:s={width}x{height}:r={fps}:d={gap:.4},format=yuva420p,setsar=1[{v}];"
+                        ));
+                        entries.push(OvEntry {
+                            v,
+                            trans_from_prev: None,
+                            clip_end: None,
+                            ext_start: end,
+                            ext_end: end + gap,
+                        });
+                    }
+                }
+                let speed = clip.speed.clamp(0.25, 4.0);
+                let source_start = clip.source_in + (ext_start - clip.start) * speed;
+                let source_duration = (ext_end - ext_start) * speed;
+                let input_id = input_count;
+                input_count += 1;
+                let trim_start = push_export_input(&mut args, &asset.path, source_start);
+                let scale = clip.scale.clamp(0.05, 4.0);
+                let scaled_width = ((width as f64 * scale / 2.0).round() as u32 * 2).max(2);
+                let scaled_height = ((height as f64 * scale / 2.0).round() as u32 * 2).max(2);
+                let has_transform = clip.rotation.abs() > 0.01
+                    || clip.transform_x.abs() > 0.01
+                    || clip.transform_y.abs() > 0.01;
+                let framing = if has_transform {
+                    format!("scale={scaled_width}:{scaled_height}:force_original_aspect_ratio=decrease")
+                } else if scale > 1.0 {
+                    format!("scale={scaled_width}:{scaled_height}:force_original_aspect_ratio=increase,crop={width}:{height}")
+                } else {
+                    format!("scale={scaled_width}:{scaled_height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black@0")
+                };
+                let balance = format!(
+                    "colorbalance=rs={:.4}:gs={:.4}:bs={:.4}:rm={:.4}:gm={:.4}:bm={:.4}:rh={:.4}:gh={:.4}:bh={:.4}",
+                    clip.lift[0], clip.lift[1], clip.lift[2], clip.gamma[0], clip.gamma[1], clip.gamma[2], clip.gain[0], clip.gain[1], clip.gain[2]
+                );
+                let rotation = if has_transform {
+                    transform_block(
+                        width,
+                        height,
+                        clip.rotation,
+                        transform_offset_px(clip.transform_x, width as f64, TRANSFORM_REFERENCE_WIDTH),
+                        transform_offset_px(clip.transform_y, height as f64, TRANSFORM_REFERENCE_HEIGHT),
+                    )
+                } else {
+                    String::new()
+                };
+                let effect_filter = clip.effect.ffmpeg_filter(clip.effect_intensity);
+                let title_filter = if clip.title.trim().is_empty() {
+                    String::new()
+                } else {
+                    let title_path = std::env::temp_dir().join(format!(
+                        "kadrix-title-overlay-{seg}.txt",
+                        std::process::id()
+                    ));
+                    std::fs::write(&title_path, clip.title.as_bytes())
+                        .map_err(|error| format!("не удалось создать файл титра: {error}"))?;
+                    temp_files.0.push(title_path.clone());
+                    let path = escape_filter_path(&title_path.to_string_lossy());
+                    let font = [
+                        "/usr/share/fonts/TTF/DejaVuSans.ttf",
+                        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                        "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+                    ]
+                    .iter()
+                    .find(|candidate| Path::new(candidate).exists())
+                    .map(|font| format!("fontfile='{font}':"))
+                    .unwrap_or_default();
+                    format!(",drawtext={font}textfile='{path}':fontcolor=white:fontsize={}:x=(w-text_w)/2:y=h*0.78:box=1:boxcolor=black@0.45:boxborderw=12:expansion=none", title_fontsize_px(clip.title_size, height))
+                };
+                let opacity_filter = if clip.opacity < 0.999 {
+                    format!(",colorchannelmixer=aa={:.4}", clip.opacity.clamp(0.0, 1.0))
+                } else {
+                    String::new()
+                };
+                let label = format!("video_overlay{seg}");
+                graph.push_str(&format!(
+                    "[{input_id}:v:0]trim=start={trim_start:.4}:duration={source_duration:.4},setpts=(PTS-STARTPTS)/{speed:.4},format=rgba{opacity_filter},{framing}{rotation},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{effect_filter}{title_filter},fps={fps},format=yuva420p[{label}];",
+                    clip.brightness, clip.contrast, clip.saturation
+                ));
+                entries.push(OvEntry {
+                    v: label,
+                    trans_from_prev,
+                    clip_end: Some(clip.end()),
+                    ext_start,
+                    ext_end,
+                });
+                prev_end = Some(clip.end());
+            }
+            if entries.is_empty() {
+                continue;
+            }
+            let chain_start = entries
+                .iter()
+                .map(|entry| entry.ext_start)
+                .fold(f64::INFINITY, f64::min);
+            let chain_end = entries
+                .last()
+                .map(|entry| entry.ext_end)
+                .unwrap_or(chain_start);
+            let mut cur = entries[0].v.clone();
+            for (i, entry) in entries.iter().enumerate().skip(1) {
+                if let Some((kind, half, cut)) = entry.trans_from_prev {
+                    let next_label = format!("ovxf{track}_{i}");
+                    graph.push_str(&format!(
+                        "[{cur}][{}]xfade=transition={}:duration={:.4}:offset={:.4},format=yuva420p,setsar=1[{next_label}];",
+                        entry.v,
+                        kind.ffmpeg_name(),
+                        2.0 * half,
+                        (cut - half - chain_start).max(0.0)
+                    ));
+                    cur = next_label;
+                } else {
+                    let next_label = format!("ovcat{track}_{i}");
+                    graph.push_str(&format!(
+                        "[{cur}][{}]concat=n=2:v=1,format=yuva420p,setsar=1[{next_label}];",
+                        entry.v
+                    ));
+                    cur = next_label;
+                }
+            }
+            let overlay_label = format!("video_overlay_track{track}");
+            let next_video_label = format!("video_composite_track{track}");
+            graph.push_str(&format!(
+                "[{cur}]setpts=PTS-STARTPTS+{chain_start:.4}/TB,format=yuva420p[{overlay_label}];[{video_output_label}][{overlay_label}]overlay=x=0:y=0:eof_action=pass:shortest=0:repeatlast=0:enable='between(t,{chain_start:.4},{chain_end:.4})'[{next_video_label}];"
             ));
-            std::fs::write(&title_path, clip.title.as_bytes())
-                .map_err(|error| format!("не удалось создать файл титра: {error}"))?;
-            temp_files.0.push(title_path.clone());
-            let path = escape_filter_path(&title_path.to_string_lossy());
-            let font = [
-                "/usr/share/fonts/TTF/DejaVuSans.ttf",
-                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-                "/usr/share/fonts/noto/NotoSans-Regular.ttf",
-            ]
-            .iter()
-            .find(|candidate| Path::new(candidate).exists())
-            .map(|font| format!("fontfile='{font}':"))
-            .unwrap_or_default();
-            format!(",drawtext={font}textfile='{path}':fontcolor=white:fontsize={}:x=(w-text_w)/2:y=h*0.78:box=1:boxcolor=black@0.45:boxborderw=12:expansion=none", title_fontsize_px(clip.title_size, height))
-        };
-        let opacity_filter = if clip.opacity < 0.999 {
-            format!(",colorchannelmixer=aa={:.4}", clip.opacity.clamp(0.0, 1.0))
-        } else {
-            String::new()
-        };
-        let overlay_label = format!("video_overlay{n}");
-        let next_video_label = format!("video_composite{n}");
-        graph.push_str(&format!(
-            "[{input_id}:v:0]trim=start={trim_start:.4}:duration={source_duration:.4},setpts=(PTS-STARTPTS)/{speed:.4}+{visible_start:.4}/TB,format=rgba{opacity_filter},{framing}{rotation},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{effect_filter}{title_filter},fps={fps},format=yuva420p[{overlay_label}];[{video_output_label}][{overlay_label}]overlay=x=0:y=0:eof_action=pass:shortest=0:repeatlast=0:enable='between(t,{visible_start:.4},{visible_end:.4})'[{next_video_label}];",
-            clip.brightness, clip.contrast, clip.saturation
-        ));
-        video_output_label = next_video_label;
+            video_output_label = next_video_label;
+        }
     }
 
     let overlay_clips: Vec<&Clip> = clips
@@ -3918,13 +4745,20 @@ pub fn render_mp4(
             .ok_or("Аудиоисточник не найден.")?;
         let input_id = input_count;
         input_count += 1;
-        let trim_start = push_export_input(&mut args, &asset.path, clip.source_in);
+        let window = clip_audio_window(clip, clips, media, video_tracks, &effs);
+        let trim_start = push_export_input(
+            &mut args,
+            &asset.path,
+            clip.source_in - window.h_in * clip.speed.clamp(0.25, 4.0),
+        );
         let label = format!("mix{n}");
-        let delay = (clip.start.max(0.0) * 1000.0) as u64;
         let speed = atempo_chain(clip.speed);
         let overlay_volume = audible_volume(clip, tracks, master_volume);
-        let partner_fade = export_partner_audio_fade(clip, clips, video_tracks);
-        graph.push_str(&format!("[{input_id}:a:0]atrim=start={:.4}:duration={:.4},asetpts=PTS-STARTPTS,{speed},aresample=48000,{EXPORT_STEREO_AUDIO},volume={:.4}{partner_fade},adelay={delay}|{delay},apad,atrim=duration={duration:.4}[{label}];", trim_start, clip.duration * clip.speed, overlay_volume));
+        let (h_in, h_out, partner_fade) =
+            export_partner_audio_fade(clip, clips, media, video_tracks, &effs);
+        let ext_start = (clip.start - h_in).max(0.0);
+        let delay = (ext_start * 1000.0) as u64;
+        graph.push_str(&format!("[{input_id}:a:0]atrim=start={:.4}:duration={:.4},asetpts=PTS-STARTPTS,{speed},aresample=48000,{EXPORT_STEREO_AUDIO},volume={:.4}{partner_fade},adelay={delay}|{delay},apad,atrim=duration={duration:.4}[{label}];", trim_start, (clip.duration + h_in + h_out) * clip.speed, overlay_volume));
         overlay_labels.push(format!("[{label}]"));
     }
 
