@@ -613,7 +613,10 @@ impl KadrixApp {
                 let name_max_chars = ((card.right() - 40.0 - info_x) / 6.5).max(4.0) as usize;
                 let raw_name = asset.name();
                 let display_name = if raw_name.chars().count() > name_max_chars {
-                    let keep: String = raw_name.chars().take(name_max_chars.saturating_sub(1)).collect();
+                    let keep: String = raw_name
+                        .chars()
+                        .take(name_max_chars.saturating_sub(1))
+                        .collect();
                     format!("{keep}…")
                 } else {
                     raw_name
@@ -644,8 +647,14 @@ impl KadrixApp {
                 if response.drag_started() { self.media_drag = Some(id); }
                 if response.dragged() {
                     if let Some(ptr) = response.interact_pointer_pos() {
-                        let ghost = Rect::from_min_size(ptr - Vec2::new(60.0, 12.0), Vec2::new(200.0, 24.0));
-                        let layer = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, ui.id().with(("media-drag-ghost", id))));
+                        let ghost = Rect::from_min_size(
+                            ptr - Vec2::new(60.0, 12.0),
+                            Vec2::new(200.0, 24.0),
+                        );
+                        let layer = ui.ctx().layer_painter(egui::LayerId::new(
+                            egui::Order::Foreground,
+                            ui.id().with(("media-drag-ghost", id)),
+                        ));
                         layer.rect_filled(ghost, 4.0, Color32::from_black_alpha(165));
                         layer.text(ghost.center(), Align2::CENTER_CENTER, asset.name(), FontId::proportional(12.0), Color32::WHITE);
                     }

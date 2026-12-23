@@ -217,9 +217,8 @@ impl KadrixApp {
             };
             if zoom_modifier && delta.y.abs() > 0.1 {
                 let anchor_time = timeline_time_at_x(pointer.x, left, self.timeline_offset, pps);
-                self.zoom =
-                    (self.zoom * if delta.y > 0.0 { 1.08 } else { 1.0 / 1.08 })
-                        .clamp(TIMELINE_ZOOM_MIN, TIMELINE_ZOOM_MAX);
+                self.zoom = (self.zoom * if delta.y > 0.0 { 1.08 } else { 1.0 / 1.08 })
+                    .clamp(TIMELINE_ZOOM_MIN, TIMELINE_ZOOM_MAX);
                 pps = 9.0 * self.zoom;
                 self.timeline_offset =
                     (anchor_time - timeline_time_at_x(pointer.x, left, 0.0, pps)).max(0.0);
@@ -729,7 +728,8 @@ impl KadrixApp {
             }
             // Весь клип рисуется только внутри области дорожек: заголовки
             // слева и линейка сверху клипами не перекрываются никогда.
-            let tracks_rect = Rect::from_min_max(Pos2::new(left, rect.top() + ruler_h), rect.max);
+            let tracks_rect =
+                Rect::from_min_max(Pos2::new(left, rect.top() + ruler_h), rect.max);
             let painter = painter.with_clip_rect(clip_rect.intersect(tracks_rect));
             let selected = self.selected_clip == Some(clip.id);
             let asset_name = self

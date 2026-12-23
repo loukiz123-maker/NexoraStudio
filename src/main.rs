@@ -16,9 +16,9 @@ use eframe::egui::{self, Align, Align2, Color32, FontId, Layout, Pos2, Rect, Sen
 use egui_dock::{DockArea, DockState, NodeIndex, Style as DockStyle, TabViewer};
 use egui_phosphor::regular as icons;
 use media::{
-    Clip, ColorGrade, Frame, FrameRequest, FrameRequestQueue, Media, PreviewLayer, PreviewTarget,
-    TrackControl, FRAME_HEIGHT, FRAME_WIDTH, WAVEFORM_HEIGHT, WAVEFORM_WIDTH,
-    ripple_delete_starts,
+    ripple_delete_starts, Clip, ColorGrade, Frame, FrameRequest, FrameRequestQueue, Media,
+    PreviewLayer, PreviewTarget, TrackControl, FRAME_HEIGHT, FRAME_WIDTH, WAVEFORM_HEIGHT,
+    WAVEFORM_WIDTH,
 };
 use serde::{Deserialize, Serialize};
 
@@ -352,8 +352,8 @@ fn zoom_range(start: f64, end: f64, view_width_px: f32) -> Option<(f64, f32)> {
     if span <= 0.0 || view_width_px <= 0.0 {
         return None;
     }
-    let zoom =
-        (view_width_px as f64 / span / 9.0).clamp(TIMELINE_ZOOM_MIN as f64, TIMELINE_ZOOM_MAX as f64) as f32;
+    let zoom = (view_width_px as f64 / span / 9.0)
+        .clamp(TIMELINE_ZOOM_MIN as f64, TIMELINE_ZOOM_MAX as f64) as f32;
     Some((from, zoom))
 }
 
@@ -361,7 +361,11 @@ fn zoom_range(start: f64, end: f64, view_width_px: f32) -> Option<(f64, f32)> {
 /// любой длительности (в пределах границ зума). Ширина вида хранится в
 /// поле ширины вида с прошлого кадра отрисовки таймлайна.
 pub fn fit_zoom(duration: f64, view_width_px: f32) -> f32 {
-    let width = if view_width_px > 0.0 { view_width_px } else { 900.0 };
+    let width = if view_width_px > 0.0 {
+        view_width_px
+    } else {
+        900.0
+    };
     (width as f64 / (9.0 * duration.max(1.0)))
         .clamp(TIMELINE_ZOOM_MIN as f64, TIMELINE_ZOOM_MAX as f64) as f32
 }
@@ -4353,11 +4357,7 @@ impl KadrixApp {
             self.pending_media_removal = None;
             return;
         };
-        let clips_count = self
-            .clips
-            .iter()
-            .filter(|clip| clip.media_id == id)
-            .count();
+        let clips_count = self.clips.iter().filter(|clip| clip.media_id == id).count();
         let mut remove = false;
         let mut cancel = false;
         egui::Window::new("Удаление материала из проекта")
@@ -4387,11 +4387,7 @@ impl KadrixApp {
     fn remove_media_from_project(&mut self, id: u64) {
         // Снимок истории включает медиатеку: удаление полностью обратимо.
         self.remember_edit();
-        let removed_clips = self
-            .clips
-            .iter()
-            .filter(|clip| clip.media_id == id)
-            .count();
+        let removed_clips = self.clips.iter().filter(|clip| clip.media_id == id).count();
         self.media.retain(|item| item.id != id);
         prune_media_from_bins(&mut self.bins, id);
         self.material_meta_cache.remove(&id);
@@ -6736,13 +6732,12 @@ impl KadrixApp {
                 .filter(|clip| clip.track == track)
                 .map(|clip| (clip.id, clip.start, clip.end()))
                 .collect();
-            ordered.sort_by(|a, b| {
-                a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal)
-            });
-            let intervals: Vec<(f64, f64)> =
-                ordered.iter().map(|&(_, start, end)| (start, end)).collect();
-            let new_starts =
-                ripple_delete_starts(&intervals, removed.start, removed.end(), false);
+            ordered.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+            let intervals: Vec<(f64, f64)> = ordered
+                .iter()
+                .map(|&(_, start, end)| (start, end))
+                .collect();
+            let new_starts = ripple_delete_starts(&intervals, removed.start, removed.end(), false);
             for ((clip_id, _, _), new_start) in ordered.iter().zip(new_starts) {
                 if let Some(clip) = self.clips.iter_mut().find(|clip| clip.id == *clip_id) {
                     clip.start = new_start;
@@ -9203,7 +9198,13 @@ mod project_tests {
     #[test]
     fn fit_zoom_makes_whole_project_fit_view() {
         use super::fit_zoom;
-        for &(duration, width) in &[(11.0, 900.0), (1000.0, 900.0), (4000.0, 900.0), (60.0, 1366.0), (0.5, 900.0)] {
+        for &(duration, width) in &[
+            (11.0, 900.0),
+            (1000.0, 900.0),
+            (4000.0, 900.0),
+            (60.0, 1366.0),
+            (0.5, 900.0),
+        ] {
             let zoom = fit_zoom(duration, width);
             let visible = (width as f64) / (9.0 * zoom as f64);
             assert!(
@@ -11172,9 +11173,18 @@ mod project_tests {
     fn bin_membership_count_counts_bins() {
         let mut app = linked_pair_app();
         app.bins = vec![
-            MediaBin { name: "A".into(), media_ids: vec![7] },
-            MediaBin { name: "B".into(), media_ids: vec![7, 9] },
-            MediaBin { name: "C".into(), media_ids: vec![] },
+            MediaBin {
+                name: "A".into(),
+                media_ids: vec![7],
+            },
+            MediaBin {
+                name: "B".into(),
+                media_ids: vec![7, 9],
+            },
+            MediaBin {
+                name: "C".into(),
+                media_ids: vec![],
+            },
         ];
         assert_eq!(app.bin_membership_count(7), 2);
         assert_eq!(app.bin_membership_count(9), 1);
@@ -11199,7 +11209,11 @@ mod project_tests {
         app.tracks[audio_track].locked = true;
         app.selected_clip = Some(10);
         app.ripple_delete_selected();
-        let audio = app.clips.iter().find(|clip| clip.id == 11).expect("audio stays");
+        let audio = app
+            .clips
+            .iter()
+            .find(|clip| clip.id == 11)
+            .expect("audio stays");
         assert_eq!((audio.start, audio.duration), (0.0, 4.0));
         let shifted = app
             .clips
@@ -11208,7 +11222,11 @@ mod project_tests {
             .expect("follower stays");
         assert_eq!(shifted.start, 0.0);
         assert!(app.clips.iter().all(|clip| clip.id != 10));
-        assert!(app.status.contains("заблокированные"), "status: {}", app.status);
+        assert!(
+            app.status.contains("заблокированные"),
+            "status: {}",
+            app.status
+        );
     }
 
     #[test]
