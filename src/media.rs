@@ -3436,9 +3436,11 @@ mod tests {
             link_group: None,
         };
         // Предыдущий немой V1-клип: без него у входящего перехода
-        // нет стыка, и фейд по правилам равен нулю.
+        // нет стыка, и фейд по правилам равен нулю. Хвост источника
+        // левого клипа даёт исходящий handle стыка.
         let mut previous = base(0, 0, 0.0, 1);
         previous.volume = 0.0;
+        previous.duration = 1.0;
         // Связанная пара на стыке: видео (id 1, V1) + аудио (id 2, A1),
         // у видео — входящий переход; второй клип идёт на скорости 4x.
         let mut video = base(1, 0, 2.0, 1);
@@ -3446,6 +3448,9 @@ mod tests {
         video.link_group = Some(7);
         let mut audio = base(2, 1, 2.0, 2);
         audio.link_group = Some(7);
+        // Источник аудио-партнёра начинается до стыка: centred-окно
+        // перехода у правого клипа требует входящего handle.
+        audio.source_in = 1.0;
         let mut fast = base(3, 1, 4.0, 2);
         fast.speed = 4.0;
         let clips = vec![previous, video, audio, fast];
