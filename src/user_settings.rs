@@ -851,7 +851,11 @@ mod tests {
         // track_height — загрузка игнорирует неизвестные поля и
         // подставляет текущие значения по типам дорожек (72/56).
         let legacy_path = temp_path();
-        std::fs::write(&legacy_path, r#"{"version":1,"timeline_height":310.0,"track_height":48.0}"#).unwrap();
+        std::fs::write(
+            &legacy_path,
+            r#"{"version":1,"timeline_height":310.0,"track_height":48.0}"#,
+        )
+        .unwrap();
         let legacy = load(&legacy_path).unwrap();
         let _ = std::fs::remove_file(&legacy_path);
         assert_eq!(legacy.ui_scale, 1.0);
