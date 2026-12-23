@@ -3436,15 +3436,16 @@ mod tests {
             link_group: None,
         };
         // Предыдущий немой V1-клип: без него у входящего перехода
-        // нет стыка, и фейд по правилам равен нулю. Хвост источника
-        // левого клипа даёт исходящий handle стыка.
+        // нет стыка, и фейд по правилам равен нулю.
         let mut previous = base(0, 0, 0.0, 1);
         previous.volume = 0.0;
-        previous.duration = 1.0;
         // Связанная пара на стыке: видео (id 1, V1) + аудио (id 2, A1),
         // у видео — входящий переход; второй клип идёт на скорости 4x.
         let mut video = base(1, 0, 2.0, 1);
         video.transition_in = true;
+        // Centred-окно перехода требует handle до стыка у правого
+        // видеоклипа (и у его аудио-партнёра ниже).
+        video.source_in = 1.0;
         video.link_group = Some(7);
         let mut audio = base(2, 1, 2.0, 2);
         audio.link_group = Some(7);
@@ -3485,8 +3486,10 @@ mod tests {
             vec![2, 3]
         );
         assert!(joined.contains("sin(1.5707963"), "fade missing: {joined}");
+        // Сегмент аудио-партнёра начинается на входящий handle (0.25 с)
+        // раньше стыка: задержка 1.75 с, а не 2.0 с.
         assert!(
-            joined.contains("adelay=2000|2000"),
+            joined.contains("adelay=1750|1750"),
             "delay missing: {joined}"
         );
         assert!(
