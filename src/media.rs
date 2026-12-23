@@ -4632,8 +4632,16 @@ pub fn render_mp4(
                         width,
                         height,
                         clip.rotation,
-                        transform_offset_px(clip.transform_x, width as f64, TRANSFORM_REFERENCE_WIDTH),
-                        transform_offset_px(clip.transform_y, height as f64, TRANSFORM_REFERENCE_HEIGHT),
+                        transform_offset_px(
+                            clip.transform_x,
+                            width as f64,
+                            TRANSFORM_REFERENCE_WIDTH,
+                        ),
+                        transform_offset_px(
+                            clip.transform_y,
+                            height as f64,
+                            TRANSFORM_REFERENCE_HEIGHT,
+                        ),
                     )
                 } else {
                     String::new()

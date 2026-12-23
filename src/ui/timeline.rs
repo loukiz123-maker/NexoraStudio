@@ -932,7 +932,9 @@ impl KadrixApp {
                     ui.close_menu();
                 }
                 if clip.transition().is_some()
-                    && ui.button(format!("{} Убрать переход", icons::LINK_BREAK)).clicked()
+                    && ui
+                        .button(format!("{} Убрать переход", icons::LINK_BREAK))
+                        .clicked()
                 {
                     clip_action = Some((clip.id, 12));
                     ui.close_menu();

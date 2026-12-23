@@ -254,20 +254,13 @@ impl KadrixApp {
                     .map(|clip| (clip.end(), clip.track))?;
                 self.clips
                     .iter()
-                    .find(|clip| {
-                        clip.track == track && (clip.start - selected_end).abs() <= 0.02
-                    })
+                    .find(|clip| clip.track == track && (clip.start - selected_end).abs() <= 0.02)
                     .map(|clip| clip.id)
             });
         let Some(right_id) = right_id else {
             return;
         };
-        let Some(right_clip) = self
-            .clips
-            .iter()
-            .find(|clip| clip.id == right_id)
-            .cloned()
-        else {
+        let Some(right_clip) = self.clips.iter().find(|clip| clip.id == right_id).cloned() else {
             return;
         };
         let locked = self.track_locked(right_clip.track);
@@ -301,10 +294,7 @@ impl KadrixApp {
             {
                 self.remember_edit_coalesced();
                 if let Some(clip) = self.clips.iter_mut().find(|clip| clip.id == right_id) {
-                    clip.set_transition(Some(crate::media::ClipTransition {
-                        kind,
-                        duration,
-                    }));
+                    clip.set_transition(Some(crate::media::ClipTransition { kind, duration }));
                 }
                 self.project_dirty = true;
                 self.seek_timeline();
