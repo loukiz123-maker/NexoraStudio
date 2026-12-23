@@ -234,14 +234,8 @@ impl KadrixApp {
 
     /// Громкость клипа как дБ-фейдер (−60..+12 дБ): значение слайдера —
     /// децибелы, хранится линейный гейн; нижний край шкалы — точный ноль.
-    fn clip_db_slider<F, G>(
-        &mut self,
-        index: usize,
-        ui: &mut egui::Ui,
-        label: &str,
-        get: F,
-        set: G,
-    ) where
+    fn clip_db_slider<F, G>(&mut self, index: usize, ui: &mut egui::Ui, label: &str, get: F, set: G)
+    where
         F: Fn(&Clip) -> f64,
         G: Fn(&mut Clip, f64),
     {
@@ -800,8 +794,7 @@ impl KadrixApp {
                         .color(theme::TEXT_SECONDARY),
                 );
                 let width = (ui.available_width() - 22.0).max(60.0);
-                let (rect, _) =
-                    ui.allocate_exact_size(Vec2::new(width, 12.0), Sense::hover());
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 12.0), Sense::hover());
                 scale_rect = Some(rect);
                 painter.rect_filled(rect, 2.0, theme::BG_RAISED);
                 let fill = frac(peak);
@@ -1001,8 +994,7 @@ impl KadrixApp {
                             .changed()
                         {
                             self.remember_edit_coalesced();
-                            self.tracks[track].volume =
-                                media::db_to_gain(volume_db as f64);
+                            self.tracks[track].volume = media::db_to_gain(volume_db as f64);
                         }
                         let readout = ui
                             .add(

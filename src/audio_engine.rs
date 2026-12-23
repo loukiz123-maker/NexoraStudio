@@ -191,8 +191,7 @@ impl AudioEngine {
             .map_err(|error| format!("поток декодера звука: {error}"))?;
 
         let played_frames = Arc::new(AtomicU64::new(0));
-        let levels: Arc<(AtomicU32, AtomicU32)> =
-            Arc::new((AtomicU32::new(0), AtomicU32::new(0)));
+        let levels: Arc<(AtomicU32, AtomicU32)> = Arc::new((AtomicU32::new(0), AtomicU32::new(0)));
         let stream = build_output_stream(
             &device,
             &config,
@@ -277,8 +276,7 @@ fn build_output_stream(
                         let (mut peak_l, mut peak_r) = (0.0_f32, 0.0_f32);
                         for (index, out) in data.iter_mut().enumerate() {
                             let sample = guard.pop_front().unwrap_or(0);
-                            let magnitude =
-                                (sample.unsigned_abs() as f32) / 32768.0;
+                            let magnitude = (sample.unsigned_abs() as f32) / 32768.0;
                             if index % channel_count == 1 {
                                 peak_r = peak_r.max(magnitude);
                             } else {
@@ -287,9 +285,11 @@ fn build_output_stream(
                             *out = <$sample as cpal::FromSample<i16>>::from_sample_(sample);
                         }
                         drop(guard);
-                        callback_levels.0
+                        callback_levels
+                            .0
                             .store(peak_l.min(1.0).to_bits(), Ordering::Release);
-                        callback_levels.1
+                        callback_levels
+                            .1
                             .store(peak_r.min(1.0).to_bits(), Ordering::Release);
                         callback_played.fetch_add(frames as u64, Ordering::AcqRel);
                     },
