@@ -3234,7 +3234,7 @@ pub fn measure_timeline_loudness(
         let label = format!("meas{input_id}");
         let delay = (clip.start.max(0.0) * 1000.0) as u64;
         let speed = atempo_chain(clip.speed);
-        graph.push_str(&format!("[{input_id}:a:0]atrim=start={trim_start:.4}:duration={:.4},asetpts=PTS-STARTPTS,atempo={speed},aresample=48000,{EXPORT_STEREO_AUDIO},volume={volume:.4},adelay={delay}|{delay},apad,atrim=duration={duration:.4}[{label}];", clip.duration * clip.speed));
+        graph.push_str(&format!("[{input_id}:a:0]atrim=start={trim_start:.4}:duration={:.4},asetpts=PTS-STARTPTS,{speed},aresample=48000,{EXPORT_STEREO_AUDIO},volume={volume:.4},adelay={delay}|{delay},apad,atrim=duration={duration:.4}[{label}];", clip.duration * clip.speed));
         labels.push(format!("[{label}]"));
     }
     if labels.is_empty() {
@@ -3864,7 +3864,7 @@ pub fn render_mp4(
         let speed = atempo_chain(clip.speed);
         let overlay_volume = audible_volume(clip, tracks, master_volume);
         let partner_fade = export_partner_audio_fade(clip, clips, video_tracks);
-        graph.push_str(&format!("[{input_id}:a:0]atrim=start={:.4}:duration={:.4},asetpts=PTS-STARTPTS,atempo={speed},aresample=48000,{EXPORT_STEREO_AUDIO},volume={:.4}{partner_fade},adelay={delay}|{delay},apad,atrim=duration={duration:.4}[{label}];", trim_start, clip.duration * clip.speed, overlay_volume));
+        graph.push_str(&format!("[{input_id}:a:0]atrim=start={:.4}:duration={:.4},asetpts=PTS-STARTPTS,{speed},aresample=48000,{EXPORT_STEREO_AUDIO},volume={:.4}{partner_fade},adelay={delay}|{delay},apad,atrim=duration={duration:.4}[{label}];", trim_start, clip.duration * clip.speed, overlay_volume));
         overlay_labels.push(format!("[{label}]"));
     }
 
