@@ -2811,15 +2811,7 @@ mod tests {
         // Файлы не существуют: граф строится только для существующих путей,
         // поэтому проверяем фильтрацию, затем подменяем путь существующим.
         let (args, sources) = super::timeline_playback_audio_args(
-            &clips,
-            &media,
-            &tracks,
-            1,
-            1.0,
-            0.0,
-            48000,
-            2,
-            6.0,
+            &clips, &media, &tracks, 1, 1.0, 0.0, 48000, 2, 6.0,
         );
         assert!(args.is_empty() && sources.is_empty());
         let media = vec![
@@ -2833,22 +2825,20 @@ mod tests {
             },
         ];
         let (args, sources) = super::timeline_playback_audio_args(
-            &clips,
-            &media,
-            &tracks,
-            1,
-            1.0,
-            0.0,
-            48000,
-            2,
-            6.0,
+            &clips, &media, &tracks, 1, 1.0, 0.0, 48000, 2, 6.0,
         );
         let joined = args.join(" ");
         // Связанная пара звучит один раз: видео-источник (id 1) исключён,
         // аудио-партнёр (id 2) — с фейдом перехода и задержкой 2 с.
-        assert_eq!(sources.iter().map(|s| s.clip_id).collect::<Vec<_>>(), vec![2, 3]);
+        assert_eq!(
+            sources.iter().map(|s| s.clip_id).collect::<Vec<_>>(),
+            vec![2, 3]
+        );
         assert!(joined.contains("sin(1.5707963"), "fade missing: {joined}");
-        assert!(joined.contains("adelay=2000|2000"), "delay missing: {joined}");
+        assert!(
+            joined.contains("adelay=2000|2000"),
+            "delay missing: {joined}"
+        );
         assert!(
             joined.contains("atempo=2.0000,atempo=2.0000"),
             "atempo chain missing: {joined}"
