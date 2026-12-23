@@ -342,7 +342,9 @@ pub fn audio_transition_gain_filter(
         gain = format!("min({gain},sin(1.5707963*min(1,max(0,({elapsed:.4}+t)/{fade_in:.4}))))");
     }
     if fade_out > 0.0001 {
-        gain = format!("min({gain},sin(1.5707963*min(1,max(0,({duration:.4}-{elapsed:.4}-t)/{fade_out:.4}))))");
+        gain = format!(
+            "min({gain},sin(1.5707963*min(1,max(0,({duration:.4}-{elapsed:.4}-t)/{fade_out:.4}))))"
+        );
     }
     format!(",volume='max(0,{gain})'")
 }
@@ -350,7 +352,11 @@ pub fn audio_transition_gain_filter(
 /// Цепочка atempo для любой скорости: каждый фильтр в диапазоне
 /// 0.5..2.0 (FFmpeg), произведение факторов равно скорости.
 pub fn atempo_chain(speed: f64) -> String {
-    let mut rest = if speed.is_finite() && speed > 0.0 { speed } else { 1.0 };
+    let mut rest = if speed.is_finite() && speed > 0.0 {
+        speed
+    } else {
+        1.0
+    };
     let mut parts: Vec<String> = Vec::new();
     while rest > 2.0 {
         parts.push("atempo=2.0000".to_owned());

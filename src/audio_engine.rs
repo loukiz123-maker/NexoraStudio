@@ -252,7 +252,9 @@ fn build_output_stream(
         cpal::SampleFormat::I16 => make_stream!(i16),
         cpal::SampleFormat::F32 => make_stream!(f32),
         cpal::SampleFormat::U16 => make_stream!(u16),
-        other => Err(format!("неподдерживаемый формат устройства звука: {other:?}")),
+        other => Err(format!(
+            "неподдерживаемый формат устройства звука: {other:?}"
+        )),
     }
 }
 

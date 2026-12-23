@@ -5270,8 +5270,7 @@ impl KadrixApp {
         }
         let delta = self.source_tick.elapsed().as_secs_f64();
         self.source_tick = Instant::now();
-        let engine_position = if self.audio_engine.is_running() && self.audio_engine.is_source()
-        {
+        let engine_position = if self.audio_engine.is_running() && self.audio_engine.is_source() {
             self.audio_engine.position()
         } else {
             None
@@ -5415,10 +5414,7 @@ impl KadrixApp {
         self.source_playing = false;
         if self.audio_engine.is_running() && self.audio_engine.is_source() {
             for source in self.audio_engine.sources().to_vec() {
-                self.log_audio(format!(
-                    "stop source path={}",
-                    source.path.display()
-                ));
+                self.log_audio(format!("stop source path={}", source.path.display()));
             }
             self.audio_engine.stop();
         }
@@ -6980,13 +6976,12 @@ impl KadrixApp {
             if self.timeline_scrubbing {
                 // Позицию ведёт рука на линейке, а не аудиочасы.
             } else {
-                let audio_position = if self.audio_engine.is_running()
-                    && !self.audio_engine.is_source()
-                {
-                    self.audio_engine.position()
-                } else {
-                    None
-                };
+                let audio_position =
+                    if self.audio_engine.is_running() && !self.audio_engine.is_source() {
+                        self.audio_engine.position()
+                    } else {
+                        None
+                    };
                 match audio_position {
                     Some(position) => self.playhead = position,
                     None => {
@@ -7111,8 +7106,7 @@ impl KadrixApp {
                     * 1000.0)
                     .round()
                     .clamp(0.0, 8000.0) as u32;
-                let speed_millis =
-                    (clip.speed.clamp(0.25, 4.0) * 1000.0).round() as u32;
+                let speed_millis = (clip.speed.clamp(0.25, 4.0) * 1000.0).round() as u32;
                 (clip.id, millis, speed_millis)
             })
             .collect();
@@ -7151,8 +7145,7 @@ impl KadrixApp {
     }
 
     fn start_playback_for_cursor(&mut self) {
-        let (video_ids, audio_ids, audio_volumes) =
-            self.playback_clip_signatures(self.playhead);
+        let (video_ids, audio_ids, audio_volumes) = self.playback_clip_signatures(self.playhead);
         let video_changed = video_ids != self.playback_clip_ids;
         let audio_changed = audio_ids != self.playback_audio_clip_ids
             || audio_volumes != self.playback_audio_volumes;
@@ -7287,9 +7280,9 @@ impl KadrixApp {
             .iter()
             .filter(|clip| clip.duration > 0.0 && clip.end() > from)
             .filter(|clip| {
-                self.media
-                    .iter()
-                    .any(|asset| asset.id == clip.media_id && asset.has_audio && asset.path.is_file())
+                self.media.iter().any(|asset| {
+                    asset.id == clip.media_id && asset.has_audio && asset.path.is_file()
+                })
             })
             .filter(|clip| {
                 media::track_audio_audible(&self.tracks, clip.track, self.video_tracks)
@@ -8464,7 +8457,6 @@ fn track_label(track: usize, video_tracks: usize) -> String {
         format!("A{}", track - video_tracks + 1)
     }
 }
-
 
 fn wake_gui(context: &Option<egui::Context>) {
     if let Some(context) = context {
