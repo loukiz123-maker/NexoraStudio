@@ -949,12 +949,13 @@ pub fn start_frame_worker(
                     continue;
                 }
                 let decoded = if request.layers.is_empty() {
-                    decode_frame_sized(&request.path, request.at, request.width, request.height).map(|mut rgba| {
-                        if let Some(grade) = request.grade {
-                            apply_grade(&mut rgba, grade);
-                        }
-                        rgba
-                    })
+                    decode_frame_sized(&request.path, request.at, request.width, request.height)
+                        .map(|mut rgba| {
+                            if let Some(grade) = request.grade {
+                                apply_grade(&mut rgba, grade);
+                            }
+                            rgba
+                        })
                 } else {
                     compose_preview_frame(&request.layers, request.width, request.height)
                 };
@@ -1277,9 +1278,8 @@ pub fn compose_preview_frame(
         "error".into(),
         "-y".into(),
     ];
-    let mut graph = format!(
-        "color=c=black:s={canvas_w}x{canvas_h}:r=24:d=1,format=rgba[preview_base0];"
-    );
+    let mut graph =
+        format!("color=c=black:s={canvas_w}x{canvas_h}:r=24:d=1,format=rgba[preview_base0];");
     let mut output_label = "preview_base0".to_owned();
     let mut temp_files = TempFileCleanup(Vec::new());
     for (index, layer) in layers.iter().enumerate() {
@@ -2143,7 +2143,8 @@ mod tests {
 
     #[test]
     fn empty_preview_composition_is_an_opaque_black_frame() {
-        let rgba = super::compose_preview_frame(&[], FRAME_WIDTH as u32, FRAME_HEIGHT as u32).unwrap();
+        let rgba =
+            super::compose_preview_frame(&[], FRAME_WIDTH as u32, FRAME_HEIGHT as u32).unwrap();
         assert_eq!(rgba.len(), FRAME_WIDTH * FRAME_HEIGHT * 4);
         assert!(rgba.chunks_exact(4).all(|pixel| pixel == [0, 0, 0, 255]));
     }
@@ -2483,14 +2484,24 @@ mod tests {
         assert_red(&direct, 637, 180, "decode_frame right edge");
         // Регрессия скриншота: scale 1.25, X −50 px — весь кадр красный,
         // включая правый и нижний края (запас масштаба это покрывает).
-        let frame = super::compose_preview_frame(&[layer(make_clip(-50.0, 1.25))], FRAME_WIDTH as u32, FRAME_HEIGHT as u32).unwrap();
+        let frame = super::compose_preview_frame(
+            &[layer(make_clip(-50.0, 1.25))],
+            FRAME_WIDTH as u32,
+            FRAME_HEIGHT as u32,
+        )
+        .unwrap();
         assert_eq!(frame.len(), FRAME_WIDTH * FRAME_HEIGHT * 4);
         for (x, y) in [(2, 180), (320, 180), (637, 180), (320, 2), (320, 357)] {
             assert_red(&frame, x, y, "transformed preview");
         }
         // Сдвиг за пределы запаса масштаба: справа пустота трансформации —
         // чёрный цвет, и тест её видит (контроль чувствительности проверки).
-        let shifted = super::compose_preview_frame(&[layer(make_clip(-640.0, 1.25))], FRAME_WIDTH as u32, FRAME_HEIGHT as u32).unwrap();
+        let shifted = super::compose_preview_frame(
+            &[layer(make_clip(-640.0, 1.25))],
+            FRAME_WIDTH as u32,
+            FRAME_HEIGHT as u32,
+        )
+        .unwrap();
         let (r, g, b, _) = pixel(&shifted, 637, 180);
         assert!(
             r < 40 && g < 40 && b < 40,
@@ -2608,13 +2619,13 @@ mod tests {
         };
         let preview = super::compose_preview_frame(
             &[super::PreviewLayer {
-            path: source.clone(),
-            source_at: 0.5,
-            clip: clip.clone(),
-            transition_gain: 1.0,
-            fade_in: 0.0,
-            fade_out: 0.0,
-            elapsed: 0.0,
+                path: source.clone(),
+                source_at: 0.5,
+                clip: clip.clone(),
+                transition_gain: 1.0,
+                fade_in: 0.0,
+                fade_out: 0.0,
+                elapsed: 0.0,
             }],
             FRAME_WIDTH as u32,
             FRAME_HEIGHT as u32,
@@ -2653,10 +2664,7 @@ mod tests {
         assert_eq!(super::atempo_chain(1.0), "atempo=1.0000");
         assert_eq!(super::atempo_chain(4.0), "atempo=2.0000,atempo=2.0000");
         assert_eq!(super::atempo_chain(0.25), "atempo=0.5000,atempo=0.5000");
-        assert_eq!(
-            super::atempo_chain(3.0),
-            "atempo=2.0000,atempo=1.5000"
-        );
+        assert_eq!(super::atempo_chain(3.0), "atempo=2.0000,atempo=1.5000");
         // Произведение факторов цепочки равно запрошенной скорости.
         let product = |speed: f64| -> f64 {
             super::atempo_chain(speed)
@@ -2689,10 +2697,7 @@ mod tests {
             (1920, 1080)
         );
         // Маленький монитор: вписывание без превышения.
-        assert_eq!(
-            super::preview_canvas_size(1920, 1080, 960, 540),
-            (960, 540)
-        );
+        assert_eq!(super::preview_canvas_size(1920, 1080, 960, 540), (960, 540));
         // Большой монитор не растягивает канвас сверх проекта.
         assert_eq!(
             super::preview_canvas_size(1280, 720, 3840, 2160),
@@ -2712,14 +2717,8 @@ mod tests {
     fn preview_playback_size_quality_factors() {
         let full = (1920, 1080);
         assert_eq!(super::preview_playback_size(full, "auto", false), full);
-        assert_eq!(
-            super::preview_playback_size(full, "auto", true),
-            (960, 540)
-        );
-        assert_eq!(
-            super::preview_playback_size(full, "full", true),
-            full
-        );
+        assert_eq!(super::preview_playback_size(full, "auto", true), (960, 540));
+        assert_eq!(super::preview_playback_size(full, "full", true), full);
         assert_eq!(
             super::preview_playback_size(full, "half", false),
             (960, 540)
@@ -2805,7 +2804,10 @@ mod tests {
         let mut fast = base(3, 1, 4.0, 2);
         fast.speed = 4.0;
         let clips = vec![video, audio, fast];
-        let tracks = vec![super::TrackControl::default(), super::TrackControl::default()];
+        let tracks = vec![
+            super::TrackControl::default(),
+            super::TrackControl::default(),
+        ];
         // Файлы не существуют: граф строится только для существующих путей,
         // поэтому проверяем фильтрацию, затем подменяем путь существующим.
         let (args, sources) = super::timeline_playback_audio_args(
