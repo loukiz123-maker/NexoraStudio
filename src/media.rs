@@ -435,10 +435,7 @@ pub fn effective_transitions(
         }
     };
     for track in track_ids {
-        let mut row: Vec<&Clip> = clips
-            .iter()
-            .filter(|clip| clip.track == track)
-            .collect();
+        let mut row: Vec<&Clip> = clips.iter().filter(|clip| clip.track == track).collect();
         row.sort_by(|a, b| a.start.total_cmp(&b.start));
         let mut consumed_at_start = 0.0_f64;
         for pair in row.windows(2) {
@@ -485,9 +482,7 @@ pub fn audio_junction_gain_filter(
     let mut gain = "1".to_owned();
     if let Some((start, dur)) = in_win {
         if dur > 0.0001 {
-            gain = format!(
-                "min({gain},sin(1.5707963*min(1,max(0,(t-{start:.4})/{dur:.4}))))"
-            );
+            gain = format!("min({gain},sin(1.5707963*min(1,max(0,(t-{start:.4})/{dur:.4}))))");
         }
     }
     if let Some((start, dur)) = out_win {
@@ -630,9 +625,7 @@ impl Clip {
     pub fn transition(&self) -> Option<ClipTransition> {
         if self.transition_in {
             Some(ClipTransition {
-                kind: self
-                    .transition_kind
-                    .unwrap_or(TransitionKind::DipBlack),
+                kind: self.transition_kind.unwrap_or(TransitionKind::DipBlack),
                 duration: self.transition_duration.clamp(0.1, 2.0),
             })
         } else {
@@ -2820,10 +2813,8 @@ mod tests {
     fn synthetic_transition_compose_shapes_and_export_xfade() {
         use std::sync::atomic::AtomicBool;
         use std::sync::{Arc, Mutex};
-        let dir = std::env::temp_dir().join(format!(
-            "nexora-synth-transitions-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("nexora-synth-transitions-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let gen = |name: &str, color: &str| {
             let path = dir.join(name);
@@ -2865,8 +2856,8 @@ mod tests {
         clip_b.id = 2;
         clip_b.media_id = 2;
         clip_b.start = 2.0;
-        let make_layer = |path: &std::path::Path, clip: &Clip, source_at: f64| {
-            super::PreviewLayer {
+        let make_layer =
+            |path: &std::path::Path, clip: &Clip, source_at: f64| super::PreviewLayer {
                 path: path.to_path_buf(),
                 source_at,
                 clip: clip.clone(),
@@ -2876,8 +2867,7 @@ mod tests {
                 elapsed: 0.0,
                 blend_in: None,
                 blend_out: None,
-            }
-        };
+            };
         let pixel = |frame: &[u8], x: usize, y: usize| {
             let i = (y * 640 + x) * 4;
             (frame[i], frame[i + 1], frame[i + 2], frame[i + 3])
@@ -2890,12 +2880,9 @@ mod tests {
             offset: 0.0,
             duration: 1.0,
         });
-        let frame = super::compose_preview_frame(
-            &[make_layer(&red, &clip_a, 1.0), layer_b],
-            640,
-            360,
-        )
-        .unwrap();
+        let frame =
+            super::compose_preview_frame(&[make_layer(&red, &clip_a, 1.0), layer_b], 640, 360)
+                .unwrap();
         let (r, g, b, _) = pixel(&frame, 320, 180);
         assert!(
             r > 80 && b > 80 && g < 70,
@@ -3007,10 +2994,16 @@ mod tests {
         );
         let before = super::decode_frame(&out, 1.0).unwrap();
         let (r, g, b, _) = pixel(&before, 320, 180);
-        assert!(r > 150 && b < 100, "export before cut should be red: r{r} b{b}");
+        assert!(
+            r > 150 && b < 100,
+            "export before cut should be red: r{r} b{b}"
+        );
         let after = super::decode_frame(&out, 3.0).unwrap();
         let (r, g, b, _) = pixel(&after, 320, 180);
-        assert!(b > 120 && r < 100, "export after cut should be blue: r{r} b{b}");
+        assert!(
+            b > 120 && r < 100,
+            "export after cut should be blue: r{r} b{b}"
+        );
 
         export_b.set_transition(Some(super::ClipTransition {
             kind: super::TransitionKind::WipeLeft,
@@ -3997,9 +3990,8 @@ pub fn clip_audio_window(
         .unwrap_or(0.0);
     let h_out = eff_out
         .map(|e| {
-            e.half.min(
-                ((asset_duration - (clip.source_in + clip.duration * speed)) / speed).max(0.0),
-            )
+            e.half
+                .min(((asset_duration - (clip.source_in + clip.duration * speed)) / speed).max(0.0))
         })
         .unwrap_or(0.0);
     let ext_start = clip.start - h_in;
@@ -4012,7 +4004,6 @@ pub fn clip_audio_window(
         out_win,
     }
 }
-
 
 fn linked_counterpart_in<'a>(
     clip: &Clip,
@@ -4326,7 +4317,9 @@ pub fn render_mp4(
         let gap = (clip.start - timeline_end).max(0.0);
         if gap > 0.01 {
             let v = format!("gapv{segment_id}");
-            graph.push_str(&format!("color=c=black:s={width}x{height}:r={fps}:d={gap:.4},format=yuv420p,setsar=1[{v}];"));
+            graph.push_str(&format!(
+                "color=c=black:s={width}x{height}:r={fps}:d={gap:.4},format=yuv420p,setsar=1[{v}];"
+            ));
             base_entries.push(BaseEntry {
                 v,
                 trans_from_prev: None,
@@ -4622,7 +4615,9 @@ pub fn render_mp4(
                     || clip.transform_x.abs() > 0.01
                     || clip.transform_y.abs() > 0.01;
                 let framing = if has_transform {
-                    format!("scale={scaled_width}:{scaled_height}:force_original_aspect_ratio=decrease")
+                    format!(
+                        "scale={scaled_width}:{scaled_height}:force_original_aspect_ratio=decrease"
+                    )
                 } else if scale > 1.0 {
                     format!("scale={scaled_width}:{scaled_height}:force_original_aspect_ratio=increase,crop={width}:{height}")
                 } else {

@@ -5608,8 +5608,7 @@ impl KadrixApp {
             return;
         }
         self.active_preview = PreviewTarget::Timeline;
-        let layers =
-            self.video_layers_for_range(self.playhead, self.playhead, true, false);
+        let layers = self.video_layers_for_range(self.playhead, self.playhead, true, false);
         if layers.is_empty() {
             self.timeline_preview_error = None;
             self.timeline_texture = None;
@@ -5757,11 +5756,7 @@ impl KadrixApp {
         self.seek_timeline();
     }
 
-    fn apply_transition_to_all(
-        &mut self,
-        kind: media::TransitionKind,
-        duration: f64,
-    ) -> usize {
+    fn apply_transition_to_all(&mut self, kind: media::TransitionKind, duration: f64) -> usize {
         let targets = self.junction_right_ids();
         if targets.is_empty() {
             return 0;
@@ -7302,9 +7297,11 @@ impl KadrixApp {
             {
                 continue;
             }
-            let Some(asset) = self.media.iter().find(|asset| {
-                asset.id == clip.media_id && asset.has_video && asset.path.is_file()
-            }) else {
+            let Some(asset) = self
+                .media
+                .iter()
+                .find(|asset| asset.id == clip.media_id && asset.has_video && asset.path.is_file())
+            else {
                 continue;
             };
             let nominal = if instant {
@@ -11453,12 +11450,19 @@ mod project_tests {
         app.apply_transition_to_junction(20, super::media::TransitionKind::DipWhite, 0.8, true);
         app.selected_transition = Some(20);
         assert!(app.delete_selected_transition());
-        let clip = app.clips.iter().find(|clip| clip.id == 20).expect("clip stays");
+        let clip = app
+            .clips
+            .iter()
+            .find(|clip| clip.id == 20)
+            .expect("clip stays");
         assert_eq!(clip.transition(), None);
         assert_eq!(app.selected_transition, None);
         app.undo();
         let clip = app.clips.iter().find(|clip| clip.id == 20).unwrap();
-        assert_eq!(clip.transition().map(|t| t.kind), Some(super::media::TransitionKind::DipWhite));
+        assert_eq!(
+            clip.transition().map(|t| t.kind),
+            Some(super::media::TransitionKind::DipWhite)
+        );
     }
 
     #[test]
