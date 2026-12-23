@@ -19,15 +19,18 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Install rustfmt
         run: rustup component add rustfmt
-      - name: TEMP fmt patch artifact
+      - name: TEMP fmt diff base64
         run: |
-          cargo fmt --all || true
-          git diff > fmt.patch || true
-          wc -c fmt.patch
-      - uses: actions/upload-artifact@v4
-        with:
-          name: fmt-patch
-          path: fmt.patch
+          cargo fmt --all -- --check > /tmp/fmt-diff.txt 2>&1 || true
+          python3 - <<'PYEOF'
+          import base64, pathlib
+          data = pathlib.Path("/tmp/fmt-diff.txt").read_bytes()
+          encoded = base64.b64encode(data).decode()
+          half = (len(encoded) + 1) // 2
+          for part in (encoded[:half], encoded[half:]):
+              safe = part.replace("%", "%25")
+              print("::error title=fmt b64::" + safe)
+          PYEOF
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Install native GUI build dependencies
