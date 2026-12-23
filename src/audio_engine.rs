@@ -215,7 +215,7 @@ fn default_output_format() -> Option<(u32, u16)> {
 }
 
 fn build_output_stream(
-    device: &impl DeviceTrait,
+    device: &impl DeviceTrait<Stream = cpal::Stream>,
     config: &cpal::StreamConfig,
     buffer: SampleBuffer,
     played_frames: Arc<AtomicU64>,
@@ -237,7 +237,7 @@ fn build_output_stream(
                             .unwrap_or_else(|poisoned| poisoned.into_inner());
                         for out in data.iter_mut() {
                             let sample = guard.pop_front().unwrap_or(0);
-                            *out = <$sample as cpal::FromSample<i16>>::from_sample(sample);
+                            *out = <$sample as cpal::FromSample<i16>>::from_sample_(sample);
                         }
                         drop(guard);
                         callback_played.fetch_add(frames as u64, Ordering::AcqRel);
