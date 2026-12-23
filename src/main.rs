@@ -18,6 +18,7 @@ use egui_phosphor::regular as icons;
 use media::{
     Clip, ColorGrade, Frame, FrameRequest, FrameRequestQueue, Media, PreviewLayer, PreviewTarget,
     TrackControl, FRAME_HEIGHT, FRAME_WIDTH, WAVEFORM_HEIGHT, WAVEFORM_WIDTH,
+    ripple_delete_starts,
 };
 use serde::{Deserialize, Serialize};
 
@@ -340,14 +341,29 @@ fn shift_audio_tracks_for_video_insertion(
 /// Зум таймлайна на диапазон: возвращает (смещение, новый зум) так, чтобы
 /// диапазон start..end заполнил ширину вида; None при пустом диапазоне.
 /// Базовый масштаб — 9 px/s при zoom=1 (как в остальном таймлайне).
+/// Границы зума таймлайна (×9 px/s при zoom=1): минимум 0.01 (0.09 px/s —
+/// часовой проект целиком в окне 900px), максимум 120 (1080 px/s).
+pub const TIMELINE_ZOOM_MIN: f32 = 0.01;
+pub const TIMELINE_ZOOM_MAX: f32 = 120.0;
+
 fn zoom_range(start: f64, end: f64, view_width_px: f32) -> Option<(f64, f32)> {
     let from = start.min(end).max(0.0);
     let span = end.max(start) - from;
     if span <= 0.0 || view_width_px <= 0.0 {
         return None;
     }
-    let zoom = (view_width_px as f64 / span / 9.0).clamp(0.25, 20.0) as f32;
+    let zoom =
+        (view_width_px as f64 / span / 9.0).clamp(TIMELINE_ZOOM_MIN as f64, TIMELINE_ZOOM_MAX as f64) as f32;
     Some((from, zoom))
+}
+
+/// Зум «вписать всю дорожку» (Shift+Z): весь проект точно в ширину вида при
+/// любой длительности (в пределах границ зума). Ширина вида хранится в
+/// поле ширины вида с прошлого кадра отрисовки таймлайна.
+pub fn fit_zoom(duration: f64, view_width_px: f32) -> f32 {
+    let width = if view_width_px > 0.0 { view_width_px } else { 900.0 };
+    (width as f64 / (9.0 * duration.max(1.0)))
+        .clamp(TIMELINE_ZOOM_MIN as f64, TIMELINE_ZOOM_MAX as f64) as f32
 }
 
 fn timeline_time_at_x(
@@ -2054,6 +2070,10 @@ struct KadrixApp {
     clips: Vec<Clip>,
     markers: Vec<TimelineMarker>,
     selected_media: Option<u64>,
+    /// Медиа, ожидающее подтверждения удаления из проекта (`None` — нет запроса).
+    pending_media_removal: Option<u64>,
+    /// Ширина области таймлайна в px с прошлого кадра (для fit_zoom).
+    timeline_view_width: f32,
     selected_clip: Option<u64>,
     transition_target: Option<u64>,
     source_texture: Option<egui::TextureHandle>,
@@ -2172,6 +2192,7 @@ struct KadrixApp {
         Vec<TrackControl>,
         f64,
         Vec<MediaBin>,
+        Vec<Media>,
     )>,
     redo_stack: Vec<(
         Vec<Clip>,
@@ -2182,6 +2203,7 @@ struct KadrixApp {
         Vec<TrackControl>,
         f64,
         Vec<MediaBin>,
+        Vec<Media>,
     )>,
     master_volume: f64,
     last_coalesced_edit: Option<Instant>,
@@ -2418,6 +2440,8 @@ impl Default for KadrixApp {
             clips: Vec::new(),
             markers: Vec::new(),
             selected_media: None,
+            pending_media_removal: None,
+            timeline_view_width: 0.0,
             selected_clip: None,
             transition_target: None,
             source_texture: None,
@@ -2767,6 +2791,7 @@ impl eframe::App for KadrixApp {
             return;
         }
         self.handle_shortcuts(ctx);
+        self.draw_pending_media_removal(ctx);
         if self.shuttle_rate != 0.0 {
             self.advance_shuttle();
         } else {
@@ -4294,7 +4319,79 @@ impl KadrixApp {
     /// Удаляет материал из проекта со всей связанной очисткой кэшей.
     /// Файл на диске не затрагивается; клипы этого материала уходят вместе
     /// с ним (как в контекстном меню медиатеки).
+    /// В скольких бинах лежит материал (для подписи на карточке медиатеки).
+    fn bin_membership_count(&self, id: u64) -> usize {
+        self.bins
+            .iter()
+            .filter(|bin| bin.media_ids.contains(&id))
+            .count()
+    }
+
+    fn request_media_removal(&mut self, id: u64) {
+        self.pending_media_removal = Some(id);
+    }
+
+    fn confirm_pending_media_removal(&mut self) {
+        if let Some(id) = self.pending_media_removal.take() {
+            self.remove_media_from_project(id);
+        }
+    }
+
+    fn cancel_pending_media_removal(&mut self) {
+        if self.pending_media_removal.take().is_some() {
+            self.status = "Удаление материала из проекта отменено.".into();
+        }
+    }
+
+    /// Модальное подтверждение удаления материала из проекта: сколько
+    /// клипов таймлайна исчезнет вместе с ним. Удаление обратимо (Ctrl+Z).
+    fn draw_pending_media_removal(&mut self, ctx: &egui::Context) {
+        let Some(id) = self.pending_media_removal else {
+            return;
+        };
+        let Some(asset) = self.media.iter().find(|asset| asset.id == id).cloned() else {
+            self.pending_media_removal = None;
+            return;
+        };
+        let clips_count = self
+            .clips
+            .iter()
+            .filter(|clip| clip.media_id == id)
+            .count();
+        let mut remove = false;
+        let mut cancel = false;
+        egui::Window::new("Удаление материала из проекта")
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.label(format!("Удалить «{}» из проекта?", asset.name()));
+                ui.label(format!(
+                    "Клипов на таймлайне будет удалено: {clips_count}. Действие можно отменить (Ctrl+Z)."
+                ));
+                ui.horizontal(|ui| {
+                    if ui.button("Удалить").clicked() {
+                        remove = true;
+                    }
+                    if ui.button("Отмена").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        if remove {
+            self.confirm_pending_media_removal();
+        } else if cancel {
+            self.cancel_pending_media_removal();
+        }
+    }
+
     fn remove_media_from_project(&mut self, id: u64) {
+        // Снимок истории включает медиатеку: удаление полностью обратимо.
+        self.remember_edit();
+        let removed_clips = self
+            .clips
+            .iter()
+            .filter(|clip| clip.media_id == id)
+            .count();
         self.media.retain(|item| item.id != id);
         prune_media_from_bins(&mut self.bins, id);
         self.material_meta_cache.remove(&id);
@@ -4313,6 +4410,10 @@ impl KadrixApp {
             self.selected_media = None;
             self.source_texture = None;
         }
+        self.pending_media_removal = None;
+        self.status = format!(
+            "Материал удалён из проекта. Клипов на таймлайне удалено: {removed_clips}. Отменить: Ctrl+Z."
+        );
     }
 
     /// Переключение страницы: «Монтаж», «Цвет» и «Звук» показывают
@@ -6448,15 +6549,15 @@ impl KadrixApp {
             self.redo();
         }
         if self.shortcut_pressed(ctx, "zoom_in") {
-            self.zoom = (self.zoom * 1.15).min(20.0);
+            self.zoom = (self.zoom * 1.15).min(TIMELINE_ZOOM_MAX);
         }
         if self.shortcut_pressed(ctx, "zoom_out") {
-            self.zoom = (self.zoom / 1.15).max(0.25);
+            self.zoom = (self.zoom / 1.15).max(TIMELINE_ZOOM_MIN);
         }
         if self.shortcut_pressed(ctx, "fit_timeline") {
             self.timeline_offset = 0.0;
             let duration = self.timeline_duration().max(1.0);
-            self.zoom = (8.0 / duration as f32).clamp(0.25, 20.0);
+            self.zoom = fit_zoom(duration, self.timeline_view_width);
         }
     }
 
@@ -6471,6 +6572,7 @@ impl KadrixApp {
         Vec<TrackControl>,
         f64,
         Vec<MediaBin>,
+        Vec<Media>,
     ) {
         (
             self.clips.clone(),
@@ -6481,6 +6583,7 @@ impl KadrixApp {
             self.tracks.clone(),
             self.master_volume,
             self.bins.clone(),
+            self.media.clone(),
         )
     }
 
@@ -6617,12 +6720,34 @@ impl KadrixApp {
         let has_partner = ids.len() > 1;
         self.remember_edit();
         self.clips.retain(|clip| !ids.contains(&clip.id));
-        for clip in self
-            .clips
-            .iter_mut()
-            .filter(|clip| clip.start >= removed.end() - 0.001)
-        {
-            clip.start = (clip.start - removed.duration).max(0.0);
+        // Сдвиг — по каждой дорожке отдельно: заблокированная дорожка не
+        // двигается, на остальных пустота закрывается; клип, наезжающий на
+        // границу удалённого диапазона, не сдвигается и не перекрывается.
+        let track_total = self.video_tracks + self.audio_tracks;
+        let mut any_locked = false;
+        for track in 0..track_total {
+            if self.track_locked(track) {
+                any_locked = true;
+                continue;
+            }
+            let mut ordered: Vec<(u64, f64, f64)> = self
+                .clips
+                .iter()
+                .filter(|clip| clip.track == track)
+                .map(|clip| (clip.id, clip.start, clip.end()))
+                .collect();
+            ordered.sort_by(|a, b| {
+                a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal)
+            });
+            let intervals: Vec<(f64, f64)> =
+                ordered.iter().map(|&(_, start, end)| (start, end)).collect();
+            let new_starts =
+                ripple_delete_starts(&intervals, removed.start, removed.end(), false);
+            for ((clip_id, _, _), new_start) in ordered.iter().zip(new_starts) {
+                if let Some(clip) = self.clips.iter_mut().find(|clip| clip.id == *clip_id) {
+                    clip.start = new_start;
+                }
+            }
         }
         self.markers
             .retain(|marker| marker.at < removed.start || marker.at >= removed.end());
@@ -6639,7 +6764,10 @@ impl KadrixApp {
             self.playhead = removed.start;
         }
         self.selected_clip = None;
-        self.status = if has_partner {
+        self.status = if any_locked {
+            "Клип удалён со сдвигом на разблокированных дорожках; заблокированные дорожки не сдвинулись."
+                .into()
+        } else if has_partner {
             "Связанная пара удалена, таймлайн схлопнут.".into()
         } else {
             "Клип удалён, дорожка схлопнута.".into()
@@ -6802,6 +6930,7 @@ impl KadrixApp {
                 self.tracks,
                 self.master_volume,
                 self.bins,
+                self.media,
             ) = previous;
             self.trim_history();
             self.seek_timeline();
@@ -6821,6 +6950,7 @@ impl KadrixApp {
                 self.tracks,
                 self.master_volume,
                 self.bins,
+                self.media,
             ) = next;
             self.trim_history();
             self.seek_timeline();
@@ -9071,11 +9201,27 @@ mod project_tests {
     }
 
     #[test]
+    fn fit_zoom_makes_whole_project_fit_view() {
+        use super::fit_zoom;
+        for &(duration, width) in &[(11.0, 900.0), (1000.0, 900.0), (4000.0, 900.0), (60.0, 1366.0), (0.5, 900.0)] {
+            let zoom = fit_zoom(duration, width);
+            let visible = (width as f64) / (9.0 * zoom as f64);
+            assert!(
+                visible >= duration.max(1.0) - 1e-3,
+                "duration {duration} width {width} zoom {zoom} visible {visible}"
+            );
+        }
+        assert!((fit_zoom(100.0, 0.0) - 1.0).abs() < 1e-6);
+        assert_eq!(fit_zoom(1.0, 2000.0), super::TIMELINE_ZOOM_MAX);
+        assert_eq!(fit_zoom(1_000_000.0, 900.0), super::TIMELINE_ZOOM_MIN);
+    }
+
+    #[test]
     fn zoom_range_fits_range_and_clamps() {
         use super::zoom_range;
         assert_eq!(zoom_range(10.0, 20.0, 900.0), Some((10.0, 10.0)));
         assert_eq!(zoom_range(20.0, 10.0, 900.0), Some((10.0, 10.0)));
-        assert_eq!(zoom_range(0.0, 1000.0, 900.0), Some((0.0, 0.25)));
+        assert_eq!(zoom_range(0.0, 1000.0, 900.0), Some((0.0, 0.1)));
         assert_eq!(zoom_range(5.0, 5.0, 900.0), None);
         assert_eq!(zoom_range(0.0, 10.0, 0.0), None);
         assert_eq!(zoom_range(-5.0, 5.0, 900.0), Some((0.0, 20.0)));
@@ -10979,6 +11125,124 @@ mod project_tests {
         app.redo();
         assert_eq!(app.bins.len(), 2);
         assert_eq!(app.bins[0].media_ids, vec![7, 9]);
+    }
+
+    #[test]
+    fn media_removal_is_undoable_and_reports_clip_count() {
+        let mut app = linked_pair_app();
+        app.bins = vec![MediaBin {
+            name: "A".into(),
+            media_ids: vec![7],
+        }];
+        app.remove_media_from_project(7);
+        assert!(app.media.is_empty());
+        assert!(app.clips.is_empty());
+        assert!(app.bins.iter().all(|bin| bin.media_ids.is_empty()));
+        assert!(
+            app.status.contains("Клипов на таймлайне удалено: 2"),
+            "status: {}",
+            app.status
+        );
+        app.undo();
+        assert_eq!(app.media.len(), 1);
+        assert_eq!(app.clips.len(), 2);
+        assert_eq!(app.bins[0].media_ids, vec![7]);
+        app.redo();
+        assert!(app.media.is_empty());
+        assert!(app.clips.is_empty());
+    }
+
+    #[test]
+    fn pending_media_removal_confirm_and_cancel() {
+        let mut app = linked_pair_app();
+        app.pending_media_removal = Some(7);
+        app.cancel_pending_media_removal();
+        assert_eq!(app.pending_media_removal, None);
+        assert_eq!(app.media.len(), 1);
+        assert!(app.status.contains("отменено"), "status: {}", app.status);
+        app.pending_media_removal = Some(7);
+        app.confirm_pending_media_removal();
+        assert_eq!(app.pending_media_removal, None);
+        assert!(app.media.is_empty());
+        app.undo();
+        assert_eq!(app.media.len(), 1);
+    }
+
+    #[test]
+    fn bin_membership_count_counts_bins() {
+        let mut app = linked_pair_app();
+        app.bins = vec![
+            MediaBin { name: "A".into(), media_ids: vec![7] },
+            MediaBin { name: "B".into(), media_ids: vec![7, 9] },
+            MediaBin { name: "C".into(), media_ids: vec![] },
+        ];
+        assert_eq!(app.bin_membership_count(7), 2);
+        assert_eq!(app.bin_membership_count(9), 1);
+        assert_eq!(app.bin_membership_count(123), 0);
+    }
+
+    #[test]
+    fn ripple_delete_skips_locked_track() {
+        let mut app = linked_pair_app();
+        for clip in app.clips.iter_mut() {
+            clip.link_group = None;
+        }
+        let audio_track = app.clips.iter().find(|clip| clip.id == 11).unwrap().track;
+        let mut follower = app.clips[0].clone();
+        follower.id = 20;
+        follower.start = 4.0;
+        follower.duration = 2.0;
+        app.clips.push(follower);
+        while app.tracks.len() <= audio_track {
+            app.tracks.push(TrackControl::default());
+        }
+        app.tracks[audio_track].locked = true;
+        app.selected_clip = Some(10);
+        app.ripple_delete_selected();
+        let audio = app.clips.iter().find(|clip| clip.id == 11).expect("audio stays");
+        assert_eq!((audio.start, audio.duration), (0.0, 4.0));
+        let shifted = app
+            .clips
+            .iter()
+            .find(|clip| clip.id == 20)
+            .expect("follower stays");
+        assert_eq!(shifted.start, 0.0);
+        assert!(app.clips.iter().all(|clip| clip.id != 10));
+        assert!(app.status.contains("заблокированные"), "status: {}", app.status);
+    }
+
+    #[test]
+    fn ripple_delete_never_overlaps_boundary_clip() {
+        let mut app = linked_pair_app();
+        for clip in app.clips.iter_mut() {
+            clip.link_group = None;
+        }
+        let mut overlap = app.clips[0].clone();
+        overlap.id = 20;
+        overlap.start = 3.0;
+        overlap.duration = 5.0;
+        let mut tail = app.clips[0].clone();
+        tail.id = 21;
+        tail.start = 8.0;
+        tail.duration = 1.0;
+        app.clips.push(overlap);
+        app.clips.push(tail);
+        app.selected_clip = Some(10);
+        app.ripple_delete_selected();
+        let overlap = app.clips.iter().find(|clip| clip.id == 20).unwrap();
+        assert_eq!(overlap.start, 3.0);
+        let tail = app.clips.iter().find(|clip| clip.id == 21).unwrap();
+        assert_eq!(tail.start, 8.0);
+        let mut intervals: Vec<(f64, f64)> = app
+            .clips
+            .iter()
+            .filter(|clip| clip.track == 0)
+            .map(|clip| (clip.start, clip.end()))
+            .collect();
+        intervals.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+        for pair in intervals.windows(2) {
+            assert!(pair[1].0 >= pair[0].1 - 1e-9, "{intervals:?}");
+        }
     }
 
     #[test]

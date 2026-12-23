@@ -610,13 +610,27 @@ impl KadrixApp {
                     );
                 }
                 let info_x = thumb.right() + 8.0;
-                ui.painter().text(Pos2::new(info_x, card.top() + 17.0), Align2::LEFT_CENTER, asset.name(), FontId::proportional(13.0), theme::TEXT_PRIMARY);
+                let name_max_chars = ((card.right() - 40.0 - info_x) / 6.5).max(4.0) as usize;
+                let raw_name = asset.name();
+                let display_name = if raw_name.chars().count() > name_max_chars {
+                    let keep: String = raw_name.chars().take(name_max_chars.saturating_sub(1)).collect();
+                    format!("{keep}…")
+                } else {
+                    raw_name
+                };
+                ui.painter().text(Pos2::new(info_x, card.top() + 17.0), Align2::LEFT_CENTER, display_name, FontId::proportional(13.0), theme::TEXT_PRIMARY);
                 let kind = if asset.has_video { format!("{}×{}  ·  {}", asset.width, asset.height, format_duration(asset.duration)) } else { format!("Аудио  ·  {}", format_duration(asset.duration)) };
                 ui.painter().text(Pos2::new(info_x, card.top() + 39.0), Align2::LEFT_CENTER, kind, FontId::proportional(12.0), theme::TEXT_SECONDARY);
                 let tracks = format!("{} Видео   {} Аудио", if asset.has_video { icons::CHECK } else { icons::MINUS }, if asset.has_audio { icons::CHECK } else { icons::MINUS });
                 ui.painter().text(Pos2::new(info_x, card.top() + 60.0), Align2::LEFT_CENTER, tracks, FontId::proportional(12.0), theme::TEXT_SECONDARY);
+                let bin_count = self.bin_membership_count(id);
+                if bin_count > 0 {
+                    ui.painter().text(Pos2::new(info_x, card.top() + 79.0), Align2::LEFT_CENTER, format!("В бинах: {bin_count}"), FontId::proportional(11.0), theme::TEXT_SECONDARY);
+                }
                 let favorite_rect = Rect::from_min_size(Pos2::new(card.right() - 34.0, card.top() + 4.0), Vec2::new(28.0, 28.0));
-                if ui.put(favorite_rect, egui::Button::new(egui::RichText::new(icons::STAR).color(if asset.favorite { Color32::from_rgb(245, 197, 66) } else { theme::TEXT_SECONDARY }))).on_hover_text(if asset.favorite { "Убрать из избранного" } else { "Добавить в избранное" }).clicked() {
+                let star = ui.interact(favorite_rect, ui.id().with(("fav-media", id)), Sense::click());
+                ui.painter().text(favorite_rect.center(), Align2::CENTER_CENTER, icons::STAR, FontId::proportional(16.0), if asset.favorite { Color32::from_rgb(245, 197, 66) } else { theme::TEXT_SECONDARY });
+                if star.on_hover_text(if asset.favorite { "Убрать из избранного" } else { "Добавить в избранное" }).clicked() {
                     if let Some(item) = self.media.iter_mut().find(|item| item.id == id) { item.favorite = !item.favorite; }
                     self.project_dirty = true;
                 }
@@ -628,6 +642,14 @@ impl KadrixApp {
                 if response.clicked() { self.select_source_media(id); }
                 if response.double_clicked() { self.select_source_media(id); self.add_media_to_timeline(id, 0, self.playhead); }
                 if response.drag_started() { self.media_drag = Some(id); }
+                if response.dragged() {
+                    if let Some(ptr) = response.interact_pointer_pos() {
+                        let ghost = Rect::from_min_size(ptr - Vec2::new(60.0, 12.0), Vec2::new(200.0, 24.0));
+                        let layer = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, ui.id().with(("media-drag-ghost", id))));
+                        layer.rect_filled(ghost, 4.0, Color32::from_black_alpha(165));
+                        layer.text(ghost.center(), Align2::CENTER_CENTER, asset.name(), FontId::proportional(12.0), Color32::WHITE);
+                    }
+                }
                 response.context_menu(|ui| {
                     if ui.button("Открыть в мониторе источника").clicked() { self.select_source_media(id); ui.close_menu(); }
                     if ui.button("Добавить на V1 / A1").clicked() { self.add_media_to_timeline(id, 0, self.playhead); ui.close_menu(); }
@@ -676,7 +698,7 @@ impl KadrixApp {
                     });
                     if ui.button("Показать файл в папке").clicked() { reveal_in_file_manager(&asset.path); ui.close_menu(); }
                     if ui.button("Удалить из проекта").clicked() {
-                        self.remove_media_from_project(id);
+                        self.request_media_removal(id);
                         ui.close_menu();
                     }
                 });

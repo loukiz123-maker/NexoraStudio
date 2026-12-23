@@ -2854,6 +2854,36 @@ mod tests {
     }
 
     #[test]
+    fn ripple_delete_starts_shifts_and_never_overlaps() {
+        // Обычный случай: дыра закрывается.
+        assert_eq!(
+            super::ripple_delete_starts(&[(0.0, 2.0), (4.0, 6.0)], 2.0, 4.0, false),
+            vec![0.0, 2.0]
+        );
+        // Заблокированная дорожка не двигается вообще.
+        assert_eq!(
+            super::ripple_delete_starts(&[(0.0, 2.0), (4.0, 6.0)], 2.0, 4.0, true),
+            vec![0.0, 4.0]
+        );
+        // Клип, наезжающий на правую границу, не сдвигается; следующий
+        // упирается в его конец вместо перекрытия.
+        assert_eq!(
+            super::ripple_delete_starts(&[(0.0, 2.0), (3.0, 7.0), (8.0, 9.0)], 2.0, 4.0, false),
+            vec![0.0, 3.0, 7.0]
+        );
+        // Клип ровно на границе сдвигается.
+        assert_eq!(
+            super::ripple_delete_starts(&[(4.0, 5.0)], 2.0, 4.0, false),
+            vec![2.0]
+        );
+        // Клипы до диапазона не трогаются.
+        assert_eq!(
+            super::ripple_delete_starts(&[(0.0, 1.0), (1.0, 2.0), (5.0, 6.0)], 2.0, 4.0, false),
+            vec![0.0, 1.0, 3.0]
+        );
+    }
+
+    #[test]
     fn export_audio_format_forces_stereo_48000() {
         assert_eq!(
             super::EXPORT_STEREO_AUDIO,
@@ -3347,6 +3377,36 @@ pub struct AudioSourceDesc {
 /// выставляются по adelay в один граф (предпросмотр слышит те же
 /// стыки и переходы, что экспорт построит позже), мастер ограничен
 /// лимитером. Возвращает также описания источников для журнала.
+/// Новые старты клипов одной дорожки после ripple-удаления диапазона
+/// [removed_start, removed_end): заблокированная дорожка не двигается;
+/// клипы после диапазона сдвигаются влево на его длину, но старт никогда
+/// не бывает раньше конца предыдущего клипа этой дорожки — перекрытий
+/// не возникает даже при клипах, наезжающих на удалённую границу.
+/// Интервалы должны идти по возрастанию start; длительности сохраняются.
+pub fn ripple_delete_starts(
+    intervals: &[(f64, f64)],
+    removed_start: f64,
+    removed_end: f64,
+    locked: bool,
+) -> Vec<f64> {
+    if locked {
+        return intervals.iter().map(|(start, _)| *start).collect();
+    }
+    let shift = (removed_end - removed_start).max(0.0);
+    let mut result = Vec::with_capacity(intervals.len());
+    let mut prev_end = 0.0_f64;
+    for &(start, end) in intervals {
+        let new_start = if start >= removed_end - 0.001 {
+            (start - shift).max(prev_end)
+        } else {
+            start
+        };
+        result.push(new_start);
+        prev_end = new_start + (end - start).max(0.0);
+    }
+    result
+}
+
 pub fn timeline_playback_audio_args(
     clips: &[Clip],
     media: &[Media],

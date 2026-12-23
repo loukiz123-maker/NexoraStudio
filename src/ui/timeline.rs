@@ -47,7 +47,7 @@ impl KadrixApp {
                 .add_enabled(self.zoom > 0.251, egui::Button::new("−"))
                 .on_hover_text("Уменьшить масштаб таймлайна");
             if zoom_out.clicked() {
-                self.zoom = (self.zoom / 1.2).max(0.25);
+                self.zoom = (self.zoom / 1.2).max(TIMELINE_ZOOM_MIN);
             }
             ui.label(format!("{:.0}%", self.zoom * 100.0))
                 .on_hover_text("Масштаб таймлайна");
@@ -55,7 +55,7 @@ impl KadrixApp {
                 .add_enabled(self.zoom < 19.999, egui::Button::new("+"))
                 .on_hover_text("Увеличить масштаб таймлайна");
             if zoom_in.clicked() {
-                self.zoom = (self.zoom * 1.2).min(20.0);
+                self.zoom = (self.zoom * 1.2).min(TIMELINE_ZOOM_MAX);
             }
             let scroll_left = ui
                 .add_enabled(
@@ -218,7 +218,8 @@ impl KadrixApp {
             if zoom_modifier && delta.y.abs() > 0.1 {
                 let anchor_time = timeline_time_at_x(pointer.x, left, self.timeline_offset, pps);
                 self.zoom =
-                    (self.zoom * if delta.y > 0.0 { 1.08 } else { 1.0 / 1.08 }).clamp(0.25, 20.0);
+                    (self.zoom * if delta.y > 0.0 { 1.08 } else { 1.0 / 1.08 })
+                        .clamp(TIMELINE_ZOOM_MIN, TIMELINE_ZOOM_MAX);
                 pps = 9.0 * self.zoom;
                 self.timeline_offset =
                     (anchor_time - timeline_time_at_x(pointer.x, left, 0.0, pps)).max(0.0);
@@ -702,6 +703,7 @@ impl KadrixApp {
         }
         let mut hit_rects: Vec<(u64, Rect, egui::Response)> = Vec::new();
         let mut clip_action: Option<(u64, u8)> = None;
+        self.timeline_view_width = (rect.right() - left).max(0.0);
         let visible_end = self.timeline_offset + (rect.right() - left).max(0.0) as f64 / pps as f64;
         let clips_snapshot: Vec<Clip> = self
             .clips
@@ -725,6 +727,10 @@ impl KadrixApp {
             if !clip_rect.intersects(rect) {
                 continue;
             }
+            // Весь клип рисуется только внутри области дорожек: заголовки
+            // слева и линейка сверху клипами не перекрываются никогда.
+            let tracks_rect = Rect::from_min_max(Pos2::new(left, rect.top() + ruler_h), rect.max);
+            let painter = painter.with_clip_rect(clip_rect.intersect(tracks_rect));
             let selected = self.selected_clip == Some(clip.id);
             let asset_name = self
                 .media
@@ -882,16 +888,17 @@ impl KadrixApp {
                     egui::StrokeKind::Inside,
                 );
             }
+            let hit_rect = clip_rect.intersect(tracks_rect);
             let clip_response = ui.interact(
-                clip_rect,
+                hit_rect,
                 ui.id().with(("clip-menu", clip.id)),
                 Sense::click_and_drag(),
             );
-            hit_rects.push((clip.id, clip_rect, clip_response.clone()));
+            hit_rects.push((clip.id, hit_rect, clip_response.clone()));
             if let Some(pointer) = ui
                 .ctx()
                 .input(|input| input.pointer.hover_pos())
-                .filter(|pointer| clip_rect.contains(*pointer))
+                .filter(|pointer| hit_rect.contains(*pointer))
             {
                 if pointer.x <= clip_rect.left() + 8.0 || pointer.x >= clip_rect.right() - 8.0 {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
