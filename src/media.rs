@@ -175,6 +175,43 @@ pub fn audible_volume(clip: &Clip, tracks: &[TrackControl], master_volume: f64) 
     clip.volume * control_for(tracks, clip.track).volume * master_volume
 }
 
+/// Границы фейдеров громкости в децибелах: −60 дБ — практическая
+/// тишина (точный ноль — отдельным случаем на нижнем краю), +12 дБ —
+/// подъём почти вчетверо (старые проекты с gain ≤ 2.0 остаются внутри).
+pub const DB_SLIDER_MIN: f64 = -60.0;
+pub const DB_SLIDER_MAX: f64 = 12.0;
+
+/// Линейный гейн → децибелы для фейдера: 0 и тише отображаются на
+/// нижнем краю шкалы.
+pub fn gain_to_db(gain: f64) -> f64 {
+    if gain <= 0.0 || !gain.is_finite() {
+        return DB_SLIDER_MIN;
+    }
+    (20.0 * gain.log10()).clamp(DB_SLIDER_MIN, DB_SLIDER_MAX)
+}
+
+/// Децибелы фейдера → линейный гейн: нижний край шкалы — точный ноль,
+/// иначе потребители (немая дорожка из старых проектов) не различимы.
+pub fn db_to_gain(db: f64) -> f64 {
+    if db <= DB_SLIDER_MIN + 0.001 {
+        return 0.0;
+    }
+    10_f64.powf(db.clamp(DB_SLIDER_MIN, DB_SLIDER_MAX) / 20.0)
+}
+
+/// Человекочитаемый уровень: «−3.0 дБ», «+6.0 дБ», «−∞ дБ» при нуле.
+pub fn format_db(gain: f64) -> String {
+    if gain <= 0.0 {
+        return "-inf dB".to_owned();
+    }
+    format!("{:+.1} dB", gain_to_db(gain))
+}
+
+/// Компактная подпись значения фейдера: «×0.50 · −6.0 dB».
+pub fn format_gain_db(gain: f64) -> String {
+    format!("\u{00d7}{gain:.2} ({})", format_db(gain))
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EffectPreset {
@@ -3682,6 +3719,33 @@ mod tests {
             overlays.iter().map(|clip| clip.id).collect::<Vec<_>>(),
             vec![3, 2, 1]
         );
+    }
+
+    #[test]
+    fn gain_db_roundtrip_and_edges() {
+        assert_eq!(super::gain_to_db(0.0), super::DB_SLIDER_MIN);
+        assert_eq!(super::db_to_gain(super::DB_SLIDER_MIN), 0.0);
+        assert!((super::gain_to_db(1.0)).abs() < 1e-9);
+        assert!((super::db_to_gain(0.0) - 1.0).abs() < 1e-9);
+        assert!((super::gain_to_db(2.0) - 6.0206).abs() < 0.001);
+        assert!((super::gain_to_db(0.5) + 6.0206).abs() < 0.001);
+        for gain in [0.01, 0.25, 0.5, 1.0, 1.5, 2.0, 3.5] {
+            let back = super::db_to_gain(super::gain_to_db(gain));
+            assert!((back - gain).abs() < 1e-6, "gain {gain} -> {back}");
+        }
+        // Верх шкалы: +12 дБ, дальше кламп.
+        assert!((super::db_to_gain(super::DB_SLIDER_MAX) - 3.9811).abs() < 0.001);
+        assert_eq!(super::gain_to_db(100.0), super::DB_SLIDER_MAX);
+    }
+
+    #[test]
+    fn gain_db_format_strings() {
+        assert_eq!(super::format_db(0.0), "-inf dB");
+        assert_eq!(super::format_db(1.0), "+0.0 dB");
+        assert_eq!(super::format_db(0.5), "-6.0 dB");
+        assert_eq!(super::format_db(2.0), "+6.0 dB");
+        assert_eq!(super::format_gain_db(0.5), "\u{00d7}0.50 (-6.0 dB)");
+        assert_eq!(super::format_gain_db(0.0), "\u{00d7}0.00 (-inf dB)");
     }
 }
 

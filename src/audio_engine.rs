@@ -10,7 +10,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::collections::VecDeque;
 use std::io::Read;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
@@ -19,6 +19,23 @@ use std::thread::JoinHandle;
 const MAX_BUFFERED_SAMPLES: usize = 48000 * 2 * 5;
 
 type SampleBuffer = Arc<Mutex<VecDeque<i16>>>;
+
+/// Пики по каналам (L, R) чередующихся i16-сэмплов, диапазон 0..=1:
+/// канал 0 — в левый пик, канал 1 — в правый, остальные — в левый же
+/// (моно/5.1 сводим к стерео-метру без потери худшего случая).
+pub(crate) fn channel_peaks(samples: &[i16], channels: usize) -> (f32, f32) {
+    let channels = channels.max(1);
+    let (mut left, mut right) = (0.0_f32, 0.0_f32);
+    for (index, sample) in samples.iter().enumerate() {
+        let magnitude = (sample.unsigned_abs() as f32) / 32768.0;
+        if index % channels == 1 {
+            right = right.max(magnitude);
+        } else {
+            left = left.max(magnitude);
+        }
+    }
+    (left.min(1.0), right.min(1.0))
+}
 
 /// Позиция таймлайна по аудиочасам: старт плюс отыгранные сэмплы.
 pub(crate) fn clock_position(from: f64, played_frames: u64, sample_rate: u32) -> f64 {
@@ -29,6 +46,9 @@ struct EngineInner {
     child: Option<Child>,
     stop: Arc<AtomicBool>,
     played_frames: Arc<AtomicU64>,
+    /// Биты f32 пиков (L, R) последнего колбэка устройства — живой
+    /// метроном снимает их каждый кадр UI и сам держит затухание.
+    levels: Arc<(AtomicU32, AtomicU32)>,
     from: f64,
     sample_rate: u32,
     source: bool,
@@ -79,6 +99,19 @@ impl AudioEngine {
                 inner.sample_rate,
             )
         })
+    }
+
+    /// Живые пики вывода (L, R) в линейной шкале 0..=1 — сигнал уже
+    /// после микса и лимитера графа. Молчащий/остановленный движок
+    /// отдаёт нули; UI сам применяет затухание между кадрами.
+    pub fn output_levels(&self) -> (f32, f32) {
+        match self.inner.as_ref() {
+            Some(inner) => (
+                f32::from_bits(inner.levels.0.load(Ordering::Acquire)),
+                f32::from_bits(inner.levels.1.load(Ordering::Acquire)),
+            ),
+            None => (0.0, 0.0),
+        }
     }
 
     /// Запуск смешанного потока. `args` — полный список аргументов
@@ -158,11 +191,14 @@ impl AudioEngine {
             .map_err(|error| format!("поток декодера звука: {error}"))?;
 
         let played_frames = Arc::new(AtomicU64::new(0));
+        let levels: Arc<(AtomicU32, AtomicU32)> =
+            Arc::new((AtomicU32::new(0), AtomicU32::new(0)));
         let stream = build_output_stream(
             &device,
             &config,
             buffer,
             played_frames.clone(),
+            levels.clone(),
             channels,
             supported.sample_format(),
         )?;
@@ -174,6 +210,7 @@ impl AudioEngine {
             child: Some(child),
             stop,
             played_frames,
+            levels,
             from: from.max(0.0),
             sample_rate,
             source,
@@ -219,6 +256,7 @@ fn build_output_stream(
     config: &cpal::StreamConfig,
     buffer: SampleBuffer,
     played_frames: Arc<AtomicU64>,
+    levels: Arc<(AtomicU32, AtomicU32)>,
     channels: u16,
     format: cpal::SampleFormat,
 ) -> Result<cpal::Stream, String> {
@@ -226,6 +264,7 @@ fn build_output_stream(
         ($sample:ty) => {{
             let callback_buffer = buffer.clone();
             let callback_played = played_frames.clone();
+            let callback_levels = levels.clone();
             let channel_count = channels.max(1) as usize;
             device
                 .build_output_stream(
@@ -235,11 +274,23 @@ fn build_output_stream(
                         let mut guard = callback_buffer
                             .lock()
                             .unwrap_or_else(|poisoned| poisoned.into_inner());
-                        for out in data.iter_mut() {
+                        let (mut peak_l, mut peak_r) = (0.0_f32, 0.0_f32);
+                        for (index, out) in data.iter_mut().enumerate() {
                             let sample = guard.pop_front().unwrap_or(0);
+                            let magnitude =
+                                (sample.unsigned_abs() as f32) / 32768.0;
+                            if index % channel_count == 1 {
+                                peak_r = peak_r.max(magnitude);
+                            } else {
+                                peak_l = peak_l.max(magnitude);
+                            }
                             *out = <$sample as cpal::FromSample<i16>>::from_sample_(sample);
                         }
                         drop(guard);
+                        callback_levels.0
+                            .store(peak_l.min(1.0).to_bits(), Ordering::Release);
+                        callback_levels.1
+                            .store(peak_r.min(1.0).to_bits(), Ordering::Release);
                         callback_played.fetch_add(frames as u64, Ordering::AcqRel);
                     },
                     move |_error| {},
@@ -266,6 +317,26 @@ mod tests {
         assert!((super::clock_position(2.5, 48000, 48000) - 3.5).abs() < 1e-9);
         assert!((super::clock_position(0.0, 24000, 48000) - 0.5).abs() < 1e-9);
         assert_eq!(super::clock_position(-1.0, 0, 48000), 0.0);
+    }
+
+    #[test]
+    fn channel_peaks_split_stereo_and_mono() {
+        // Стерео: левый тихий, правый громкий (чередование L/R).
+        let (left, right) = super::channel_peaks(&[1000, -16384, 2000, 8192], 2);
+        assert!((left - 2000.0 / 32768.0).abs() < 1e-9);
+        assert!((right - 0.5).abs() < 1e-9);
+        // Моно: всё в левый пик.
+        let (left, right) = super::channel_peaks(&[-32768, 100], 1);
+        assert!((left - 1.0).abs() < 1e-9);
+        assert_eq!(right, 0.0);
+        // Пусто — нули, i16::MIN не переполняется.
+        assert_eq!(super::channel_peaks(&[], 2), (0.0, 0.0));
+    }
+
+    #[test]
+    fn engine_levels_idle_are_zero() {
+        let engine = super::AudioEngine::new();
+        assert_eq!(engine.output_levels(), (0.0, 0.0));
     }
 
     #[test]

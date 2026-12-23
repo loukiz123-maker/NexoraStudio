@@ -2216,6 +2216,10 @@ struct KadrixApp {
         Vec<Media>,
     )>,
     master_volume: f64,
+    /// Пики метронома страницы «Звук» с собственным затуханием
+    /// (движок отдаёт мгновенные пики последнего колбэка).
+    meter_peak_l: f32,
+    meter_peak_r: f32,
     last_coalesced_edit: Option<Instant>,
     project_name: String,
     screen: AppScreen,
@@ -2560,6 +2564,8 @@ impl Default for KadrixApp {
             trim_tool: TrimTool::Selection,
             use_proxies: false,
             master_volume: 1.0,
+            meter_peak_l: 0.0,
+            meter_peak_r: 0.0,
             proxy_worker: None,
             proxy_cancel: Arc::new(AtomicBool::new(false)),
             proxy_progress: Arc::new(Mutex::new(0.0)),
@@ -3190,7 +3196,7 @@ impl KadrixApp {
                                     self.video_tracks + self.audio_tracks,
                                 );
                                 self.use_proxies = project.use_proxies;
-                                self.master_volume = project.master_volume.clamp(0.0, 2.0);
+                                self.master_volume = project.master_volume.clamp(0.0, 4.0);
                                 self.bins = project.bins;
                                 self.active_bin = None;
                                 self.renaming_bin = false;

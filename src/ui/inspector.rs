@@ -232,6 +232,41 @@ impl KadrixApp {
         }
     }
 
+    /// Громкость клипа как дБ-фейдер (−60..+12 дБ): значение слайдера —
+    /// децибелы, хранится линейный гейн; нижний край шкалы — точный ноль.
+    fn clip_db_slider<F, G>(
+        &mut self,
+        index: usize,
+        ui: &mut egui::Ui,
+        label: &str,
+        get: F,
+        set: G,
+    ) where
+        F: Fn(&Clip) -> f64,
+        G: Fn(&mut Clip, f64),
+    {
+        let mut db = media::gain_to_db(get(&self.clips[index])) as f32;
+        let locked = self
+            .clips
+            .get(index)
+            .is_some_and(|clip| self.track_locked(clip.track));
+        if ui
+            .add_enabled(
+                !locked,
+                egui::Slider::new(
+                    &mut db,
+                    media::DB_SLIDER_MIN as f32..=media::DB_SLIDER_MAX as f32,
+                )
+                .text(label),
+            )
+            .changed()
+        {
+            self.remember_edit_coalesced();
+            set(&mut self.clips[index], media::db_to_gain(db as f64));
+            self.seek_timeline();
+        }
+    }
+
     fn draw_transition_section(&mut self, ui: &mut egui::Ui) {
         let right_id = self
             .selected_transition
@@ -735,12 +770,105 @@ impl KadrixApp {
         );
     }
 
+    /// Живой стерео-метр мастера: пики снимаются из cpal-колбэка
+    /// аудио-движка (сигнал после микса и лимитера), затухание —
+    /// собственная (UI держит пик и отпускает его к нулю).
+    fn draw_master_meter(&mut self, ui: &mut egui::Ui) {
+        let running = self.audio_engine.is_running();
+        let (raw_l, raw_r) = self.audio_engine.output_levels();
+        let decay = if running { 0.94 } else { 0.80 };
+        self.meter_peak_l = raw_l.max(self.meter_peak_l * decay);
+        self.meter_peak_r = raw_r.max(self.meter_peak_r * decay);
+        if running {
+            ui.ctx().request_repaint();
+        }
+        ui.label(egui::RichText::new("Уровень мастера (живой)").strong());
+        let frac = |peak: f32| -> f32 {
+            if peak <= 0.0001 {
+                0.0
+            } else {
+                ((20.0 * peak.log10() + 60.0) / 60.0).clamp(0.0, 1.0)
+            }
+        };
+        let painter = ui.painter().clone();
+        let mut scale_rect: Option<Rect> = None;
+        for (caption, peak) in [("L", self.meter_peak_l), ("R", self.meter_peak_r)] {
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new(caption)
+                        .size(11.0)
+                        .color(theme::TEXT_SECONDARY),
+                );
+                let width = (ui.available_width() - 22.0).max(60.0);
+                let (rect, _) =
+                    ui.allocate_exact_size(Vec2::new(width, 12.0), Sense::hover());
+                scale_rect = Some(rect);
+                painter.rect_filled(rect, 2.0, theme::BG_RAISED);
+                let fill = frac(peak);
+                if fill > 0.0 {
+                    let db = 20.0 * peak.max(1e-6).log10();
+                    let color = if db > -3.0 {
+                        Color32::from_rgb(220, 70, 60)
+                    } else if db > -12.0 {
+                        Color32::from_rgb(232, 200, 64)
+                    } else {
+                        Color32::from_rgb(64, 180, 90)
+                    };
+                    let filled = Rect::from_min_max(
+                        rect.min,
+                        Pos2::new(rect.min.x + rect.width() * fill, rect.max.y),
+                    );
+                    painter.rect_filled(filled, 2.0, color);
+                    let tick_x = rect.min.x + rect.width() * fill;
+                    painter.line_segment(
+                        [Pos2::new(tick_x, rect.min.y), Pos2::new(tick_x, rect.max.y)],
+                        Stroke::new(1.5, Color32::WHITE),
+                    );
+                }
+            });
+        }
+        if let Some(rect) = scale_rect {
+            for tick_db in [-60, -48, -36, -24, -12, -6, -3, 0] {
+                let x = rect.min.x + rect.width() * ((tick_db + 60) as f32 / 60.0);
+                painter.text(
+                    Pos2::new(x, rect.max.y + 2.0),
+                    Align2::CENTER_TOP,
+                    tick_db.to_string(),
+                    FontId::proportional(9.0),
+                    theme::TEXT_SECONDARY,
+                );
+            }
+        }
+        ui.add_space(12.0);
+        ui.label(
+            egui::RichText::new(format!(
+                "Пик: L {}  ·  R {}",
+                media::format_db(self.meter_peak_l as f64),
+                media::format_db(self.meter_peak_r as f64)
+            ))
+            .size(12.0)
+            .color(theme::TEXT_SECONDARY),
+        );
+        if !running {
+            ui.label(
+                egui::RichText::new(
+                    "Метр работает во время воспроизведения: сигнал после микса и лимитера.",
+                )
+                .size(12.0)
+                .color(theme::TEXT_SECONDARY),
+            );
+        }
+        ui.add_space(6.0);
+    }
+
     /// Страница «Звук»: микшер дорожек. Громкость
     /// дорожки и мастер умножаются на громкость клипа в предпросмотре
-    /// (ffplay) и экспорте; mute/solo/lock — те же TrackControl, что у
-    /// заголовков дорожек таймлайна. Живых метров нет: ffplay не отдаёт
-    /// сигнал приложению, фиктивные индикаторы не добавляем.
+    /// и экспорте; все фейдеры — в децибелах (−60..+12 дБ, двойной клик
+    /// по подписи — сброс на 0 дБ); mute/solo/lock — те же
+    /// TrackControl, что у заголовков дорожек таймлайна. Живой метр
+    /// мастера берёт пики из аудио-движка, фиктивных индикаторов нет.
     fn draw_sound_workspace_ui(&mut self, ui: &mut egui::Ui, selected: Option<usize>) {
+        self.draw_master_meter(ui);
         ui.label(egui::RichText::new("Микшер дорожек").strong());
         ui.label(
             egui::RichText::new(
@@ -753,16 +881,40 @@ impl KadrixApp {
         egui::CollapsingHeader::new(egui::RichText::new("Мастер").strong())
             .default_open(true)
             .show(ui, |ui| {
-                let mut master = self.master_volume as f32;
-                if ui
-                    .add(egui::Slider::new(&mut master, 0.0..=2.0).text("Уровень мастера"))
-                    .changed()
-                {
-                    self.remember_edit_coalesced();
-                    self.master_volume = master as f64;
-                }
+                let mut master_db = media::gain_to_db(self.master_volume) as f32;
+                ui.horizontal(|ui| {
+                    let width = (ui.available_width() - 104.0).max(80.0);
+                    if ui
+                        .add_sized(
+                            [width, 18.0],
+                            egui::Slider::new(
+                                &mut master_db,
+                                media::DB_SLIDER_MIN as f32..=media::DB_SLIDER_MAX as f32,
+                            )
+                            .text("Мастер, дБ"),
+                        )
+                        .changed()
+                    {
+                        self.remember_edit_coalesced();
+                        self.master_volume = media::db_to_gain(master_db as f64);
+                    }
+                    let readout = ui
+                        .add(
+                            egui::Label::new(
+                                egui::RichText::new(media::format_gain_db(self.master_volume))
+                                    .size(12.0)
+                                    .color(theme::TEXT_SECONDARY),
+                            )
+                            .sense(Sense::click()),
+                        )
+                        .on_hover_text("Двойной клик — сбросить на 0 дБ");
+                    if readout.double_clicked() {
+                        self.remember_edit();
+                        self.master_volume = 1.0;
+                    }
+                });
                 if (self.master_volume - 1.0).abs() > f64::EPSILON
-                    && ui.button("Мастер в единицу").clicked()
+                    && ui.button("Мастер 0 дБ").clicked()
                 {
                     self.remember_edit();
                     self.master_volume = 1.0;
@@ -834,14 +986,41 @@ impl KadrixApp {
                             }
                         });
                     });
-                    let mut volume = control.volume as f32;
-                    if ui
-                        .add(egui::Slider::new(&mut volume, 0.0..=2.0).text("Громкость"))
-                        .changed()
-                    {
-                        self.remember_edit_coalesced();
-                        self.tracks[track].volume = volume as f64;
-                    }
+                    let mut volume_db = media::gain_to_db(control.volume) as f32;
+                    ui.horizontal(|ui| {
+                        let width = (ui.available_width() - 104.0).max(80.0);
+                        if ui
+                            .add_sized(
+                                [width, 18.0],
+                                egui::Slider::new(
+                                    &mut volume_db,
+                                    media::DB_SLIDER_MIN as f32..=media::DB_SLIDER_MAX as f32,
+                                )
+                                .text("Громкость, дБ"),
+                            )
+                            .changed()
+                        {
+                            self.remember_edit_coalesced();
+                            self.tracks[track].volume =
+                                media::db_to_gain(volume_db as f64);
+                        }
+                        let readout = ui
+                            .add(
+                                egui::Label::new(
+                                    egui::RichText::new(media::format_gain_db(
+                                        self.tracks[track].volume,
+                                    ))
+                                    .size(12.0)
+                                    .color(theme::TEXT_SECONDARY),
+                                )
+                                .sense(Sense::click()),
+                            )
+                            .on_hover_text("Двойной клик — сбросить на 0 дБ");
+                        if readout.double_clicked() {
+                            self.remember_edit();
+                            self.tracks[track].volume = 1.0;
+                        }
+                    });
                     ui.separator();
                 }
             });
@@ -858,21 +1037,19 @@ impl KadrixApp {
                     );
                     return;
                 };
-                self.clip_slider(
-                    index,
-                    ui,
-                    "Громкость клипа",
-                    0.0..=2.0,
-                    |clip| clip.volume,
-                    |clip, v| clip.volume = v,
-                );
+                self.clip_db_slider(index, ui, "Громкость клипа, дБ", |clip| clip.volume, |clip, v| {
+                    clip.volume = v
+                });
                 let clip = &self.clips[index];
                 let track_volume = media::control_for(&self.tracks, clip.track).volume;
                 let effective = media::audible_volume(clip, &self.tracks, self.master_volume);
                 ui.label(
                     egui::RichText::new(format!(
-                        "Итог: клип {:.2} × дорожка {:.2} × мастер {:.2} = {:.2}",
-                        clip.volume, track_volume, self.master_volume, effective
+                        "Итог: клип {} × дорожка {} × мастер {} = {}",
+                        media::format_gain_db(clip.volume),
+                        media::format_gain_db(track_volume),
+                        media::format_gain_db(self.master_volume),
+                        media::format_gain_db(effective),
                     ))
                     .size(12.0)
                     .color(theme::TEXT_SECONDARY),
