@@ -72,6 +72,8 @@ pub struct EditorSettings {
     pub inspector_width: f32,
     #[serde(default = "default_ui_scale")]
     pub ui_scale: f32,
+    #[serde(default = "default_preview_quality")]
+    pub preview_quality: String,
     #[serde(default = "default_workspace")]
     pub active_workspace: String,
     #[serde(default = "default_preset_name")]
@@ -99,6 +101,7 @@ impl Default for EditorSettings {
             media_width: default_media_width(),
             inspector_width: default_inspector_width(),
             ui_scale: default_ui_scale(),
+            preview_quality: default_preview_quality(),
             active_workspace: default_workspace(),
             active_shortcut_preset: default_preset_name(),
             shortcuts: nexora_shortcuts(),
@@ -122,6 +125,7 @@ impl EditorSettings {
         self.media_width = default_media_width();
         self.inspector_width = default_inspector_width();
         self.ui_scale = default_ui_scale();
+        self.preview_quality = default_preview_quality();
     }
 }
 
@@ -593,6 +597,12 @@ fn default_media_panel() -> bool {
 fn default_inspector() -> bool {
     true
 }
+/// Качество превью при воспроизведении: «auto» (полное на паузе, 1/2 в
+/// игре), «full», «half», «quarter». Старые файлы настроек — «auto».
+fn default_preview_quality() -> String {
+    "auto".to_owned()
+}
+
 fn default_single_viewer() -> bool {
     true
 }

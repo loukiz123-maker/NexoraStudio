@@ -50,6 +50,46 @@ impl KadrixApp {
                     );
                 }
             }
+            ui.separator();
+            ui.label("Качество:");
+            let quality_label = match self.editor_settings.preview_quality.as_str() {
+                "full" => "Полное",
+                "half" => "1/2",
+                "quarter" => "1/4",
+                _ => "Авто",
+            };
+            let mut quality_changed = false;
+            egui::ComboBox::from_id_salt("preview-quality")
+                .selected_text(quality_label)
+                .show_ui(ui, |ui| {
+                    for (value, label) in [
+                        ("auto", "Авто"),
+                        ("full", "Полное"),
+                        ("half", "1/2"),
+                        ("quarter", "1/4"),
+                    ] {
+                        if ui
+                            .selectable_label(self.editor_settings.preview_quality == value, label)
+                            .clicked()
+                        {
+                            self.editor_settings.preview_quality = value.to_owned();
+                            self.editor_settings_dirty = true;
+                            quality_changed = true;
+                        }
+                    }
+                });
+            if quality_changed {
+                if self.playing {
+                    self.playback_clip_ids.clear();
+                    self.playback_audio_clip_ids.clear();
+                    self.playback_audio_volumes.clear();
+                    self.audio_restart_requested = true;
+                    self.clear_next_playback();
+                    self.start_playback_for_cursor();
+                } else {
+                    self.seek_timeline();
+                }
+            }
             if self.active_preview == PreviewTarget::Source {
                 ui.separator();
                 if let Some(asset) = source_media.as_ref() {
@@ -537,6 +577,15 @@ impl KadrixApp {
             Vec2::new(ui.available_width(), height),
             Sense::click_and_drag(),
         );
+        let pixels_per_point = ui.ctx().pixels_per_point().max(0.1);
+        let monitor_px = (
+            (rect.width() * pixels_per_point) as u32,
+            (rect.height() * pixels_per_point) as u32,
+        );
+        match target {
+            PreviewTarget::Source => self.source_monitor_px = monitor_px,
+            PreviewTarget::Timeline => self.timeline_monitor_px = monitor_px,
+        }
         ui.painter()
             .rect_filled(rect, 2.0, Color32::from_rgb(13, 15, 18));
         let mut zoom = self.viewer_zoom[slot];
@@ -577,7 +626,16 @@ impl KadrixApp {
         self.viewer_zoom[slot] = zoom;
         self.viewer_pan[slot] = pan;
         if let Some(texture) = texture {
-            let image_rect = viewer_image_rect(rect, zoom, pan);
+            let frame_aspect = match target {
+                PreviewTarget::Source => self.source_frame_px,
+                PreviewTarget::Timeline => self.timeline_frame_px,
+            };
+            let image_rect = viewer_image_rect(
+                rect,
+                zoom,
+                pan,
+                frame_aspect.0.max(1) as f32 / frame_aspect.1.max(1) as f32,
+            );
             let painter = ui.painter().with_clip_rect(rect);
             let (scale, offset_x, offset_y, rotation) = transform.unwrap_or((1.0, 0.0, 0.0, 0.0));
             let center = image_rect.center()

@@ -228,7 +228,8 @@ impl KadrixApp {
             }
         }
         if ruler_response.drag_started() {
-            self.stop_playback();
+            // Воспроизведение не глушим: scrub берёт позицию, на
+            // отпускании движок перезапускается от новой точки.
             self.timeline_scrubbing = true;
         }
         let ruler_seek_pointer = ui.ctx().input(|input| input.pointer.interact_pos());
@@ -251,6 +252,9 @@ impl KadrixApp {
         }
         if ruler_response.drag_stopped() || ui.ctx().input(|input| input.pointer.any_released()) {
             self.timeline_scrubbing = false;
+            if self.playing {
+                self.seek_timeline();
+            }
         }
         let major_step = [
             0.2_f64, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0,

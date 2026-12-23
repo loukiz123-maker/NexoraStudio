@@ -1,3 +1,4 @@
+mod audio_engine;
 mod media;
 mod ui;
 mod user_settings;
@@ -2109,10 +2110,22 @@ struct KadrixApp {
     viewer_timecode_text: String,
     playback_clip_ids: Vec<u64>,
     playback_audio_clip_ids: Vec<u64>,
-    playback_audio_volumes: Vec<(u64, u32)>,
+    playback_audio_volumes: Vec<(u64, u32, u32)>,
     playback_stop: Option<Arc<AtomicBool>>,
     playback_decoder: Arc<Mutex<Option<Child>>>,
-    audio_players: HashMap<u64, Child>,
+    next_playback_decoder: Arc<Mutex<Option<Child>>>,
+    next_playback_stop: Option<Arc<AtomicBool>>,
+    next_playback_hold: Option<Arc<AtomicBool>>,
+    next_segment_boundary: f64,
+    next_playback_generation: u64,
+    audio_engine: audio_engine::AudioEngine,
+    audio_log: std::collections::VecDeque<String>,
+    audio_graph_signature: Vec<(u64, u32, u32)>,
+    audio_restart_requested: bool,
+    timeline_monitor_px: (u32, u32),
+    source_monitor_px: (u32, u32),
+    timeline_frame_px: (u32, u32),
+    source_frame_px: (u32, u32),
     export_process: Arc<Mutex<Option<Child>>>,
     export_worker: Option<thread::JoinHandle<()>>,
     export_cancel: Arc<AtomicBool>,
@@ -2466,7 +2479,19 @@ impl Default for KadrixApp {
             playback_audio_volumes: Vec::new(),
             playback_stop: None,
             playback_decoder: Arc::new(Mutex::new(None)),
-            audio_players: HashMap::new(),
+            next_playback_decoder: Arc::new(Mutex::new(None)),
+            next_playback_stop: None,
+            next_playback_hold: None,
+            next_segment_boundary: 0.0,
+            next_playback_generation: 0,
+            audio_engine: audio_engine::AudioEngine::new(),
+            audio_log: std::collections::VecDeque::new(),
+            audio_graph_signature: Vec::new(),
+            audio_restart_requested: false,
+            timeline_monitor_px: (0, 0),
+            source_monitor_px: (0, 0),
+            timeline_frame_px: (FRAME_WIDTH as u32, FRAME_HEIGHT as u32),
+            source_frame_px: (FRAME_WIDTH as u32, FRAME_HEIGHT as u32),
             export_process: Arc::new(Mutex::new(None)),
             export_worker: None,
             export_cancel: Arc::new(AtomicBool::new(false)),
@@ -3432,12 +3457,20 @@ impl KadrixApp {
                 }
                 continue;
             }
-            if frame.rgba.len() != FRAME_WIDTH * FRAME_HEIGHT * 4 {
+            let (frame_w, frame_h) = (frame.width.max(1) as usize, frame.height.max(1) as usize);
+            if frame.rgba.len() != frame_w * frame_h * 4 {
                 continue;
             }
             let rgba = frame.rgba;
-            let image =
-                egui::ColorImage::from_rgba_unmultiplied([FRAME_WIDTH, FRAME_HEIGHT], &rgba);
+            let image = egui::ColorImage::from_rgba_unmultiplied([frame_w, frame_h], &rgba);
+            match frame.target {
+                PreviewTarget::Source => {
+                    self.source_frame_px = (frame_w as u32, frame_h as u32);
+                }
+                PreviewTarget::Timeline => {
+                    self.timeline_frame_px = (frame_w as u32, frame_h as u32);
+                }
+            }
             match frame.target {
                 PreviewTarget::Source => {
                     self.source_preview_error = None;
@@ -4316,9 +4349,9 @@ impl KadrixApp {
 
     fn select_source_media(&mut self, id: u64) {
         self.stop_source_playback();
-        if self.editor_settings.single_viewer {
-            self.stop_playback();
-        }
+        // Один игрок за раз в любом режиме вьюверов: выбор источника
+        // останавливает воспроизведение таймлайна.
+        self.stop_playback();
         if let Some(asset) = self.media.iter().find(|asset| asset.id == id).cloned() {
             self.active_preview = PreviewTarget::Source;
             self.selected_media = Some(id);
@@ -5237,7 +5270,16 @@ impl KadrixApp {
         }
         let delta = self.source_tick.elapsed().as_secs_f64();
         self.source_tick = Instant::now();
-        self.source_playhead += delta;
+        let engine_position = if self.audio_engine.is_running() && self.audio_engine.is_source()
+        {
+            self.audio_engine.position()
+        } else {
+            None
+        };
+        match engine_position {
+            Some(position) => self.source_playhead = position,
+            None => self.source_playhead += delta,
+        }
         if self.source_playhead >= self.source_out {
             if self.loop_source && self.source_out > self.source_in {
                 let overshoot = self.source_playhead - self.source_out;
@@ -5268,26 +5310,38 @@ impl KadrixApp {
 
     fn play_source_media(&mut self, asset: Media, at: f64, duration: f64) {
         self.stop_source_playback();
+        // Один игрок за раз: источник глушит таймлайн и наоборот
+        // (в toggle_playback таймлайн глушит источник).
+        if self.playing {
+            self.stop_playback();
+        }
         self.source_playing = true;
         let stop = Arc::new(AtomicBool::new(false));
         self.source_stop = Some(stop.clone());
         if asset.has_audio {
-            let audio_path = asset.path.clone();
-            let audio_stop = stop.clone();
-            let seek = at.max(0.0);
-            let length = duration.max(0.05);
-            thread::spawn(move || {
-                let Some(mut player) = start_audio_player(audio_path, seek, length) else {
-                    return;
-                };
-                while !audio_stop.load(Ordering::Acquire)
-                    && player.try_wait().ok().flatten().is_none()
-                {
-                    thread::sleep(std::time::Duration::from_millis(40));
-                }
-                let _ = player.kill();
-                let _ = player.wait();
-            });
+            let (rate, channels) = self.audio_engine.output_format();
+            let args = media::source_playback_audio_args(
+                &asset.path,
+                at.max(0.0),
+                duration.max(0.05),
+                rate,
+                channels,
+            );
+            let desc = media::AudioSourceDesc {
+                clip_id: 0,
+                track: 0,
+                path: asset.path.clone(),
+                volume: 1.0,
+                speed: 1.0,
+            };
+            self.log_audio(format!(
+                "start source path={} at={:.2}",
+                asset.path.display(),
+                at.max(0.0)
+            ));
+            if let Err(error) = self.audio_engine.start(args, at.max(0.0), true, vec![desc]) {
+                self.log_audio(format!("source audio недоступен: {error}"));
+            }
         }
         if asset.has_video {
             let clip_duration = duration.max(0.05);
@@ -5326,6 +5380,7 @@ impl KadrixApp {
                 24
             };
             let generation = self.source_generation.fetch_add(1, Ordering::AcqRel) + 1;
+            let (canvas_w, canvas_h) = self.source_canvas_px();
             if let Err(error) = media::start_playback_decoder(
                 vec![PreviewLayer {
                     path: asset.path,
@@ -5344,6 +5399,9 @@ impl KadrixApp {
                 generation,
                 self.source_decoder.clone(),
                 self.repaint_waker(),
+                canvas_w,
+                canvas_h,
+                None,
             ) {
                 self.status = format!("Не удалось запустить предпросмотр источника: {error}");
                 self.stop_source_playback();
@@ -5355,6 +5413,15 @@ impl KadrixApp {
     fn stop_source_playback(&mut self) {
         self.shuttle_rate = 0.0;
         self.source_playing = false;
+        if self.audio_engine.is_running() && self.audio_engine.is_source() {
+            for source in self.audio_engine.sources().to_vec() {
+                self.log_audio(format!(
+                    "stop source path={}",
+                    source.path.display()
+                ));
+            }
+            self.audio_engine.stop();
+        }
         if let Some(stop) = self.source_stop.take() {
             stop.store(true, Ordering::Release);
         }
@@ -5381,15 +5448,8 @@ impl KadrixApp {
         at: f64,
         grade: Option<ColorGrade>,
     ) {
-        let path = if target == PreviewTarget::Source {
-            self.media
-                .iter()
-                .find(|asset| asset.path == path)
-                .map(|asset| self.preview_path_for(asset))
-                .unwrap_or(path)
-        } else {
-            path
-        };
+        // Пауза — всегда оригинал в полном размере: прокси только
+        // для воспроизведения (раздел 6).
         match target {
             PreviewTarget::Source => self.source_preview_error = None,
             PreviewTarget::Timeline => self.timeline_preview_error = None,
@@ -5398,6 +5458,10 @@ impl KadrixApp {
             PreviewTarget::Source => self.source_generation.fetch_add(1, Ordering::AcqRel) + 1,
             PreviewTarget::Timeline => self.timeline_generation.fetch_add(1, Ordering::AcqRel) + 1,
         };
+        let (width, height) = match target {
+            PreviewTarget::Source => self.source_canvas_px(),
+            PreviewTarget::Timeline => self.timeline_canvas_px(false),
+        };
         self.frame_requests.push(FrameRequest {
             target,
             path,
@@ -5405,12 +5469,15 @@ impl KadrixApp {
             generation,
             grade,
             layers: Vec::new(),
+            width,
+            height,
         });
     }
 
     fn request_timeline_composite(&mut self, at: f64, layers: Vec<PreviewLayer>) {
         self.timeline_preview_error = None;
         let generation = self.timeline_generation.fetch_add(1, Ordering::AcqRel) + 1;
+        let (width, height) = self.timeline_canvas_px(false);
         self.frame_requests.push(FrameRequest {
             target: PreviewTarget::Timeline,
             path: PathBuf::new(),
@@ -5418,6 +5485,8 @@ impl KadrixApp {
             generation,
             grade: None,
             layers,
+            width,
+            height,
         });
     }
 
@@ -5455,7 +5524,18 @@ impl KadrixApp {
 
     fn seek_timeline(&mut self) {
         if self.playing {
-            self.stop_playback();
+            // Воспроизведение продолжается с новой позиции: декодеры
+            // и аудиопоток перезапускаются от playhead, паузы нет.
+            self.playback_clip_ids.clear();
+            self.playback_audio_clip_ids.clear();
+            self.playback_audio_volumes.clear();
+            self.audio_restart_requested = true;
+            self.clear_next_playback();
+            self.active_preview = PreviewTarget::Timeline;
+            if !self.timeline_scrubbing {
+                self.start_playback_for_cursor();
+            }
+            return;
         }
         self.active_preview = PreviewTarget::Timeline;
         let mut layers: Vec<PreviewLayer> = self
@@ -5478,7 +5558,7 @@ impl KadrixApp {
                 let (transition_gain, fade_in, fade_out, elapsed) =
                     self.preview_transition_values(clip, self.playhead);
                 Some(PreviewLayer {
-                    path: self.preview_path_for(asset),
+                    path: asset.path.clone(),
                     source_at: preview_source_at(clip, asset.duration, self.playhead),
                     clip: clip.clone(),
                     transition_gain,
@@ -5768,7 +5848,26 @@ impl KadrixApp {
         let save_id = self.next_project_save_id;
         let document = self.project_document();
         self.project_dirty = false;
-        let thumbnail = self.timeline_rgba.clone();
+        let thumbnail = self.timeline_rgba.clone().map(|rgba| {
+            let (thumb_w, thumb_h) = (
+                self.timeline_frame_px.0.max(1),
+                self.timeline_frame_px.1.max(1),
+            );
+            if (thumb_w, thumb_h) == (FRAME_WIDTH as u32, FRAME_HEIGHT as u32) {
+                rgba
+            } else {
+                match image::RgbaImage::from_raw(thumb_w, thumb_h, rgba) {
+                    Some(img) => image::imageops::resize(
+                        &img,
+                        FRAME_WIDTH as u32,
+                        FRAME_HEIGHT as u32,
+                        image::imageops::FilterType::Triangle,
+                    )
+                    .into_raw(),
+                    None => Vec::new(),
+                }
+            }
+        });
         let tx = self.events_tx.clone();
         let repaint = self.repaint_context.clone();
         let worker = thread::spawn(move || {
@@ -6869,6 +6968,7 @@ impl KadrixApp {
             self.playback_clip_ids.clear();
             self.playback_audio_clip_ids.clear();
             self.playback_audio_volumes.clear();
+            self.audio_restart_requested = true;
             self.start_playback_for_cursor();
             self.last_tick = Instant::now();
         }
@@ -6877,30 +6977,55 @@ impl KadrixApp {
     fn advance_playback(&mut self) {
         let now = Instant::now();
         if self.playing {
-            self.playhead += now
-                .duration_since(self.last_tick)
-                .as_secs_f64()
-                .clamp(0.0, 1.0);
+            if self.timeline_scrubbing {
+                // Позицию ведёт рука на линейке, а не аудиочасы.
+            } else {
+                let audio_position = if self.audio_engine.is_running()
+                    && !self.audio_engine.is_source()
+                {
+                    self.audio_engine.position()
+                } else {
+                    None
+                };
+                match audio_position {
+                    Some(position) => self.playhead = position,
+                    None => {
+                        self.playhead += now
+                            .duration_since(self.last_tick)
+                            .as_secs_f64()
+                            .clamp(0.0, 1.0);
+                    }
+                }
+            }
             let duration = self.timeline_duration();
-            if self.loop_playback && duration > 0.0 && self.playhead >= duration {
+            if !self.timeline_scrubbing
+                && self.loop_playback
+                && duration > 0.0
+                && self.playhead >= duration
+            {
                 self.playhead %= duration;
                 self.timeline_offset = 0.0;
                 self.playback_clip_ids.clear();
                 self.playback_audio_clip_ids.clear();
                 self.playback_audio_volumes.clear();
+                self.audio_restart_requested = true;
+                self.clear_next_playback();
                 self.start_playback_for_cursor();
             }
             self.project_dirty = true;
             if self.playhead > self.timeline_offset + 35.0 {
                 self.timeline_offset = self.playhead - 30.0;
             }
-            let (video_ids, audio_ids, audio_volumes) =
-                self.playback_clip_signatures(self.playhead);
-            if video_ids != self.playback_clip_ids
-                || audio_ids != self.playback_audio_clip_ids
-                || audio_volumes != self.playback_audio_volumes
-            {
-                self.start_playback_for_cursor();
+            if !self.timeline_scrubbing {
+                let (video_ids, audio_ids, audio_volumes) =
+                    self.playback_clip_signatures(self.playhead);
+                if video_ids != self.playback_clip_ids
+                    || audio_ids != self.playback_audio_clip_ids
+                    || audio_volumes != self.playback_audio_volumes
+                {
+                    self.start_playback_for_cursor();
+                }
+                self.maybe_preroll_next_segment();
             }
             if self.playback_clip_ids.is_empty()
                 && self.playback_audio_clip_ids.is_empty()
@@ -6951,7 +7076,7 @@ impl KadrixApp {
         active
     }
 
-    fn playback_clip_signatures(&self, at: f64) -> (Vec<u64>, Vec<u64>, Vec<(u64, u32)>) {
+    fn playback_clip_signatures(&self, at: f64) -> (Vec<u64>, Vec<u64>, Vec<(u64, u32, u32)>) {
         let active = self.active_playback_clips(at);
         let video_ids = active
             .iter()
@@ -6986,7 +7111,9 @@ impl KadrixApp {
                     * 1000.0)
                     .round()
                     .clamp(0.0, 8000.0) as u32;
-                (clip.id, millis)
+                let speed_millis =
+                    (clip.speed.clamp(0.25, 4.0) * 1000.0).round() as u32;
+                (clip.id, millis, speed_millis)
             })
             .collect();
         (video_ids, audio_ids, audio_volumes)
@@ -7024,12 +7151,12 @@ impl KadrixApp {
     }
 
     fn start_playback_for_cursor(&mut self) {
-        let active_clips = self.active_playback_clips(self.playhead);
-        let (video_ids, audio_ids, audio_volumes) = self.playback_clip_signatures(self.playhead);
+        let (video_ids, audio_ids, audio_volumes) =
+            self.playback_clip_signatures(self.playhead);
         let video_changed = video_ids != self.playback_clip_ids;
-        let volumes_changed = audio_volumes != self.playback_audio_volumes;
-        let audio_changed = audio_ids != self.playback_audio_clip_ids || volumes_changed;
-        if !video_changed && !audio_changed {
+        let audio_changed = audio_ids != self.playback_audio_clip_ids
+            || audio_volumes != self.playback_audio_volumes;
+        if !video_changed && !audio_changed && !self.audio_restart_requested {
             return;
         }
         self.playback_clip_ids = video_ids;
@@ -7037,120 +7164,231 @@ impl KadrixApp {
         self.playback_audio_volumes = audio_volumes;
 
         if video_changed {
+            let boundary = self.next_video_boundary(self.playhead);
+            let promoted = self.next_playback_stop.is_some()
+                && self.playhead >= self.next_segment_boundary - 0.001;
             self.stop_video_playback_stream();
-            let boundary = self
-                .clips
-                .iter()
-                .filter(|clip| clip.track < self.video_tracks)
-                .flat_map(|clip| [clip.start, clip.end()])
-                .filter(|time| *time > self.playhead + 0.0001)
-                .min_by(f64::total_cmp)
-                .unwrap_or_else(|| self.timeline_duration());
-            let segment_duration = (boundary - self.playhead).max(0.05);
-            let generation = self.timeline_generation.fetch_add(1, Ordering::AcqRel) + 1;
-            let stopped = Arc::new(AtomicBool::new(false));
-            self.playback_stop = Some(stopped.clone());
-            if let Err(error) = media::start_playback_decoder(
-                self.active_video_layers(self.playhead),
-                segment_duration,
-                PreviewTarget::Timeline,
-                self.fps,
-                stopped,
-                self.frame_tx.clone(),
-                generation,
-                self.playback_decoder.clone(),
-                self.repaint_waker(),
-            ) {
-                self.status = format!("Не удалось запустить предпросмотр: {error}");
+            if promoted {
+                if let Some(hold) = self.next_playback_hold.take() {
+                    hold.store(true, Ordering::Release);
+                }
+                self.playback_stop = self.next_playback_stop.take();
+                if let Ok(mut dst) = self.playback_decoder.lock() {
+                    if let Ok(mut src) = self.next_playback_decoder.lock() {
+                        *dst = src.take();
+                    }
+                }
+                self.timeline_generation
+                    .store(self.next_playback_generation, Ordering::Release);
+            } else {
+                self.clear_next_playback();
+                let segment_duration = (boundary - self.playhead).max(0.05);
+                let generation = self.timeline_generation.fetch_add(1, Ordering::AcqRel) + 1;
+                let stopped = Arc::new(AtomicBool::new(false));
+                self.playback_stop = Some(stopped.clone());
+                let (canvas_w, canvas_h) = self.timeline_canvas_px(true);
+                if let Err(error) = media::start_playback_decoder(
+                    self.active_video_layers(self.playhead),
+                    segment_duration,
+                    PreviewTarget::Timeline,
+                    self.fps,
+                    stopped,
+                    self.frame_tx.clone(),
+                    generation,
+                    self.playback_decoder.clone(),
+                    self.repaint_waker(),
+                    canvas_w,
+                    canvas_h,
+                    None,
+                ) {
+                    self.status = format!("Не удалось запустить предпросмотр: {error}");
+                }
             }
+            self.next_segment_boundary = 0.0;
         }
 
-        if audio_changed {
-            let active_audio: HashSet<u64> = self.playback_audio_clip_ids.iter().copied().collect();
-            let stale_audio: Vec<u64> = self
-                .audio_players
-                .keys()
-                .filter(|id| !active_audio.contains(id))
-                .copied()
-                .collect();
-            for id in stale_audio {
-                if let Some(mut player) = self.audio_players.remove(&id) {
-                    let _ = player.kill();
-                    let _ = player.wait();
-                }
-            }
-            if volumes_changed {
-                // Громкость изменилась посреди воспроизведения: перезапустить
-                // потоки, иначе ffplay продолжит со старым значением.
-                for (_, mut player) in self.audio_players.drain() {
-                    let _ = player.kill();
-                    let _ = player.wait();
-                }
-            }
-            let audible_clips: Vec<Clip> = active_clips
-                .into_iter()
-                .filter(|clip| {
-                    media::audible_volume(clip, &self.tracks, self.master_volume) > 0.0001
-                        && media::track_audio_audible(&self.tracks, clip.track, self.video_tracks)
-                })
-                .collect();
-            for clip in audible_clips {
-                if self.audio_players.contains_key(&clip.id) {
-                    continue;
-                }
-                let Some(asset) = self
-                    .media
-                    .iter()
-                    .find(|asset| asset.id == clip.media_id && asset.has_audio)
-                else {
-                    continue;
-                };
-                let source_at = clip.source_in + (self.playhead - clip.start).max(0.0) * clip.speed;
-                let remaining = (clip.end() - self.playhead).max(0.05) * clip.speed;
-                let seek = format!("{source_at:.3}");
-                let duration = format!("{remaining:.3}");
-                let audio_transition = if clip.track == 0 && asset.has_video {
-                    let (_, fade_in, fade_out, elapsed) =
-                        self.preview_transition_values(&clip, self.playhead);
-                    media::audio_transition_gain_filter(clip.duration, elapsed, fade_in, fade_out)
-                } else {
-                    String::new()
-                };
-                let audio_filter = format!(
-                    "atempo={:.3},volume={:.3}{audio_transition}",
-                    clip.speed.clamp(0.5, 2.0),
-                    media::audible_volume(&clip, &self.tracks, self.master_volume).clamp(0.0, 8.0)
-                );
-                match Command::new("ffplay")
-                    .args([
-                        "-nodisp",
-                        "-autoexit",
-                        "-loglevel",
-                        "error",
-                        "-ss",
-                        &seek,
-                        "-t",
-                        &duration,
-                        "-af",
-                        &audio_filter,
-                    ])
-                    .arg(&asset.path)
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .spawn()
-                {
-                    Ok(child) => {
-                        self.audio_players.insert(clip.id, child);
-                    }
-                    Err(error) => {
-                        self.status = format!(
-                            "Видео запущено; аудио одного из клипов недоступно (ffplay): {error}"
-                        )
-                    }
-                }
+        if audio_changed || self.audio_restart_requested {
+            self.restart_timeline_audio();
+        }
+    }
+
+    fn next_video_boundary(&self, from: f64) -> f64 {
+        self.clips
+            .iter()
+            .filter(|clip| clip.track < self.video_tracks)
+            .flat_map(|clip| [clip.start, clip.end()])
+            .filter(|time| *time > from + 0.0001)
+            .min_by(f64::total_cmp)
+            .unwrap_or_else(|| self.timeline_duration())
+    }
+
+    fn clear_next_playback(&mut self) {
+        if let Some(stop) = self.next_playback_stop.take() {
+            stop.store(true, Ordering::Release);
+        }
+        if let Some(hold) = self.next_playback_hold.take() {
+            hold.store(true, Ordering::Release);
+        }
+        if let Ok(mut decoder) = self.next_playback_decoder.lock() {
+            if let Some(mut child) = decoder.take() {
+                let _ = child.kill();
+                let _ = child.wait();
             }
         }
+        self.next_segment_boundary = 0.0;
+    }
+
+    /// Готовит декодер следующего сегмента заранее (минимум за 2 с до
+    /// стыка): процесс уже запущен и перемотан, кадры удерживаются до
+    /// промоушена на границе, поэтому стык проходит без паузы.
+    fn maybe_preroll_next_segment(&mut self) {
+        if !self.playing || self.next_playback_stop.is_some() {
+            return;
+        }
+        let boundary = self.next_video_boundary(self.playhead);
+        if boundary - self.playhead > 2.0 || boundary <= self.playhead {
+            return;
+        }
+        let layers = self.active_video_layers(boundary + 0.0001);
+        if layers.is_empty() {
+            return;
+        }
+        let seg_end = self.next_video_boundary(boundary + 0.0001);
+        let generation = self.timeline_generation.fetch_add(1, Ordering::AcqRel) + 1;
+        let stopped = Arc::new(AtomicBool::new(false));
+        let hold = Arc::new(AtomicBool::new(false));
+        let (canvas_w, canvas_h) = self.timeline_canvas_px(true);
+        if media::start_playback_decoder(
+            layers,
+            (seg_end - boundary).max(0.05),
+            PreviewTarget::Timeline,
+            self.fps,
+            stopped.clone(),
+            self.frame_tx.clone(),
+            generation,
+            self.next_playback_decoder.clone(),
+            self.repaint_waker(),
+            canvas_w,
+            canvas_h,
+            Some(hold.clone()),
+        )
+        .is_ok()
+        {
+            self.next_playback_stop = Some(stopped);
+            self.next_playback_hold = Some(hold);
+            self.next_playback_generation = generation;
+            self.next_segment_boundary = boundary;
+        }
+    }
+
+    fn audio_graph_signature_at(&self, from: f64) -> Vec<(u64, u32, u32)> {
+        let mut signature: Vec<(u64, u32, u32)> = self
+            .clips
+            .iter()
+            .filter(|clip| clip.duration > 0.0 && clip.end() > from)
+            .filter(|clip| {
+                self.media
+                    .iter()
+                    .any(|asset| asset.id == clip.media_id && asset.has_audio && asset.path.is_file())
+            })
+            .filter(|clip| {
+                media::track_audio_audible(&self.tracks, clip.track, self.video_tracks)
+                    && media::audible_volume(clip, &self.tracks, self.master_volume) > 0.0001
+            })
+            .map(|clip| {
+                let millis = (media::audible_volume(clip, &self.tracks, self.master_volume)
+                    * 1000.0)
+                    .round()
+                    .clamp(0.0, 8000.0) as u32;
+                let speed_millis = (clip.speed.clamp(0.25, 4.0) * 1000.0).round() as u32;
+                (clip.id, millis, speed_millis)
+            })
+            .collect();
+        signature.sort_unstable();
+        signature
+    }
+
+    /// Перезапуск единого аудиопотока таймлайна с текущей позиции.
+    /// Обычный ход по стыкам поток не трогает: граф уже содержит
+    /// будущие клипы; перезапуск нужен только при смене слышимого
+    /// снимка (громкости/скорости/монтаж) или по явному запросу (seek).
+    fn restart_timeline_audio(&mut self) {
+        let from = self.playhead;
+        let signature = self.audio_graph_signature_at(from);
+        if !self.audio_restart_requested
+            && signature == self.audio_graph_signature
+            && self.audio_engine.is_running()
+        {
+            return;
+        }
+        self.audio_restart_requested = false;
+        self.audio_graph_signature = signature;
+        if self.audio_engine.is_running() {
+            for source in self.audio_engine.sources().to_vec() {
+                self.log_audio(format!(
+                    "stop stream clip={} track={} {}",
+                    source.clip_id,
+                    source.track,
+                    source.path.display()
+                ));
+            }
+            self.audio_engine.stop();
+        }
+        let (rate, channels) = self.audio_engine.output_format();
+        let total = self.timeline_duration();
+        let (args, sources) = media::timeline_playback_audio_args(
+            &self.clips,
+            &self.media,
+            &self.tracks,
+            self.video_tracks,
+            self.master_volume,
+            from,
+            rate,
+            channels,
+            total,
+        );
+        if sources.is_empty() {
+            self.log_audio("timeline: слышимых источников нет".to_owned());
+            return;
+        }
+        for source in &sources {
+            self.log_audio(format!(
+                "start timeline clip={} track={} vol={:.3} speed={:.2} {}",
+                source.clip_id,
+                source.track,
+                source.volume,
+                source.speed,
+                source.path.display()
+            ));
+        }
+        if let Err(error) = self.audio_engine.start(args, from, false, sources) {
+            self.log_audio(format!("timeline audio недоступен: {error}"));
+            self.status = format!("Звук недоступен: {error}");
+        }
+    }
+
+    fn log_audio(&mut self, line: String) {
+        eprintln!("[audio] {line}");
+        push_audio_log(&mut self.audio_log, line);
+    }
+
+    fn timeline_canvas_px(&self, playing: bool) -> (u32, u32) {
+        let full = media::preview_canvas_size(
+            self.width,
+            self.height,
+            self.timeline_monitor_px.0,
+            self.timeline_monitor_px.1,
+        );
+        media::preview_playback_size(full, &self.editor_settings.preview_quality, playing)
+    }
+
+    fn source_canvas_px(&self) -> (u32, u32) {
+        media::preview_canvas_size(
+            self.width,
+            self.height,
+            self.source_monitor_px.0,
+            self.source_monitor_px.1,
+        )
     }
 
     fn repaint_waker(&self) -> Arc<dyn Fn() + Send + Sync> {
@@ -7175,14 +7413,22 @@ impl KadrixApp {
     }
 
     fn stop_audio_playback_streams(&mut self) {
-        for (_, mut child) in self.audio_players.drain() {
-            let _ = child.kill();
-            let _ = child.wait();
+        if self.audio_engine.is_running() && !self.audio_engine.is_source() {
+            for source in self.audio_engine.sources().to_vec() {
+                self.log_audio(format!(
+                    "stop timeline clip={} track={} {}",
+                    source.clip_id,
+                    source.track,
+                    source.path.display()
+                ));
+            }
+            self.audio_engine.stop();
         }
     }
 
     fn stop_playback_streams(&mut self) {
         self.stop_video_playback_stream();
+        self.clear_next_playback();
         self.stop_audio_playback_streams();
     }
 
@@ -7198,6 +7444,14 @@ impl KadrixApp {
 
 /// Следующая скорость шаттла: повторные J/L наращивают модуль по лестнице
 /// 1×, 2×, 4×, 8×, встречное направление сбрасывает на 1× в свою сторону.
+/// Журнал аудио-источников: последние 500 событий, FIFO.
+fn push_audio_log(queue: &mut std::collections::VecDeque<String>, line: String) {
+    queue.push_back(line);
+    while queue.len() > 500 {
+        queue.pop_front();
+    }
+}
+
 fn shuttle_step_rate(current: f64, forward: bool) -> f64 {
     if !current.is_finite() || current.abs() < 0.5 || (current > 0.0) != forward {
         return if forward { 1.0 } else { -1.0 };
@@ -7414,8 +7668,8 @@ fn draw_safe_zones(painter: &egui::Painter, frame: Rect) {
     );
 }
 
-fn viewer_image_rect(viewer: Rect, zoom: f32, pan: Vec2) -> Rect {
-    let fit = contain_rect(viewer, FRAME_WIDTH as f32 / FRAME_HEIGHT as f32);
+fn viewer_image_rect(viewer: Rect, zoom: f32, pan: Vec2, aspect: f32) -> Rect {
+    let fit = contain_rect(viewer, aspect);
     Rect::from_center_size(fit.center() + pan, fit.size() * zoom.max(0.05))
 }
 
@@ -8211,27 +8465,6 @@ fn track_label(track: usize, video_tracks: usize) -> String {
     }
 }
 
-fn start_audio_player(path: PathBuf, at: f64, duration: f64) -> Option<Child> {
-    let seek = format!("{:.3}", at.max(0.0));
-    let duration = format!("{:.3}", duration.max(0.05));
-    Command::new("ffplay")
-        .args([
-            "-nodisp",
-            "-autoexit",
-            "-loglevel",
-            "error",
-            "-ss",
-            &seek,
-            "-t",
-            &duration,
-        ])
-        .arg(path)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()
-}
 
 fn wake_gui(context: &Option<egui::Context>) {
     if let Some(context) = context {
@@ -8860,12 +9093,12 @@ mod project_tests {
     fn viewer_zoom_keeps_cursor_point_and_clamps() {
         use super::{viewer_image_rect, zoom_at_cursor, Pos2, Rect, Vec2};
         let viewer = Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(800.0, 600.0));
-        let fit = viewer_image_rect(viewer, 1.0, Vec2::ZERO);
+        let fit = viewer_image_rect(viewer, 1.0, Vec2::ZERO, 16.0 / 9.0);
         assert_eq!(fit.center(), viewer.center());
         let cursor = Pos2::new(600.0, 150.0);
         let (zoom, pan) = zoom_at_cursor(viewer, 1.0, Vec2::ZERO, cursor, 2.0);
         assert_eq!(zoom, 2.0);
-        let after = viewer_image_rect(viewer, zoom, pan);
+        let after = viewer_image_rect(viewer, zoom, pan, 16.0 / 9.0);
         let uv_before = (
             (cursor.x - fit.left()) / fit.width(),
             (cursor.y - fit.top()) / fit.height(),
@@ -10754,6 +10987,17 @@ mod project_tests {
         app.redo();
         assert_eq!(app.bins.len(), 2);
         assert_eq!(app.bins[0].media_ids, vec![7, 9]);
+    }
+
+    #[test]
+    fn audio_log_is_capped_and_keeps_latest() {
+        let mut queue = std::collections::VecDeque::new();
+        for i in 0..600 {
+            super::push_audio_log(&mut queue, format!("line {i}"));
+        }
+        assert_eq!(queue.len(), 500);
+        assert_eq!(queue.front().map(|s| s.as_str()), Some("line 100"));
+        assert_eq!(queue.back().map(|s| s.as_str()), Some("line 599"));
     }
 
     #[test]
