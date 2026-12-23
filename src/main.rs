@@ -4146,6 +4146,44 @@ impl KadrixApp {
                     changed = true;
                 }
                 ui.separator();
+                ui.heading("Превью и таймлайн");
+                ui.horizontal(|ui| {
+                    ui.label("Качество превью по умолчанию");
+                    let quality_label = match self.editor_settings.preview_quality.as_str() {
+                        "full" => "Полное",
+                        "half" => "1/2",
+                        "quarter" => "1/4",
+                        _ => "Авто",
+                    };
+                    egui::ComboBox::from_id_salt("settings-preview-quality")
+                        .selected_text(quality_label)
+                        .show_ui(ui, |ui| {
+                            for (value, label) in [("auto", "Авто"), ("full", "Полное"), ("half", "1/2"), ("quarter", "1/4")] {
+                                if ui.selectable_label(self.editor_settings.preview_quality == value, label).clicked() {
+                                    self.editor_settings.preview_quality = value.to_owned();
+                                    changed = true;
+                                }
+                            }
+                        });
+                });
+                ui.label(egui::RichText::new("То же значение можно менять в шапке вьювера; «Авто» — полный кадр на паузе и 1/2 в игре.").small().color(Color32::GRAY));
+                changed |= ui.checkbox(&mut self.editor_settings.show_safe_zones, "Безопасные зоны на вьюверах по умолчанию").changed();
+                ui.horizontal(|ui| {
+                    ui.label("Высота видеодорожек, px");
+                    changed |= ui.add(egui::Slider::new(&mut self.editor_settings.video_track_height, 24.0..=120.0)).changed();
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Высота аудиодорожек, px");
+                    changed |= ui.add(egui::Slider::new(&mut self.editor_settings.audio_track_height, 24.0..=120.0)).changed();
+                });
+                let mut swap = self.editor_settings.swap_side_panels;
+                if ui.checkbox(&mut swap, "Медиатека и инспектор поменять сторонами").changed() {
+                    self.editor_settings.swap_side_panels = swap;
+                    self.dock_state = Some(default_editor_dock_state(&self.editor_settings, ctx.screen_rect().size()));
+                    changed = true;
+                }
+                ui.label(egui::RichText::new("Смена сторон перестраивает раскладку по умолчанию; перетаскивание вкладок работает как раньше.").small().color(Color32::GRAY));
+                ui.separator();
                 ui.heading("Горячие клавиши");
                 ui.label("DaVinci-inspired — только отдельные привязки к командам NexoraStudio; это не профиль совместимости с Resolve.");
                 ui.label("В этом наборе B сразу разрезает выбранный клип в позиции курсора; это не режим инструмента «лезвие».");

@@ -52,12 +52,10 @@ pub struct EditorSettings {
     pub swap_side_panels: bool,
     #[serde(default)]
     pub dock_layout_json: Option<String>,
-    #[serde(default = "default_timeline_height")]
-    pub timeline_height: f32,
-    /// Cap for one timeline lane in pixels; 0 means "auto" (lanes fill the panel).
-    /// Сохранено для совместимости файлов настроек; таймлайн больше не читает это поле.
-    #[serde(default)]
-    pub track_height: f32,
+    // Поля timeline_height/track_height удалены в Этапе 5: высоту
+    // таймлайна задаёт раскладка дока, а дорожки — video/audio ниже.
+    // Старые файлы настроек с этими полями загружаются (serde
+    // игнорирует неизвестные поля), значение не используется.
     /// Высоты дорожек таймлайна по типам (Stage 4): видео и аудио отдельно.
     #[serde(default = "default_video_track_height")]
     pub video_track_height: f32,
@@ -93,8 +91,6 @@ impl Default for EditorSettings {
             single_viewer: true,
             swap_side_panels: default_swap_side_panels(),
             dock_layout_json: None,
-            timeline_height: default_timeline_height(),
-            track_height: 0.0,
             video_track_height: default_video_track_height(),
             audio_track_height: default_audio_track_height(),
             show_safe_zones: false,
@@ -117,8 +113,6 @@ impl EditorSettings {
         self.single_viewer = true;
         self.swap_side_panels = default_swap_side_panels();
         self.dock_layout_json = None;
-        self.timeline_height = default_timeline_height();
-        self.track_height = 0.0;
         self.video_track_height = default_video_track_height();
         self.audio_track_height = default_audio_track_height();
         self.show_safe_zones = false;
@@ -609,9 +603,6 @@ fn default_single_viewer() -> bool {
 fn default_swap_side_panels() -> bool {
     false
 }
-fn default_timeline_height() -> f32 {
-    270.0
-}
 fn default_video_track_height() -> f32 {
     72.0
 }
@@ -847,7 +838,6 @@ mod tests {
         assert!(!settings.show_media_panel);
         assert!(!settings.show_inspector);
         assert_eq!(settings.ui_scale, 1.2);
-        assert_eq!(settings.timeline_height, 330.0);
         assert_eq!(settings.media_width, 310.0);
         assert_eq!(settings.inspector_width, 320.0);
         assert_eq!(settings.shortcuts[0].key, "P");
@@ -856,22 +846,20 @@ mod tests {
     }
 
     #[test]
-    fn track_height_defaults_to_auto_for_legacy_files_and_round_trips_when_set() {
+    fn legacy_files_with_removed_fields_still_load() {
+        // Этап 5: в легаси-файлах лежат удалённые timeline_height/
+        // track_height — загрузка игнорирует неизвестные поля и
+        // подставляет текущие значения по типам дорожек (72/56).
         let legacy_path = temp_path();
-        std::fs::write(&legacy_path, r#"{"version":1,"timeline_height":310.0}"#).unwrap();
+        std::fs::write(&legacy_path, r#"{"version":1,"timeline_height":310.0,"track_height":48.0}"#).unwrap();
         let legacy = load(&legacy_path).unwrap();
         let _ = std::fs::remove_file(&legacy_path);
-        assert_eq!(legacy.track_height, 0.0);
-        assert_eq!(legacy.timeline_height, 310.0);
+        assert_eq!(legacy.ui_scale, 1.0);
+        assert_eq!(legacy.video_track_height, 72.0);
+        assert_eq!(legacy.audio_track_height, 56.0);
 
         let path = temp_path();
         let mut settings = EditorSettings::default();
-        settings.track_height = 48.0;
-        save(&path, &settings).unwrap();
-        let loaded = load(&path).unwrap();
-        let _ = std::fs::remove_file(&path);
-        assert_eq!(loaded.track_height, 48.0);
-        // Stage 4: высоты по типам дорожек — легаси-файл получает 72/56.
         assert_eq!(legacy.video_track_height, 72.0);
         assert_eq!(legacy.audio_track_height, 56.0);
         settings.video_track_height = 92.0;
@@ -890,7 +878,7 @@ mod tests {
         settings.ui_scale = 1.2;
         settings.show_media_panel = false;
         settings.single_viewer = true;
-        settings.timeline_height = 360.0;
+        settings.video_track_height = 88.0;
         settings.media_width = 340.0;
         settings.inspector_width = 315.0;
         settings.active_workspace = "Color".into();
@@ -904,7 +892,7 @@ mod tests {
         assert_eq!(loaded.ui_scale, 1.2);
         assert!(!loaded.show_media_panel);
         assert!(loaded.single_viewer);
-        assert_eq!(loaded.timeline_height, 360.0);
+        assert_eq!(loaded.video_track_height, 88.0);
         assert_eq!(loaded.media_width, 340.0);
         assert_eq!(loaded.inspector_width, 315.0);
         assert_eq!(loaded.active_workspace, "Color");

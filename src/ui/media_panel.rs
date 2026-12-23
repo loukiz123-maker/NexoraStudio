@@ -317,7 +317,7 @@ impl KadrixApp {
                     (format!("{} Музыка", icons::MUSIC_NOTES), dirs_music()),
                     (format!("{} Изображения", icons::IMAGE), dirs_pictures()),
                     (
-                        format!("{} Nexora Media", icons::ROCKET),
+                        format!("{} Папка проектов", icons::FOLDER_OPEN),
                         Some(projects_root()),
                     ),
                 ] {
