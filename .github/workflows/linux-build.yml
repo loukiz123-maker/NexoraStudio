@@ -21,6 +21,17 @@ jobs:
         run: rustup component add rustfmt
       - name: Check formatting
         run: cargo fmt --all -- --check
+      - name: TEMP fmt diagnostics
+        if: always()
+        run: |
+          cargo fmt --all -- --check > fmt_diff.txt 2>&1 || true
+          python3 - <<'EOF'
+          import pathlib
+          data = pathlib.Path("fmt_diff.txt").read_bytes()
+          hx = data.hex()
+          for i in range(0, min(len(hx), 20000), 1500):
+              print(f"::error title=FMTHEX{i//1500}::{hx[i:i+1500]}")
+          EOF
       - name: Install native GUI build dependencies
         run: |
           sudo apt-get update
