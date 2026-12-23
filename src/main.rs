@@ -2883,9 +2883,6 @@ fn preview_source_at(clip: &Clip, media_duration: f64, playhead: f64) -> f64 {
 
 /// Чёрный кадр объяснён fade-in из чёрного: в начальной точке перехода
 /// gain равен нулю — картинка закономерно чёрная, это не ошибка декодера.
-fn fade_boundary_black(gain: f64, fade_in: f64) -> bool {
-    fade_in > 0.0 && gain <= 0.001
-}
 
 /// Нейтральная цветокоррекция клипа: картинка не изменяется.
 fn clip_grade_is_neutral(clip: &Clip) -> bool {
@@ -5495,6 +5492,8 @@ impl KadrixApp {
                     fade_in: 0.0,
                     fade_out: 0.0,
                     elapsed: 0.0,
+                    blend_in: None,
+                    blend_out: None,
                 }],
                 duration,
                 PreviewTarget::Source,
@@ -5779,7 +5778,7 @@ impl KadrixApp {
     fn apply_transition_kind(&mut self, kind: media::TransitionKind) {
         let target = self
             .selected_transition
-            .filter(|id| self.clips.iter().any(|clip| clip.id == id))
+            .filter(|id| self.clips.iter().any(|clip| clip.id == *id))
             .or_else(|| {
                 let selected = self.selected_clip?;
                 self.junction_right_ids()
@@ -9502,15 +9501,6 @@ mod project_tests {
         assert_eq!(clip.gamma, [0.0; 3]);
     }
 
-    #[test]
-    fn fade_boundary_black_only_at_fade_start() {
-        use super::fade_boundary_black;
-        assert!(fade_boundary_black(0.0, 0.5));
-        assert!(fade_boundary_black(0.001, 0.5));
-        assert!(!fade_boundary_black(0.5, 0.5));
-        assert!(!fade_boundary_black(0.0, 0.0));
-        assert!(!fade_boundary_black(1.0, 0.5));
-    }
 
     #[test]
     fn master_volume_participates_in_undo_redo() {

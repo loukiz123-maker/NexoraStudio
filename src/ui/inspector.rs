@@ -235,7 +235,7 @@ impl KadrixApp {
     fn draw_transition_section(&mut self, ui: &mut egui::Ui) {
         let right_id = self
             .selected_transition
-            .filter(|id| self.clips.iter().any(|clip| clip.id == id))
+            .filter(|id| self.clips.iter().any(|clip| clip.id == *id))
             .or_else(|| {
                 let selected = self.selected_clip?;
                 (self

@@ -339,10 +339,18 @@ impl KadrixApp {
             self.timeline_texture = None;
             self.timeline_rgba = None;
         }
-        let fade_explains_black = active_video_clips.iter().any(|clip| {
-            let (gain, fade_in, _, _) = self.preview_transition_values(clip, self.playhead);
-            fade_boundary_black(gain, fade_in)
-        });
+        let fade_explains_black = {
+            let effs =
+                media::effective_transitions(&self.clips, &self.media, self.video_tracks);
+            effs.iter().any(|e| {
+                e.kind == media::TransitionKind::DipBlack
+                    && self.playhead >= e.window().0
+                    && self.playhead < e.window().1
+                    && active_video_clips
+                        .iter()
+                        .any(|clip| clip.id == e.left_id || clip.id == e.right_id)
+            })
+        };
         let program_black_overlay: Option<(&str, u32)> = if program_frame_black
             && active_video_online
             && !fade_explains_black

@@ -4133,22 +4133,22 @@ pub fn timeline_playback_audio_args(
             }
         }
         let speed = clip.speed.clamp(0.25, 4.0);
-        let window = clip_audio_window(clip, clips, media, video_tracks, &effs);
-        let ext_start = clip.start - window.h_in;
-        let ext_end = clip.end() + window.h_out;
+        let audio_window = clip_audio_window(clip, clips, media, video_tracks, &effs);
+        let ext_start = clip.start - audio_window.h_in;
+        let ext_end = clip.end() + audio_window.h_out;
         if ext_end <= from {
             continue;
         }
         let seg_start = ext_start.max(from);
         let shift = seg_start - ext_start;
-        let trim_start = clip.source_in - window.h_in * speed + shift * speed;
+        let trim_start = clip.source_in - audio_window.h_in * speed + shift * speed;
         let src_duration = ((ext_end - seg_start) * speed).max(0.0);
         if src_duration <= 0.0 {
             continue;
         }
         let volume = audible_volume(clip, tracks, master_volume);
-        let in_win = window.in_win.map(|(start, dur)| (start - shift, dur));
-        let out_win = window.out_win.map(|(start, dur)| (start - shift, dur));
+        let in_win = audio_window.in_win.map(|(start, dur)| (start - shift, dur));
+        let out_win = audio_window.out_win.map(|(start, dur)| (start - shift, dur));
         let fade = audio_junction_gain_filter(in_win, out_win);
         let input_id = sources.len();
         args.push("-ss".to_owned());
@@ -4651,7 +4651,7 @@ pub fn render_mp4(
                     String::new()
                 } else {
                     let title_path = std::env::temp_dir().join(format!(
-                        "kadrix-title-overlay-{seg}.txt",
+                        "kadrix-title-overlay-{}-{seg}.txt",
                         std::process::id()
                     ));
                     std::fs::write(&title_path, clip.title.as_bytes())
