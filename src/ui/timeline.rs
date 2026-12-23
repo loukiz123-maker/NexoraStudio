@@ -728,8 +728,7 @@ impl KadrixApp {
             }
             // Весь клип рисуется только внутри области дорожек: заголовки
             // слева и линейка сверху клипами не перекрываются никогда.
-            let tracks_rect =
-                Rect::from_min_max(Pos2::new(left, rect.top() + ruler_h), rect.max);
+            let tracks_rect = Rect::from_min_max(Pos2::new(left, rect.top() + ruler_h), rect.max);
             let painter = painter.with_clip_rect(clip_rect.intersect(tracks_rect));
             let selected = self.selected_clip == Some(clip.id);
             let asset_name = self
