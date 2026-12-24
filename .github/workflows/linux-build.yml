@@ -21,18 +21,6 @@ jobs:
         run: rustup component add rustfmt
       - name: Check formatting
         run: cargo fmt --all -- --check
-      - name: TEMP fmt diagnostics
-        if: always()
-        run: |
-          cargo fmt --all -- --check > fmt_diff.txt 2>&1 || true
-          python3 - <<'EOF'
-          import pathlib
-          data = pathlib.Path("fmt_diff.txt").read_bytes()
-          hx = data.hex()
-          for n, i in enumerate(range(0, min(len(hx), 90000), 1800)):
-              chunk = f"{n:03d}:" + hx[i:i+1800]
-              print(f"::error title=FMTHEX{n:03d}::{chunk}")
-          EOF
       - name: Install native GUI build dependencies
         run: |
           sudo apt-get update
@@ -62,21 +50,6 @@ jobs:
           exit "$result"
       - name: Install clippy
         run: rustup component add clippy
-      - name: TEMP clippy diagnostics
-        if: always()
-        run: |
-          cargo clippy --all-targets 2> clippy.txt || true
-          python3 - <<'PYEOF'
-          import pathlib, re
-          data = pathlib.Path("clippy.txt").read_bytes()
-          text = data.decode("utf-8", "replace")
-          text = re.sub(r"\x1b\[[0-9;]*m", "", text)
-          lines = [ln for ln in text.splitlines() if ln.startswith(("error", "warning: unused", "   -->"))]
-          hx = "\n".join(lines).encode("utf-8").hex()
-          for n, i in enumerate(range(0, min(len(hx), 90000), 1800)):
-              chunk = f"{n:03d}:" + hx[i:i+1800]
-              print(f"::error title=CLIPPYHEX{n:03d}::{chunk}")
-          PYEOF
       - name: Run clippy
         run: cargo clippy --all-targets
       - name: Run unit tests

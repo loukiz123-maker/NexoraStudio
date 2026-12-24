@@ -1894,7 +1894,10 @@ enum AppEvent {
     MediaRelinked(u64, Option<Result<Media, String>>),
     /// Итог фонового поиска релинка по папке: подключено `found` из
     /// `missing_total` потерянных (0/0 — диалог папки отменён).
-    MediaRelinkFolderDone { found: usize, missing_total: usize },
+    MediaRelinkFolderDone {
+        found: usize,
+        missing_total: usize,
+    },
     ProjectSaved(u64, Result<String, String>),
     ExportPathSelected(Option<PathBuf>),
     ExportStarted,
