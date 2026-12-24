@@ -9300,6 +9300,7 @@ mod project_tests {
                     solo: false,
                     hidden: true,
                     volume: 1.0,
+                    pan: 0.0,
                 },
                 TrackControl {
                     locked: false,
@@ -9307,6 +9308,7 @@ mod project_tests {
                     solo: true,
                     hidden: false,
                     volume: 0.5,
+                    pan: 0.0,
                 },
             ],
             use_proxies: true,

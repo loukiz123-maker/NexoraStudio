@@ -1312,6 +1312,36 @@ impl KadrixApp {
                             self.tracks[track].volume = 1.0;
                         }
                     });
+                    let mut pan = control.pan as f32;
+                    ui.horizontal(|ui| {
+                        let width = (ui.available_width() - 72.0).max(80.0);
+                        if ui
+                            .add_sized(
+                                [width, 18.0],
+                                egui::Slider::new(&mut pan, -1.0..=1.0).text("Панорама"),
+                            )
+                            .changed()
+                        {
+                            self.remember_edit_coalesced();
+                            self.tracks[track].pan = pan as f64;
+                        }
+                        let readout = ui
+                            .add(
+                                egui::Label::new(
+                                    egui::RichText::new(media::format_pan(
+                                        self.tracks[track].pan,
+                                    ))
+                                    .size(12.0)
+                                    .color(theme::TEXT_SECONDARY),
+                                )
+                                .sense(Sense::click()),
+                            )
+                            .on_hover_text("Двойной клик — вернуть в центр");
+                        if readout.double_clicked() {
+                            self.remember_edit();
+                            self.tracks[track].pan = 0.0;
+                        }
+                    });
                     ui.separator();
                 }
             });

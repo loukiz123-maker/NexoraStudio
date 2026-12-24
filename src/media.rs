@@ -104,6 +104,11 @@ pub struct TrackControl {
     /// нейтральная единица.
     #[serde(default = "default_track_volume")]
     pub volume: f64,
+    /// Стереопанорама дорожки: −1 влево, 0 центр, +1 вправо
+    /// (constant-power закон, моно-вывод игнорирует). В проектах
+    /// без поля — центр.
+    #[serde(default)]
+    pub pan: f64,
 }
 
 impl Default for TrackControl {
@@ -114,6 +119,7 @@ impl Default for TrackControl {
             solo: false,
             hidden: false,
             volume: default_track_volume(),
+            pan: 0.0,
         }
     }
 }
@@ -173,6 +179,43 @@ pub fn track_audio_audible(tracks: &[TrackControl], track: usize, video_tracks: 
 /// `track_audio_audible`; здесь только линейный множитель для фильтров.
 pub fn audible_volume(clip: &Clip, tracks: &[TrackControl], master_volume: f64) -> f64 {
     clip.volume * control_for(tracks, clip.track).volume * master_volume
+}
+
+/// Constant-power gains панорамы: pan −1..=1 → (левый, правый),
+/// сумма квадратов всегда 1 (уровень не прыгает при движении ручки,
+/// в центре — по 0.7071 на канал).
+pub fn pan_gains(pan: f64) -> (f64, f64) {
+    let pan = if pan.is_finite() { pan.clamp(-1.0, 1.0) } else { 0.0 };
+    let angle = (pan + 1.0) * std::f64::consts::FRAC_PI_4;
+    (angle.cos(), angle.sin())
+}
+
+/// Фильтр панорамы для стерео-графа; для моно — пустая строка.
+/// Применяется всегда (и в центре): иначе стык «без фильтра →
+/// с фильтром» давал бы скачок уровня на 3 дБ.
+pub fn pan_filter(pan: f64, stereo: bool) -> String {
+    if !stereo {
+        return String::new();
+    }
+    let (left, right) = pan_gains(pan);
+    format!(",pan=stereo|FL={left:.4}*FL|FR={right:.4}*FR")
+}
+
+/// Панорамный фильтр дорожки клипа по её TrackControl.
+pub fn track_pan_filter(track: usize, tracks: &[TrackControl], stereo: bool) -> String {
+    pan_filter(control_for(tracks, track).pan, stereo)
+}
+
+/// Подпись панорамы для UI: «C», «L0.5», «R0.3».
+pub fn format_pan(pan: f64) -> String {
+    let pan = if pan.is_finite() { pan.clamp(-1.0, 1.0) } else { 0.0 };
+    if pan.abs() < 0.05 {
+        "C".to_owned()
+    } else if pan < 0.0 {
+        format!("L{:.1}", -pan)
+    } else {
+        format!("R{pan:.1}")
+    }
 }
 
 /// Границы фейдеров громкости в децибелах: −60 дБ — практическая
@@ -4487,6 +4530,66 @@ mod tests {
             "shadow/depth shading pixels missing: {dark_red}"
         );
     }
+
+    #[test]
+    fn pan_gains_constant_power_and_filter_shapes() {
+        let (left, right) = super::pan_gains(0.0);
+        assert!((left - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-9);
+        assert!((right - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-9);
+        assert_eq!(super::pan_gains(-1.0), (1.0, 0.0));
+        let (left, right) = super::pan_gains(1.0);
+        assert!(left.abs() < 1e-9 && (right - 1.0).abs() < 1e-9);
+        for pan in [-0.8, -0.3, 0.25, 0.9] {
+            let (l, r) = super::pan_gains(pan);
+            assert!((l * l + r * r - 1.0).abs() < 1e-9, "pan {pan} power drift");
+        }
+        assert_eq!(super::pan_gains(5.0), super::pan_gains(1.0));
+        assert_eq!(super::pan_filter(0.5, false), "");
+        assert_eq!(
+            super::pan_filter(0.0, true),
+            ",pan=stereo|FL=0.7071*FL|FR=0.7071*FR"
+        );
+        assert_eq!(super::format_pan(0.0), "C");
+        assert_eq!(super::format_pan(-0.5), "L0.5");
+        assert_eq!(super::format_pan(0.3), "R0.3");
+    }
+
+    #[test]
+    fn playback_audio_graph_applies_track_pan() {
+        use std::path::PathBuf;
+        let media = vec![super::Media {
+            id: 2,
+            path: PathBuf::from("Cargo.toml"),
+            duration: 10.0,
+            width: 0,
+            height: 0,
+            fps: 0.0,
+            has_video: false,
+            has_audio: true,
+            favorite: false,
+            is_image: false,
+        }];
+        let mut clip = test_clip(2, 1, 0.0, 2);
+        clip.duration = 2.0;
+        let mut panned = super::TrackControl::default();
+        panned.pan = 1.0;
+        let tracks = vec![super::TrackControl::default(), panned];
+        let (args, _) = super::timeline_playback_audio_args(
+            &[clip.clone()], &media, &tracks, 1, 1.0, 0.0, 48000, 2, 4.0,
+        );
+        let joined = args.join(" ");
+        assert!(
+            joined.contains("pan=stereo|FL=0.0000*FL|FR=1.0000*FR"),
+            "full-right pan missing: {joined}"
+        );
+        let (args, _) = super::timeline_playback_audio_args(
+            &[clip], &media, &tracks, 1, 1.0, 0.0, 48000, 1, 4.0,
+        );
+        assert!(
+            !args.join(" ").contains("pan=stereo"),
+            "mono output must skip pan filter"
+        );
+    }
 }
 
 struct TempFileCleanup(Vec<PathBuf>);
@@ -4717,7 +4820,8 @@ pub fn measure_timeline_loudness(
         let label = format!("meas{input_id}");
         let delay = (clip.start.max(0.0) * 1000.0) as u64;
         let speed = atempo_chain(clip.speed);
-        graph.push_str(&format!("[{input_id}:a:0]atrim=start={trim_start:.4}:duration={:.4},asetpts=PTS-STARTPTS,{speed},aresample=48000,{EXPORT_STEREO_AUDIO},volume={volume:.4},adelay={delay}|{delay},apad,atrim=duration={duration:.4}[{label}];", clip.duration * clip.speed));
+        let pan = track_pan_filter(clip.track, tracks, true);
+        graph.push_str(&format!("[{input_id}:a:0]atrim=start={trim_start:.4}:duration={:.4},asetpts=PTS-STARTPTS,{speed},aresample=48000,{EXPORT_STEREO_AUDIO},volume={volume:.4}{pan},adelay={delay}|{delay},apad,atrim=duration={duration:.4}[{label}];", clip.duration * clip.speed));
         labels.push(format!("[{label}]"));
     }
     if labels.is_empty() {
@@ -4964,6 +5068,7 @@ pub fn timeline_playback_audio_args(
             .out_win
             .map(|(start, dur)| (start - shift, dur));
         let fade = audio_junction_gain_filter(in_win, out_win);
+        let pan = track_pan_filter(clip.track, tracks, channels >= 2);
         let input_id = sources.len();
         args.push("-ss".to_owned());
         args.push(format!("{trim_start:.4}"));
@@ -4977,7 +5082,7 @@ pub fn timeline_playback_audio_args(
             format!("{delay_ms}")
         };
         graph.push_str(&format!(
-            "[{input_id}:a:0]atrim=start=0:duration={src_duration:.4},asetpts=PTS-STARTPTS,{},aresample={sample_rate},aformat=sample_rates={sample_rate}:channel_layouts={layout},volume={volume:.4}{fade},adelay={delay},apad,atrim=duration={window:.4}[{label}];",
+            "[{input_id}:a:0]atrim=start=0:duration={src_duration:.4},asetpts=PTS-STARTPTS,{},aresample={sample_rate},aformat=sample_rates={sample_rate}:channel_layouts={layout},volume={volume:.4}{pan}{fade},adelay={delay},apad,atrim=duration={window:.4}[{label}];",
             atempo_chain(speed)
         ));
         labels.push(format!("[{label}]"));
@@ -5174,7 +5279,8 @@ pub fn render_mp4(
                 };
                 let a = format!("a{segment_id}");
                 let delay = (clip.start.max(0.0) * 1000.0) as u64;
-                graph.push_str(&format!("[{hidden_input}:a:0]atrim=start={:.4}:duration={:.4},asetpts=PTS-STARTPTS,{},aresample=48000,{EXPORT_STEREO_AUDIO},volume={:.4},adelay={delay}|{delay}[{a}];", audio_trim_start, clip.duration * clip.speed, atempo_chain(clip.speed), effective_volume));
+                let pan = track_pan_filter(clip.track, tracks, true);
+                graph.push_str(&format!("[{hidden_input}:a:0]atrim=start={:.4}:duration={:.4},asetpts=PTS-STARTPTS,{},aresample=48000,{EXPORT_STEREO_AUDIO},volume={:.4}{pan},adelay={delay}|{delay}[{a}];", audio_trim_start, clip.duration * clip.speed, atempo_chain(clip.speed), effective_volume));
                 base_audio.push(a);
             }
             timeline_end = clip.end();
@@ -5267,7 +5373,8 @@ pub fn render_mp4(
             let delay = ((clip.start - window.h_in).max(0.0) * 1000.0) as u64;
             let audio_trim = trim_start + (ext_in - window.h_in) * clip.speed;
             let audio_dur = (clip.duration + window.h_in + window.h_out) * clip.speed;
-            graph.push_str(&format!("[{input_id}:a:0]atrim=start={:.4}:duration={:.4},asetpts=PTS-STARTPTS,{},aresample=48000,{EXPORT_STEREO_AUDIO},volume={:.4}{audio_fade},adelay={delay}|{delay}[{audio_label}];", audio_trim, audio_dur, atempo_chain(clip.speed), effective_volume));
+            let pan = track_pan_filter(clip.track, tracks, true);
+            graph.push_str(&format!("[{input_id}:a:0]atrim=start={:.4}:duration={:.4},asetpts=PTS-STARTPTS,{},aresample=48000,{EXPORT_STEREO_AUDIO},volume={:.4}{pan}{audio_fade},adelay={delay}|{delay}[{audio_label}];", audio_trim, audio_dur, atempo_chain(clip.speed), effective_volume));
             base_audio.push(audio_label.clone());
         }
         base_entries.push(BaseEntry {
@@ -5566,7 +5673,8 @@ pub fn render_mp4(
             export_partner_audio_fade(clip, clips, media, video_tracks, &effs);
         let ext_start = (clip.start - h_in).max(0.0);
         let delay = (ext_start * 1000.0) as u64;
-        graph.push_str(&format!("[{input_id}:a:0]atrim=start={:.4}:duration={:.4},asetpts=PTS-STARTPTS,{speed},aresample=48000,{EXPORT_STEREO_AUDIO},volume={:.4}{partner_fade},adelay={delay}|{delay},apad,atrim=duration={duration:.4}[{label}];", trim_start, (clip.duration + h_in + h_out) * clip.speed, overlay_volume));
+        let pan = track_pan_filter(clip.track, tracks, true);
+        graph.push_str(&format!("[{input_id}:a:0]atrim=start={:.4}:duration={:.4},asetpts=PTS-STARTPTS,{speed},aresample=48000,{EXPORT_STEREO_AUDIO},volume={:.4}{pan}{partner_fade},adelay={delay}|{delay},apad,atrim=duration={duration:.4}[{label}];", trim_start, (clip.duration + h_in + h_out) * clip.speed, overlay_volume));
         overlay_labels.push(format!("[{label}]"));
     }
 
