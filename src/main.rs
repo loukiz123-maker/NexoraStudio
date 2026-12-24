@@ -1037,8 +1037,7 @@ fn drop_frame_nominal_to_real(
     if minutes > 59 || secs > 59 || frames < 0 || frames as u64 >= nominal {
         return None;
     }
-    let nominal_count =
-        ((hours * 3600 + minutes * 60 + secs) * nominal as i64 + frames) as u64;
+    let nominal_count = ((hours * 3600 + minutes * 60 + secs) * nominal as i64 + frames) as u64;
     let per_10_nominal = nominal * 600;
     let ten_minutes = nominal_count / per_10_nominal;
     let remainder = nominal_count % per_10_nominal;
@@ -4910,7 +4909,7 @@ impl KadrixApp {
             };
             // Границы размещения и длительности квантуются к кадрам проекта;
             // доступный остаток источника ограничивается целыми кадрами.
-            let fps = self.fps.max(1);
+            let fps = self.fps.max(1.0);
             let start = quantize_frame_time(start.max(0.0), fps);
             let (source_in, duration) = if asset.is_image {
                 (0.0, PHOTO_STILL_DURATION)
@@ -5872,9 +5871,9 @@ impl KadrixApp {
                 link_group: None,
             };
             let fps = if asset.fps.is_finite() && asset.fps >= 1.0 {
-                asset.fps.round().min(60.0) as u32
+                asset.fps.round().min(60.0)
             } else {
-                24
+                24.0
             };
             let generation = self.source_generation.fetch_add(1, Ordering::AcqRel) + 1;
             let (canvas_w, canvas_h) = self.source_canvas_px();
@@ -9506,7 +9505,7 @@ fn scan_project_cards() -> Vec<ProjectScanCard> {
                         .into_owned(),
                     0,
                     0,
-                    0,
+                    0.0,
                     0,
                     None,
                     Some(format!("Файл недоступен или повреждён: {error}")),
@@ -10102,8 +10101,8 @@ mod project_tests {
         add_media_to_bin, added_media_clips, ambiguous_link_error, browser_empty_hint,
         clip_drag_is_video, collect_media_files, command_catalog, counterpart_source_start_values,
         counterpart_trim_end_keep, counterpart_trimmed_start_values, destination_must_be_confirmed,
-        drag_trim_end_values, drag_trim_start_values, filter_command_indices, format_fps_rate, format_timecode,
-        frame_histograms, insert_clips_at, link_group_issues, linked_counterpart,
+        drag_trim_end_values, drag_trim_start_values, filter_command_indices, format_fps_rate,
+        format_timecode, frame_histograms, insert_clips_at, link_group_issues, linked_counterpart,
         linked_delete_ids, linked_drag_candidate, linked_partner_lookup, looks_like_project_file,
         next_marker_number, overwrite_clips_range, parse_xdg_user_dirs, quantize_frame_time,
         read_project_document, restore_missing_audio_partners, retimed_duration,
@@ -10418,7 +10417,7 @@ mod project_tests {
         assert_eq!(project.audio_tracks, 1);
         assert_eq!(project.width, 1920);
         assert_eq!(project.height, 1080);
-        assert_eq!(project.fps, 24);
+        assert_eq!(project.fps, 24.0);
     }
 
     #[test]
@@ -10517,8 +10516,14 @@ mod project_tests {
         assert_eq!(format_timecode(17982.5 / ntsc29, ntsc29), "00:10:00:00");
         assert_eq!(format_timecode(19782.5 / ntsc29, ntsc29), "00:11:00:02");
         // Парсинг DF: пропущенные номера недействительны, валидные обратимы.
-        assert_eq!(parse_timecode_input("00:01:00:00", ntsc29, 0.0, 100000.0), None);
-        assert_eq!(parse_timecode_input("00:01:00:01", ntsc29, 0.0, 100000.0), None);
+        assert_eq!(
+            parse_timecode_input("00:01:00:00", ntsc29, 0.0, 100000.0),
+            None
+        );
+        assert_eq!(
+            parse_timecode_input("00:01:00:01", ntsc29, 0.0, 100000.0),
+            None
+        );
         let parsed = parse_timecode_input("00:01:00:02", ntsc29, 0.0, 100000.0).unwrap();
         assert!((parsed - 1800.0 / ntsc29).abs() < 1e-9);
         assert_eq!(format_timecode(parsed, ntsc29), "00:01:00:02");
@@ -10526,7 +10531,10 @@ mod project_tests {
         assert!((parsed10 - 17982.0 / ntsc29).abs() < 1e-9);
         // 59.94: пропуск четырёх номеров в начале минуты.
         assert_eq!(format_timecode(3600.5 / ntsc59, ntsc59), "00:01:00:04");
-        assert_eq!(parse_timecode_input("00:01:00:03", ntsc59, 0.0, 100000.0), None);
+        assert_eq!(
+            parse_timecode_input("00:01:00:03", ntsc59, 0.0, 100000.0),
+            None
+        );
         let parsed59 = parse_timecode_input("00:01:00:04", ntsc59, 0.0, 100000.0).unwrap();
         assert!((parsed59 - 3600.0 / ntsc59).abs() < 1e-9);
         // Квантование к кадрам 29.97: граница на полкадра.
@@ -11943,7 +11951,7 @@ mod project_tests {
                 &[asset.clone()],
                 640,
                 360,
-                25,
+                25.0,
                 1,
                 1,
                 &[],

@@ -5232,8 +5232,7 @@ mod tests {
     fn synthetic_render_at_ntsc_rate_reports_fractional_fps() {
         use std::sync::atomic::AtomicBool;
         use std::sync::{Arc, Mutex};
-        let dir =
-            std::env::temp_dir().join(format!("nexora-synth-ntsc-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("nexora-synth-ntsc-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let src = dir.join("src.mp4");
         let status = std::process::Command::new("ffmpeg")
