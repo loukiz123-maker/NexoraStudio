@@ -1524,6 +1524,14 @@ pub struct TransformKey {
     /// прозрачность не задаёт (действует базовый opacity клипа).
     #[serde(default)]
     pub opacity: Option<f64>,
+    /// Ключевой масштаб слоя (фаза 3 ключей): None — ключ масштаб не
+    /// задаёт (действует базовый scale клипа).
+    #[serde(default)]
+    pub scale: Option<f64>,
+    /// Ключевой поворот слоя в градусах (фаза 3 ключей): None — ключ
+    /// поворот не задаёт (действует базовый rotation клипа).
+    #[serde(default)]
+    pub rotation: Option<f64>,
 }
 
 /// Эффективная позиция клипа в локальное время `local_time` от его начала:
@@ -1553,38 +1561,56 @@ pub fn transform_position_at(clip: &Clip, local_time: f64) -> (f64, f64) {
     (last.x, last.y)
 }
 
+/// Линейная интерполяция значения ключа по выборке `pick`: без ключей
+/// со значением — `fallback`, до первого/после последнего — удержание
+/// крайнего значения. Общий движок фаз 1–3 ключей.
+fn keyframed_value_at(
+    clip: &Clip,
+    local_time: f64,
+    pick: impl Fn(&TransformKey) -> Option<f64>,
+    fallback: f64,
+) -> f64 {
+    let mut keys: Vec<(f64, f64)> = clip
+        .transform_keys
+        .iter()
+        .filter_map(|key| pick(key).map(|value| (key.time, value)))
+        .collect();
+    if keys.is_empty() {
+        return fallback;
+    }
+    keys.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let t = local_time.clamp(0.0, clip.duration.max(0.0));
+    if t <= keys[0].0 {
+        return keys[0].1;
+    }
+    for pair in keys.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        if t <= b.0 {
+            let span = (b.0 - a.0).max(1e-9);
+            let fraction = ((t - a.0) / span).clamp(0.0, 1.0);
+            return a.1 + (b.1 - a.1) * fraction;
+        }
+    }
+    keys[keys.len() - 1].1
+}
+
 /// Эффективная прозрачность клипа в локальное время: без ключей с
 /// opacity — базовая; иначе линейная интерполяция между ключами с
 /// opacity, до первого/после последнего — удержание крайнего.
 pub fn opacity_at(clip: &Clip, local_time: f64) -> f64 {
-    let mut keys: Vec<&TransformKey> = clip
-        .transform_keys
-        .iter()
-        .filter(|key| key.opacity.is_some())
-        .collect();
-    if keys.is_empty() {
-        return clip.opacity.clamp(0.0, 1.0);
-    }
-    keys.sort_by(|a, b| a.time.total_cmp(&b.time));
-    let t = local_time.clamp(0.0, clip.duration.max(0.0));
-    let first = keys[0];
-    if t <= first.time {
-        return first.opacity.unwrap_or(clip.opacity).clamp(0.0, 1.0);
-    }
-    for pair in keys.windows(2) {
-        let (a, b) = (pair[0], pair[1]);
-        if t <= b.time {
-            let span = (b.time - a.time).max(1e-9);
-            let fraction = ((t - a.time) / span).clamp(0.0, 1.0);
-            let av = a.opacity.unwrap_or(clip.opacity);
-            let bv = b.opacity.unwrap_or(clip.opacity);
-            return (av + (bv - av) * fraction).clamp(0.0, 1.0);
-        }
-    }
-    keys[keys.len() - 1]
-        .opacity
-        .unwrap_or(clip.opacity)
-        .clamp(0.0, 1.0)
+    keyframed_value_at(clip, local_time, |key| key.opacity, clip.opacity).clamp(0.0, 1.0)
+}
+
+/// Эффективный масштаб клипа в локальное время (фаза 3 ключей): без
+/// ключей с scale — базовый; кламп тот же, что у потребителей (0.05–4.0).
+pub fn scale_at(clip: &Clip, local_time: f64) -> f64 {
+    keyframed_value_at(clip, local_time, |key| key.scale, clip.scale).clamp(0.05, 4.0)
+}
+
+/// Эффективный поворот клипа в градусах в локальное время (фаза 3):
+/// без ключей с rotation — базовый.
+pub fn rotation_at(clip: &Clip, local_time: f64) -> f64 {
+    keyframed_value_at(clip, local_time, |key| key.rotation, clip.rotation)
 }
 
 /// Добавить ключ позиции или заменить существующий в пределах 0.01 с;
@@ -1605,9 +1631,10 @@ pub fn remove_transform_key(keys: &mut Vec<TransformKey>, index: usize) {
 }
 
 /// Разрезать клип с ключами позиции на подклипы по границам ключей: каждый
-/// подклип получает статичную позицию и прозрачность из середины своего
-/// интервала (экспортные графы оперируют статичными значениями). Длинные
-/// интервалы между ключами прозрачности дополнительно дробятся на
+/// подклип получает статичные позицию, прозрачность, масштаб и поворот
+/// из середины своего интервала (экспортные графы оперируют статичными
+/// значениями). Длинные интервалы между ключами со значениями
+/// (прозрачность/масштаб/поворот) дополнительно дробятся на
 /// подсегменты ≤0.5 с (не более 32 на интервал), чтобы линейный фейд не
 /// превращался в константу по середине. Без ключей — исходный клип как
 /// есть. У подклипов после первого transition_in снят, чтобы фейд на стыке
@@ -1623,15 +1650,15 @@ fn expand_transform_keyframe_clips(clip: &Clip) -> Vec<Clip> {
         }
     }
     bounds.push(clip.duration);
-    // Дробление длинных интервалов между ключами прозрачности (см. выше).
-    let mut opacity_times: Vec<f64> = clip
+    // Дробление длинных интервалов между ключами со значениями (см. выше).
+    let mut animated_times: Vec<f64> = clip
         .transform_keys
         .iter()
-        .filter(|key| key.opacity.is_some())
+        .filter(|key| key.opacity.is_some() || key.scale.is_some() || key.rotation.is_some())
         .map(|key| key.time)
         .collect();
-    opacity_times.sort_by(|a, b| a.total_cmp(b));
-    for pair in opacity_times.windows(2) {
+    animated_times.sort_by(|a, b| a.total_cmp(b));
+    for pair in animated_times.windows(2) {
         let (a, b) = (pair[0], pair[1]);
         let span = b - a;
         if span <= 0.5 {
@@ -1652,6 +1679,8 @@ fn expand_transform_keyframe_clips(clip: &Clip) -> Vec<Clip> {
         }
         let (x, y) = transform_position_at(clip, (t0 + t1) / 2.0);
         let sub_opacity = opacity_at(clip, (t0 + t1) / 2.0);
+        let sub_scale = scale_at(clip, (t0 + t1) / 2.0);
+        let sub_rotation = rotation_at(clip, (t0 + t1) / 2.0);
         let mut sub = clip.clone();
         if !out.is_empty() {
             sub.transition_in = false;
@@ -1662,6 +1691,8 @@ fn expand_transform_keyframe_clips(clip: &Clip) -> Vec<Clip> {
         sub.transform_x = x;
         sub.transform_y = y;
         sub.opacity = sub_opacity;
+        sub.scale = sub_scale;
+        sub.rotation = sub_rotation;
         sub.transform_keys = Vec::new();
         out.push(sub);
     }
@@ -2204,11 +2235,12 @@ pub fn compose_preview_frame(
         args.push("-i".into());
         args.push(layer.path.to_string_lossy().into_owned());
 
-        let scale = layer.clip.scale.clamp(0.05, 4.0);
+        let scale = scale_at(&layer.clip, layer.elapsed);
+        let effective_rotation = rotation_at(&layer.clip, layer.elapsed);
         let scaled_width = ((canvas_w as f64 * scale / 2.0).round() as usize * 2).max(2);
         let scaled_height = ((canvas_h as f64 * scale / 2.0).round() as usize * 2).max(2);
         let (effective_x, effective_y) = transform_position_at(&layer.clip, layer.elapsed);
-        let has_transform = layer.clip.rotation.abs() > 0.01
+        let has_transform = effective_rotation.abs() > 0.01
             || effective_x.abs() > 0.01
             || effective_y.abs() > 0.01;
         let framing = if has_transform {
@@ -2223,7 +2255,7 @@ pub fn compose_preview_frame(
             transform_block(
                 canvas_w,
                 canvas_h,
-                layer.clip.rotation,
+                effective_rotation,
                 effective_x,
                 effective_y,
             )
@@ -2438,11 +2470,13 @@ pub fn start_playback_decoder(
             args.push(format!("{speed:.4}"));
             args.push("-i".into());
             args.push(layer.path.to_string_lossy().into_owned());
-            let scaled_width = ((canvas_w as f64 * layer.clip.scale.clamp(0.05, 4.0) / 2.0).round() as usize * 2).max(2);
-            let scaled_height = ((canvas_h as f64 * layer.clip.scale.clamp(0.05, 4.0) / 2.0).round() as usize * 2).max(2);
-            let scale = layer.clip.scale.clamp(0.05, 4.0);
+            let effective_scale = scale_at(&layer.clip, layer.elapsed);
+            let effective_rotation = rotation_at(&layer.clip, layer.elapsed);
+            let scaled_width = ((canvas_w as f64 * effective_scale / 2.0).round() as usize * 2).max(2);
+            let scaled_height = ((canvas_h as f64 * effective_scale / 2.0).round() as usize * 2).max(2);
+            let scale = effective_scale;
             let (effective_x, effective_y) = transform_position_at(&layer.clip, layer.elapsed);
-            let has_transform = layer.clip.rotation.abs() > 0.01
+            let has_transform = effective_rotation.abs() > 0.01
                 || effective_x.abs() > 0.01
                 || effective_y.abs() > 0.01;
             let framing = if has_transform {
@@ -2457,7 +2491,7 @@ pub fn start_playback_decoder(
                 transform_block(
                     canvas_w,
                     canvas_h,
-                    layer.clip.rotation,
+                    effective_rotation,
                     effective_x,
                     effective_y,
                 )
@@ -3316,12 +3350,16 @@ mod tests {
                 x: 0.0,
                 y: 0.0,
                 opacity: None,
+                scale: None,
+                rotation: None,
             },
             super::TransformKey {
                 time: 3.0,
                 x: 100.0,
                 y: 50.0,
                 opacity: None,
+                scale: None,
+                rotation: None,
             },
         ];
         assert_eq!(super::transform_position_at(&clip, 0.0), (0.0, 0.0));
@@ -3341,6 +3379,8 @@ mod tests {
                 x: 1.0,
                 y: 2.0,
                 opacity: None,
+                scale: None,
+                rotation: None,
             },
         );
         super::upsert_transform_key(
@@ -3350,6 +3390,8 @@ mod tests {
                 x: 3.0,
                 y: 4.0,
                 opacity: None,
+                scale: None,
+                rotation: None,
             },
         );
         assert_eq!(
@@ -3363,6 +3405,8 @@ mod tests {
                 x: 9.0,
                 y: 9.0,
                 opacity: None,
+                scale: None,
+                rotation: None,
             },
         );
         assert_eq!(keys.len(), 2);
@@ -3387,18 +3431,24 @@ mod tests {
                 x: -100.0,
                 y: 0.0,
                 opacity: None,
+                scale: None,
+                rotation: None,
             },
             super::TransformKey {
                 time: 2.0,
                 x: 0.0,
                 y: 10.0,
                 opacity: None,
+                scale: None,
+                rotation: None,
             },
             super::TransformKey {
                 time: 4.0,
                 x: 100.0,
                 y: 20.0,
                 opacity: None,
+                scale: None,
+                rotation: None,
             },
         ];
         let subs = super::expand_transform_keyframe_clips(&clip);
@@ -4714,12 +4764,16 @@ mod tests {
                 x: 0.0,
                 y: 0.0,
                 opacity: Some(1.0),
+                scale: None,
+                rotation: None,
             },
             super::TransformKey {
                 time: 1.5,
                 x: 0.0,
                 y: 0.0,
                 opacity: Some(0.0),
+                scale: None,
+                rotation: None,
             },
         ];
         assert!((super::opacity_at(&clip, 0.0) - 1.0).abs() < 1e-9); // удержание первого
@@ -4737,6 +4791,59 @@ mod tests {
         let expected = [1.0, 0.75, 0.25, 0.0];
         for (sub, want) in subs.iter().zip(expected.iter()) {
             assert!((sub.opacity - want).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn scale_and_rotation_at_interpolate_hold_and_fallback() {
+        let mut clip = test_clip(1, 0, 0.0, 1);
+        clip.scale = 1.5;
+        clip.rotation = 10.0;
+        // Без ключей — базовые значения клипа.
+        assert!((super::scale_at(&clip, 0.5) - 1.5).abs() < 1e-9);
+        assert!((super::rotation_at(&clip, 0.5) - 10.0).abs() < 1e-9);
+        clip.transform_keys = vec![
+            super::TransformKey {
+                time: 0.5,
+                x: 0.0,
+                y: 0.0,
+                opacity: None,
+                scale: None,
+                rotation: None,
+                scale: Some(1.0),
+                rotation: Some(0.0),
+            },
+            super::TransformKey {
+                time: 1.5,
+                x: 0.0,
+                y: 0.0,
+                opacity: None,
+                scale: None,
+                rotation: None,
+                scale: Some(2.0),
+                rotation: Some(90.0),
+            },
+        ];
+        assert!((super::scale_at(&clip, 0.0) - 1.0).abs() < 1e-9); // удержание первого
+        assert!((super::scale_at(&clip, 1.0) - 1.5).abs() < 1e-9); // середина
+        assert!((super::scale_at(&clip, 2.0) - 2.0).abs() < 1e-9); // удержание последнего
+        assert!((super::rotation_at(&clip, 0.0) - 0.0).abs() < 1e-9);
+        assert!((super::rotation_at(&clip, 1.0) - 45.0).abs() < 1e-9);
+        assert!((super::rotation_at(&clip, 2.0) - 90.0).abs() < 1e-9);
+        // Легаси-ключ без новых полей — None, значения не задаёт.
+        let legacy: super::TransformKey =
+            serde_json::from_str(r#"{"time":0.5,"x":1.0,"y":2.0,"opacity":0.5}"#).unwrap();
+        assert_eq!(legacy.scale, None);
+        assert_eq!(legacy.rotation, None);
+        // Экспортное дробление scale-интервала 0.5→1.5: 4 подсегмента,
+        // статичные масштаб/поворот — по серединам интервалов.
+        let subs = super::expand_transform_keyframe_clips(&clip);
+        assert_eq!(subs.len(), 4);
+        let scales = [1.0, 1.25, 1.75, 2.0];
+        let rotations = [0.0, 22.5, 67.5, 90.0];
+        for (index, sub) in subs.iter().enumerate() {
+            assert!((sub.scale - scales[index]).abs() < 1e-9);
+            assert!((sub.rotation - rotations[index]).abs() < 1e-9);
         }
     }
 
@@ -4789,12 +4896,16 @@ mod tests {
                 x: 0.0,
                 y: 0.0,
                 opacity: Some(1.0),
+                scale: None,
+                rotation: None,
             },
             super::TransformKey {
                 time: 2.0,
                 x: 0.0,
                 y: 0.0,
                 opacity: Some(0.0),
+                scale: None,
+                rotation: None,
             },
         ];
         let tracks = vec![

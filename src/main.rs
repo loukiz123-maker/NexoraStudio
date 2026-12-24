@@ -11240,6 +11240,8 @@ mod project_tests {
                 x: -120.0,
                 y: 0.0,
                 opacity: None,
+                scale: None,
+                rotation: None,
             },
         );
         super::media::upsert_transform_key(
@@ -11249,6 +11251,8 @@ mod project_tests {
                 x: 0.0,
                 y: 0.0,
                 opacity: None,
+                scale: None,
+                rotation: None,
             },
         );
         super::media::upsert_transform_key(
@@ -11258,6 +11262,8 @@ mod project_tests {
                 x: 120.0,
                 y: 0.0,
                 opacity: None,
+                scale: None,
+                rotation: None,
             },
         );
         let animated_out = render_to(&clips, "animated.mp4");

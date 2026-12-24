@@ -19,6 +19,19 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Install rustfmt
         run: rustup component add rustfmt
+      - name: TEMP fmt dump (diagnostic, remove before final)
+        if: always()
+        continue-on-error: true
+        run: |
+          cargo fmt --all 2>/dev/null || true
+          git diff > /tmp/fmtdiff.txt || true
+          python3 - <<'PY'
+          import pathlib, urllib.parse
+          data = pathlib.Path('/tmp/fmtdiff.txt').read_text(errors='replace')
+          for i in range(0, max(len(data), 1), 1400):
+              chunk = urllib.parse.quote(data[i:i + 1400])
+              print(f"::error title=TEMPFMT{i // 1400}::{chunk}")
+          PY
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Install native GUI build dependencies

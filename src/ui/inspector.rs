@@ -690,6 +690,47 @@ impl KadrixApp {
             self.clips[index].scale = scale as f64;
             self.seek_timeline();
         }
+        {
+            let local_time = (self.playhead - self.clips[index].start)
+                .clamp(0.0, self.clips[index].duration.max(0.0));
+            if self.clips[index]
+                .transform_keys
+                .iter()
+                .any(|key| key.scale.is_some())
+            {
+                let effective = media::scale_at(&self.clips[index], local_time);
+                ui.label(
+                    egui::RichText::new(format!("Сейчас по ключам: ×{effective:.2}"))
+                        .size(12.0)
+                        .color(theme::TEXT_SECONDARY),
+                );
+            }
+            if ui
+                .add_enabled(!clip_locked, egui::Button::new("Ключевой кадр масштаба"))
+                .clicked()
+            {
+                self.remember_edit();
+                let (key_x, key_y) =
+                    media::transform_position_at(&self.clips[index], local_time);
+                let existing = self.clips[index]
+                    .transform_keys
+                    .iter()
+                    .find(|key| (key.time - local_time).abs() < 0.01);
+                let kept_opacity = existing.and_then(|key| key.opacity);
+                let kept_rotation = existing.and_then(|key| key.rotation);
+                let key = media::TransformKey {
+                    time: local_time,
+                    x: key_x,
+                    y: key_y,
+                    opacity: kept_opacity,
+                    scale: Some(scale as f64),
+                    rotation: kept_rotation,
+                };
+                media::upsert_transform_key(&mut self.clips[index].transform_keys, key);
+                self.project_dirty = true;
+                self.seek_timeline();
+            }
+        }
         let mut transform_x = self.clips[index].transform_x as f32;
         if ui
             .add_enabled(
@@ -729,16 +770,20 @@ impl KadrixApp {
                 .clicked()
             {
                 self.remember_edit();
-                let preserved_opacity = self.clips[index]
+                let existing = self.clips[index]
                     .transform_keys
                     .iter()
-                    .find(|key| (key.time - clip_local_time).abs() < 0.01)
-                    .and_then(|key| key.opacity);
+                    .find(|key| (key.time - clip_local_time).abs() < 0.01);
+                let preserved_opacity = existing.and_then(|key| key.opacity);
+                let preserved_scale = existing.and_then(|key| key.scale);
+                let preserved_rotation = existing.and_then(|key| key.rotation);
                 let key = media::TransformKey {
                     time: clip_local_time,
                     x: self.clips[index].transform_x,
                     y: self.clips[index].transform_y,
                     opacity: preserved_opacity,
+                    scale: preserved_scale,
+                    rotation: preserved_rotation,
                 };
                 media::upsert_transform_key(&mut self.clips[index].transform_keys, key);
                 self.project_dirty = true;
@@ -751,24 +796,31 @@ impl KadrixApp {
             }
         });
         if has_keys {
-            let keys_snapshot: Vec<(usize, f64, f64, f64, Option<f64>)> = self.clips[index]
+            let keys_snapshot: Vec<(usize, f64, f64, f64, Option<f64>, Option<f64>, Option<f64>)> = self.clips[index]
                 .transform_keys
                 .iter()
                 .enumerate()
-                .map(|(i, key)| (i, key.time, key.x, key.y, key.opacity))
+                .map(|(i, key)| (i, key.time, key.x, key.y, key.opacity, key.scale, key.rotation))
                 .collect();
-            for (key_index, key_time, key_x, key_y, key_opacity) in keys_snapshot {
+            for (key_index, key_time, key_x, key_y, key_opacity, key_scale, key_rotation) in
+                keys_snapshot
+            {
                 ui.horizontal(|ui| {
-                    let opacity_suffix = key_opacity
-                        .map(|value| {
-                            format!(
-                                " · непрозр. {}%",
-                                (value.clamp(0.0, 1.0) * 100.0).round() as i64
-                            )
-                        })
-                        .unwrap_or_default();
+                    let mut suffix = String::new();
+                    if let Some(value) = key_opacity {
+                        suffix.push_str(&format!(
+                            " · непрозр. {}%",
+                            (value.clamp(0.0, 1.0) * 100.0).round() as i64
+                        ));
+                    }
+                    if let Some(value) = key_scale {
+                        suffix.push_str(&format!(" · масштаб ×{value:.2}"));
+                    }
+                    if let Some(value) = key_rotation {
+                        suffix.push_str(&format!(" · поворот {value:.0}°"));
+                    }
                     ui.label(format!(
-                        "ключ {key_time:.2}с: X {key_x:.0} · Y {key_y:.0}{opacity_suffix}"
+                        "ключ {key_time:.2}с: X {key_x:.0} · Y {key_y:.0}{suffix}"
                     ));
                     if ui
                         .add_enabled(
@@ -789,7 +841,7 @@ impl KadrixApp {
             }
             ui.label(
                 egui::RichText::new(
-                    "Позиция и прозрачность анимируются линейно между ключами в превью и экспорте (подсегментами по границам ключей); при живом воспроизведении берётся значение на момент старта декодера.",
+                    "Позиция, прозрачность, масштаб и поворот анимируются линейно между ключами в превью и экспорте (подсегментами по границам ключей); при живом воспроизведении берётся значение на момент старта декодера.",
                 )
                 .size(12.0)
                 .color(theme::TEXT_SECONDARY),
@@ -806,6 +858,47 @@ impl KadrixApp {
             self.remember_edit_coalesced();
             self.clips[index].rotation = rotation as f64;
             self.seek_timeline();
+        }
+        {
+            let local_time = (self.playhead - self.clips[index].start)
+                .clamp(0.0, self.clips[index].duration.max(0.0));
+            if self.clips[index]
+                .transform_keys
+                .iter()
+                .any(|key| key.rotation.is_some())
+            {
+                let effective = media::rotation_at(&self.clips[index], local_time);
+                ui.label(
+                    egui::RichText::new(format!("Сейчас по ключам: {effective:.0}°"))
+                        .size(12.0)
+                        .color(theme::TEXT_SECONDARY),
+                );
+            }
+            if ui
+                .add_enabled(!clip_locked, egui::Button::new("Ключевой кадр поворота"))
+                .clicked()
+            {
+                self.remember_edit();
+                let (key_x, key_y) =
+                    media::transform_position_at(&self.clips[index], local_time);
+                let existing = self.clips[index]
+                    .transform_keys
+                    .iter()
+                    .find(|key| (key.time - local_time).abs() < 0.01);
+                let kept_opacity = existing.and_then(|key| key.opacity);
+                let kept_scale = existing.and_then(|key| key.scale);
+                let key = media::TransformKey {
+                    time: local_time,
+                    x: key_x,
+                    y: key_y,
+                    opacity: kept_opacity,
+                    scale: kept_scale,
+                    rotation: Some(rotation as f64),
+                };
+                media::upsert_transform_key(&mut self.clips[index].transform_keys, key);
+                self.project_dirty = true;
+                self.seek_timeline();
+            }
         }
     }
 
@@ -944,11 +1037,19 @@ impl KadrixApp {
                         self.remember_edit();
                         let (key_x, key_y) =
                             media::transform_position_at(&self.clips[index], local_time);
+                        let existing = self.clips[index]
+                            .transform_keys
+                            .iter()
+                            .find(|key| (key.time - local_time).abs() < 0.01);
+                        let kept_scale = existing.and_then(|key| key.scale);
+                        let kept_rotation = existing.and_then(|key| key.rotation);
                         let key = media::TransformKey {
                             time: local_time,
                             x: key_x,
                             y: key_y,
                             opacity: Some(opacity as f64),
+                            scale: kept_scale,
+                            rotation: kept_rotation,
                         };
                         media::upsert_transform_key(&mut self.clips[index].transform_keys, key);
                         self.project_dirty = true;
