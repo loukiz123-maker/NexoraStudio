@@ -579,6 +579,139 @@ impl TextStyle {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+/// Точки кривой по умолчанию: линейная (без изменений).
+fn default_curve_points() -> Vec<(f64, f64)> {
+    vec![(0.0, 0.0), (1.0, 1.0)]
+}
+
+/// RGB-кривые коррекции клипа: мастер и три канала, точки (x — вход,
+/// y — выход) в диапазоне 0..1. Поле клипа `None` — кривых нет.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ColorCurves {
+    #[serde(default = "default_curve_points")]
+    pub master: Vec<(f64, f64)>,
+    #[serde(default = "default_curve_points")]
+    pub r: Vec<(f64, f64)>,
+    #[serde(default = "default_curve_points")]
+    pub g: Vec<(f64, f64)>,
+    #[serde(default = "default_curve_points")]
+    pub b: Vec<(f64, f64)>,
+}
+
+impl Default for ColorCurves {
+    fn default() -> Self {
+        Self {
+            master: default_curve_points(),
+            r: default_curve_points(),
+            g: default_curve_points(),
+            b: default_curve_points(),
+        }
+    }
+}
+
+impl ColorCurves {
+    /// Санитизированная копия канала: нечисловые точки отбрасываются,
+    /// координаты клампятся в 0..1, сортировка по x, дубликаты x
+    /// схлопываются (первая выигрывает). Меньше двух точек — линейная.
+    fn sanitized_points(points: &[(f64, f64)]) -> Vec<(f64, f64)> {
+        let mut clean: Vec<(f64, f64)> = points
+            .iter()
+            .filter(|(x, y)| x.is_finite() && y.is_finite())
+            .map(|(x, y)| (x.clamp(0.0, 1.0), y.clamp(0.0, 1.0)))
+            .collect();
+        clean.sort_by(|a, b| a.0.total_cmp(&b.0));
+        clean.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-9);
+        if clean.len() < 2 {
+            return default_curve_points();
+        }
+        clean
+    }
+
+    fn is_identity(points: &[(f64, f64)]) -> bool {
+        let clean = Self::sanitized_points(points);
+        clean.len() == 2
+            && clean[0].0.abs() < 1e-9
+            && clean[0].1.abs() < 1e-9
+            && (clean[1].0 - 1.0).abs() < 1e-9
+            && (clean[1].1 - 1.0).abs() < 1e-9
+    }
+
+    fn points_arg(points: &[(f64, f64)]) -> String {
+        Self::sanitized_points(points)
+            .iter()
+            .map(|(x, y)| format!("{x:.3}/{y:.3}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+}
+
+/// Фильтр кривых для графа клипа: пусто при отсутствии кривых или
+/// полностью линейных; иначе `,curves=all='…':r='…'` только с
+/// изменёнными каналами. Один билдер на все четыре пути вывода —
+/// паритет превью/воспроизведения/экспорта по построению.
+/// Порядок в цепочке: eq → colorbalance → curves → эффекты/титры.
+pub fn color_curves_filter(clip: &Clip) -> String {
+    let Some(curves) = &clip.curves else {
+        return String::new();
+    };
+    let mut parts: Vec<String> = Vec::new();
+    if !ColorCurves::is_identity(&curves.master) {
+        parts.push(format!(
+            "all='{}'",
+            ColorCurves::points_arg(&curves.master)
+        ));
+    }
+    for (name, points) in [("r", &curves.r), ("g", &curves.g), ("b", &curves.b)] {
+        if !ColorCurves::is_identity(points) {
+            parts.push(format!("{name}='{}'", ColorCurves::points_arg(points)));
+        }
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!(",curves={}", parts.join(":"))
+    }
+}
+
+/// Вставить точку кривой: список остаётся отсортированным по x,
+/// существующая точка в пределах 1e-6 по x заменяется новой.
+pub fn curve_insert_point(points: &[(f64, f64)], x: f64, y: f64) -> Vec<(f64, f64)> {
+    let mut out: Vec<(f64, f64)> = points
+        .iter()
+        .filter(|(px, _)| (px - x).abs() > 1e-6)
+        .copied()
+        .collect();
+    out.push((x.clamp(0.0, 1.0), y.clamp(0.0, 1.0)));
+    out.sort_by(|a, b| a.0.total_cmp(&b.0));
+    out
+}
+
+/// Убрать ближайшую к (x, y) точку кривой; список из двух точек
+/// не урезается (возвращается как есть).
+pub fn curve_remove_nearest(points: &[(f64, f64)], x: f64, y: f64) -> Vec<(f64, f64)> {
+    if points.len() <= 2 {
+        return points.to_vec();
+    }
+    let nearest = points
+        .iter()
+        .enumerate()
+        .min_by(|(_, a), (_, b)| {
+            let da = (a.0 - x).powi(2) + (a.1 - y).powi(2);
+            let db = (b.0 - x).powi(2) + (b.1 - y).powi(2);
+            da.total_cmp(&db)
+        })
+        .map(|(index, _)| index);
+    match nearest {
+        Some(index) => points
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != index)
+            .map(|(_, point)| *point)
+            .collect(),
+        None => points.to_vec(),
+    }
+}
+
 pub struct Clip {
     pub id: u64,
     pub media_id: u64,
@@ -616,6 +749,9 @@ pub struct Clip {
     /// Стиль титра; `None` — прежний вид по умолчанию (`TextStyle::default`).
     #[serde(default)]
     pub text_style: Option<TextStyle>,
+    /// RGB-кривые коррекции; `None` — кривых нет (прежняя картинка).
+    #[serde(default)]
+    pub curves: Option<ColorCurves>,
     #[serde(default)]
     pub transition_in: bool,
     #[serde(default = "default_transition_duration")]
@@ -2265,6 +2401,7 @@ pub fn compose_preview_frame(
             "colorbalance=rs={:.4}:gs={:.4}:bs={:.4}:rm={:.4}:gm={:.4}:bm={:.4}:rh={:.4}:gh={:.4}:bh={:.4}",
             layer.clip.lift[0], layer.clip.lift[1], layer.clip.lift[2], layer.clip.gamma[0], layer.clip.gamma[1], layer.clip.gamma[2], layer.clip.gain[0], layer.clip.gain[1], layer.clip.gain[2]
         );
+        let curves = color_curves_filter(&layer.clip);
         let mut alpha_scale =
             (layer.transition_gain * opacity_at(&layer.clip, layer.elapsed)).clamp(0.0, 1.0);
         let mut blend_filter = String::new();
@@ -2375,7 +2512,7 @@ pub fn compose_preview_frame(
         let layer_label = format!("preview_layer{index}");
         let composite_label = format!("preview_composite{index}");
         graph.push_str(&format!(
-            "[{input_id}:v:0]scale={canvas_w}:{canvas_h}:force_original_aspect_ratio=decrease,pad={canvas_w}:{canvas_h}:(ow-iw)/2:(oh-ih)/2,{framing}{rotation},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{effect_filter}{title_filter}{blend_filter},format=rgba{transition_filter},format=rgba[{layer_label}];[{output_label}][{layer_label}]overlay=x={overlay_x}:y=0:eof_action=pass:shortest=1:repeatlast=0,format=rgba[{composite_label}];",
+            "[{input_id}:v:0]scale={canvas_w}:{canvas_h}:force_original_aspect_ratio=decrease,pad={canvas_w}:{canvas_h}:(ow-iw)/2:(oh-ih)/2,{framing}{rotation},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{curves}{effect_filter}{title_filter}{blend_filter},format=rgba{transition_filter},format=rgba[{layer_label}];[{output_label}][{layer_label}]overlay=x={overlay_x}:y=0:eof_action=pass:shortest=1:repeatlast=0,format=rgba[{composite_label}];",
             layer.clip.brightness, layer.clip.contrast, layer.clip.saturation
         ));
         output_label = composite_label;
@@ -2501,6 +2638,7 @@ pub fn start_playback_decoder(
                 "colorbalance=rs={:.4}:gs={:.4}:bs={:.4}:rm={:.4}:gm={:.4}:bm={:.4}:rh={:.4}:gh={:.4}:bh={:.4}",
                 layer.clip.lift[0], layer.clip.lift[1], layer.clip.lift[2], layer.clip.gamma[0], layer.clip.gamma[1], layer.clip.gamma[2], layer.clip.gain[0], layer.clip.gain[1], layer.clip.gain[2]
             );
+            let curves = color_curves_filter(&layer.clip);
             let paired_xfade = match (layer.blend_in, prev_blend_out) {
                 (Some(blend_in), Some(blend_out)) => {
                     blend_in.kind == blend_out.kind
@@ -2563,7 +2701,7 @@ pub fn start_playback_decoder(
             let layer_label = format!("playback_layer{index}");
             let composite_label = format!("playback_composite{index}");
             graph.push_str(&format!(
-                "[{}:v:0]setpts=(PTS-STARTPTS)/{speed:.4},fps={fps},scale={canvas_w}:{canvas_h}:force_original_aspect_ratio=decrease,pad={canvas_w}:{canvas_h}:(ow-iw)/2:(oh-ih)/2,{framing}{rotation},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{effect_filter}{title_filter},format=rgba{opacity_filter}{transition_filter},format=rgba[{layer_label}];",
+                "[{}:v:0]setpts=(PTS-STARTPTS)/{speed:.4},fps={fps},scale={canvas_w}:{canvas_h}:force_original_aspect_ratio=decrease,pad={canvas_w}:{canvas_h}:(ow-iw)/2:(oh-ih)/2,{framing}{rotation},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{curves}{effect_filter}{title_filter},format=rgba{opacity_filter}{transition_filter},format=rgba[{layer_label}];",
                 index, layer.clip.brightness, layer.clip.contrast, layer.clip.saturation
             ));
             if paired_xfade {
@@ -2933,6 +3071,7 @@ mod tests {
             title: String::new(),
             title_size: 64,
             text_style: None,
+            curves: None,
             transition_in: false,
             transition_kind: None,
             transition_duration: 0.5,
@@ -3107,6 +3246,7 @@ mod tests {
             title: String::new(),
             title_size: 64,
             text_style: None,
+            curves: None,
             transition_in: false,
             transition_kind: None,
             transition_duration: 0.0,
@@ -3332,6 +3472,7 @@ mod tests {
             title: String::new(),
             title_size: 64,
             text_style: None,
+            curves: None,
             transition_in: false,
             transition_kind: None,
             transition_duration: 0.0,
@@ -3835,6 +3976,7 @@ mod tests {
             title: String::new(),
             title_size: 64,
             text_style: None,
+            curves: None,
             transition_in: false,
             transition_kind: None,
             transition_duration: 0.5,
@@ -3975,6 +4117,7 @@ mod tests {
             title: "Проверка".to_owned(),
             title_size: 64,
             text_style: None,
+            curves: None,
             transition_in: false,
             transition_kind: None,
             transition_duration: 0.0,
@@ -4180,6 +4323,7 @@ mod tests {
             title: String::new(),
             title_size: 64,
             text_style: None,
+            curves: None,
             transition_in: false,
             transition_kind: None,
             transition_duration: 0.5,
@@ -4840,6 +4984,140 @@ mod tests {
             assert!((sub.scale - scales[index]).abs() < 1e-9);
             assert!((sub.rotation - rotations[index]).abs() < 1e-9);
         }
+    }
+
+    #[test]
+    fn color_curves_filter_shapes_and_sanitizing() {
+        let mut clip = test_clip(1, 0, 0.0, 1);
+        assert_eq!(super::color_curves_filter(&clip), "");
+        clip.curves = Some(super::ColorCurves::default());
+        assert_eq!(super::color_curves_filter(&clip), "");
+        let mut curves = super::ColorCurves::default();
+        curves.master = vec![(0.0, 0.0), (0.5, 0.6), (1.0, 1.0)];
+        // Не по порядку — билдер сортирует по x.
+        curves.r = vec![(1.0, 0.9), (0.0, 0.1), (0.5, 0.5)];
+        // NaN в канале g — точка отбрасывается, канал остаётся линейным.
+        curves.g = vec![(f64::NAN, 0.5), (0.0, 0.0), (1.0, 1.0)];
+        // Выход за диапазон в канале b — кламп в 0..1.
+        curves.b = vec![(0.0, 0.0), (0.5, 1.7), (1.0, 1.0)];
+        clip.curves = Some(curves);
+        let filter = super::color_curves_filter(&clip);
+        assert!(filter.starts_with(",curves="), "{filter}");
+        assert!(
+            filter.contains("all='0.000/0.000 0.500/0.600 1.000/1.000'"),
+            "{filter}"
+        );
+        assert!(
+            filter.contains("r='0.000/0.100 0.500/0.500 1.000/0.900'"),
+            "{filter}"
+        );
+        assert!(!filter.contains("g='"), "{filter}");
+        assert!(filter.contains("b='0.000/0.000 0.500/1.000 1.000/1.000'"), "{filter}");
+        // Легаси-JSON без поля curves — None (прежняя картинка).
+        let mut value = serde_json::to_value(&clip).unwrap();
+        value.as_object_mut().unwrap().remove("curves");
+        let loaded: super::Clip = serde_json::from_value(value).unwrap();
+        assert_eq!(loaded.curves, None);
+    }
+
+    #[test]
+    fn curve_insert_and_remove_nearest() {
+        let pts = vec![(0.0, 0.0), (1.0, 1.0)];
+        let pts = super::curve_insert_point(&pts, 0.5, 0.75);
+        assert_eq!(pts, vec![(0.0, 0.0), (0.5, 0.75), (1.0, 1.0)]);
+        // Та же x — замена, а не дубль.
+        let pts = super::curve_insert_point(&pts, 0.5, 0.25);
+        assert_eq!(pts, vec![(0.0, 0.0), (0.5, 0.25), (1.0, 1.0)]);
+        // Удаление ближайшей; минимум две точки сохраняется.
+        let pts = super::curve_remove_nearest(&pts, 0.51, 0.26);
+        assert_eq!(pts, vec![(0.0, 0.0), (1.0, 1.0)]);
+        let pts = super::curve_remove_nearest(&pts, 0.0, 0.0);
+        assert_eq!(pts.len(), 2);
+        // Координаты клампятся в 0..1.
+        let pts = super::curve_insert_point(&pts, 1.5, -0.5);
+        assert!(pts
+            .iter()
+            .all(|(x, y)| (0.0..=1.0).contains(x) && (0.0..=1.0).contains(y)));
+    }
+
+    #[test]
+    fn synthetic_color_curves_boost_red_channel() {
+        use std::sync::atomic::AtomicBool;
+        use std::sync::{Arc, Mutex};
+        let dir =
+            std::env::temp_dir().join(format!("nexora-synth-curves-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let gray = dir.join("gray.mp4");
+        let status = std::process::Command::new("ffmpeg")
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=0x808080:s=640x360:r=25:d=1",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                &gray.to_string_lossy(),
+            ])
+            .status();
+        let Ok(status) = status else {
+            eprintln!("::warning title=CURVESTEST::ffmpeg unavailable, skipped");
+            return;
+        };
+        assert!(status.success(), "lavfi gray generation failed");
+        let media = vec![super::Media {
+            id: 1,
+            path: gray.clone(),
+            duration: 1.0,
+            width: 640,
+            height: 360,
+            fps: 25.0,
+            has_video: true,
+            has_audio: false,
+            favorite: false,
+            is_image: false,
+        }];
+        let mut clip = test_clip(1, 0, 0.0, 1);
+        clip.duration = 1.0;
+        let mut curves = super::ColorCurves::default();
+        curves.r = vec![(0.0, 0.0), (0.5, 0.85), (1.0, 1.0)];
+        clip.curves = Some(curves);
+        let tracks = vec![
+            super::TrackControl::default(),
+            super::TrackControl::default(),
+        ];
+        let out = dir.join("curves-boost.mp4");
+        let rendered = super::render_mp4(
+            &[clip],
+            &media,
+            640,
+            360,
+            25,
+            1,
+            1,
+            &tracks,
+            1.0,
+            super::RenderProfile::Fast,
+            false,
+            &out,
+            Arc::new(Mutex::new(None)),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(|_| {}),
+        );
+        assert!(rendered.is_ok(), "render failed: {rendered:?}");
+        let frame = super::decode_frame(&out, 0.5).unwrap();
+        let i = (180 * 640 + 320) * 4;
+        let (r, g, b) = (frame[i] as i32, frame[i + 1] as i32, frame[i + 2] as i32);
+        assert!(r > 170, "red channel should be boosted by curve: r={r} g={g} b={b}");
+        assert!(
+            (100..=165).contains(&g) && (100..=165).contains(&b),
+            "green/blue should stay near gray 128: r={r} g={g} b={b}"
+        );
     }
 
     #[test]
@@ -5687,6 +5965,7 @@ pub fn render_mp4(
             "colorbalance=rs={:.4}:gs={:.4}:bs={:.4}:rm={:.4}:gm={:.4}:bm={:.4}:rh={:.4}:gh={:.4}:bh={:.4}",
             clip.lift[0], clip.lift[1], clip.lift[2], clip.gamma[0], clip.gamma[1], clip.gamma[2], clip.gain[0], clip.gain[1], clip.gain[2]
         );
+        let curves = color_curves_filter(clip);
         let effect_filter = clip.effect.ffmpeg_filter(clip.effect_intensity);
         let title_filter = if clip.title.trim().is_empty() {
             String::new()
@@ -5709,7 +5988,7 @@ pub fn render_mp4(
             format!(",fps={fps},format=yuv420p[{video_label}];")
         };
         graph.push_str(&format!(
-            "[{input_id}:v:0]trim=start={:.4}:duration={:.4},setpts=(PTS-STARTPTS)/{:.4},scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,{framing}{rotation},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{effect_filter}{title_filter}{video_tail}",
+            "[{input_id}:v:0]trim=start={:.4}:duration={:.4},setpts=(PTS-STARTPTS)/{:.4},scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,{framing}{rotation},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{curves}{effect_filter}{title_filter}{video_tail}",
             trim_start, ext_dur * clip.speed, clip.speed, clip.brightness, clip.contrast, clip.saturation
         ));
         if asset.has_audio {
@@ -5890,6 +6169,7 @@ pub fn render_mp4(
                     "colorbalance=rs={:.4}:gs={:.4}:bs={:.4}:rm={:.4}:gm={:.4}:bm={:.4}:rh={:.4}:gh={:.4}:bh={:.4}",
                     clip.lift[0], clip.lift[1], clip.lift[2], clip.gamma[0], clip.gamma[1], clip.gamma[2], clip.gain[0], clip.gain[1], clip.gain[2]
                 );
+                let curves = color_curves_filter(clip);
                 let rotation = if has_transform {
                     transform_block(
                         width,
@@ -5935,7 +6215,7 @@ pub fn render_mp4(
                 };
                 let label = format!("video_overlay{seg}");
                 graph.push_str(&format!(
-                    "[{input_id}:v:0]trim=start={trim_start:.4}:duration={source_duration:.4},setpts=(PTS-STARTPTS)/{speed:.4},format=rgba{opacity_filter},{framing}{rotation},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{effect_filter}{title_filter},fps={fps},format=yuva420p[{label}];",
+                    "[{input_id}:v:0]trim=start={trim_start:.4}:duration={source_duration:.4},setpts=(PTS-STARTPTS)/{speed:.4},format=rgba{opacity_filter},{framing}{rotation},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{curves}{effect_filter}{title_filter},fps={fps},format=yuva420p[{label}];",
                     clip.brightness, clip.contrast, clip.saturation
                 ));
                 entries.push(OvEntry {

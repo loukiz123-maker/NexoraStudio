@@ -6,6 +6,116 @@ use eframe::egui::{self, Align, Align2, Color32, FontId, Layout, Pos2, Rect, Sen
 use egui_phosphor::regular as icons;
 use std::sync::atomic::Ordering;
 
+/// Редактор одной кривой: поле с сеткой, диагональю и ломаной по точкам.
+/// Перетаскивание ближайшей точки (в пределах 20 px) двигает её,
+/// двойной клик добавляет точку, правый клик по полю убирает
+/// ближайшую (минимум две точки — см. media::curve_remove_nearest).
+/// При `enabled == false` только рисует. Возвращает «изменилась».
+fn draw_curve_plot(
+    ui: &mut egui::Ui,
+    points: &mut Vec<(f64, f64)>,
+    color: Color32,
+    enabled: bool,
+) -> bool {
+    let (rect, response) = ui.allocate_exact_size(
+        Vec2::new(ui.available_width(), 100.0),
+        egui::Sense::click_and_drag(),
+    );
+    let painter = ui.painter();
+    painter.rect_filled(rect, 4.0, theme::BG_APP);
+    painter.rect_stroke(
+        rect,
+        4.0,
+        Stroke::new(1.0, theme::BORDER),
+        egui::StrokeKind::Inside,
+    );
+    for fraction in [0.25f32, 0.5, 0.75] {
+        let vertical_x = rect.left() + rect.width() * fraction;
+        let horizontal_y = rect.top() + rect.height() * fraction;
+        let grid = Stroke::new(1.0, Color32::from_white_alpha(18));
+        painter.line_segment(
+            [
+                Pos2::new(vertical_x, rect.top()),
+                Pos2::new(vertical_x, rect.bottom()),
+            ],
+            grid,
+        );
+        painter.line_segment(
+            [
+                Pos2::new(rect.left(), horizontal_y),
+                Pos2::new(rect.right(), horizontal_y),
+            ],
+            grid,
+        );
+    }
+    let to_screen = |point: (f64, f64)| {
+        Pos2::new(
+            rect.left() + point.0 as f32 * rect.width(),
+            rect.bottom() - point.1 as f32 * rect.height(),
+        )
+    };
+    painter.line_segment(
+        [to_screen((0.0, 0.0)), to_screen((1.0, 1.0))],
+        Stroke::new(1.0, Color32::from_white_alpha(50)),
+    );
+    let mut sorted = points.clone();
+    sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut line_points: Vec<Pos2> = Vec::new();
+    if let Some(first) = sorted.first() {
+        line_points.push(to_screen((0.0, first.1)));
+    }
+    line_points.extend(sorted.iter().map(|point| to_screen(*point)));
+    if let Some(last) = sorted.last() {
+        line_points.push(to_screen((1.0, last.1)));
+    }
+    for pair in line_points.windows(2) {
+        painter.line_segment([pair[0], pair[1]], Stroke::new(2.0, color));
+    }
+    for point in points.iter() {
+        let center = to_screen(*point);
+        painter.circle_filled(center, 4.0, color);
+        painter.circle_stroke(center, 4.0, Stroke::new(1.0, Color32::WHITE));
+    }
+    if !enabled || !response.hovered() {
+        return false;
+    }
+    let Some(pointer_pos) = ui.input(|input| input.pointer.interact_pos()) else {
+        return false;
+    };
+    let nx = ((pointer_pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0) as f64;
+    let ny = (1.0 - (pointer_pos.y - rect.top()) / rect.height()).clamp(0.0, 1.0) as f64;
+    if response.double_clicked() {
+        *points = media::curve_insert_point(points, nx, ny);
+        return true;
+    }
+    if response.dragged() {
+        let mut best: Option<usize> = None;
+        let mut best_distance = 20.0f32;
+        for (index, point) in points.iter().enumerate() {
+            let distance = (to_screen(*point) - pointer_pos).length();
+            if distance < best_distance {
+                best_distance = distance;
+                best = Some(index);
+            }
+        }
+        if let Some(index) = best {
+            let moved = (nx, ny);
+            if points[index] != moved {
+                points[index] = moved;
+                points.sort_by(|a, b| a.0.total_cmp(&b.0));
+                return true;
+            }
+        }
+        return false;
+    }
+    if ui.input(|input| input.pointer.button_pressed(egui::PointerButton::Secondary)) {
+        let before = points.len();
+        *points = media::curve_remove_nearest(points, nx, ny);
+        return points.len() != before;
+    }
+    false
+}
+
 impl KadrixApp {
     pub(crate) fn draw_inspector_ui(&mut self, ui: &mut egui::Ui) {
         ui.spacing_mut().item_spacing.x = 4.0;
@@ -1132,6 +1242,68 @@ impl KadrixApp {
         ui.add_space(6.0);
         draw_frame_scopes(ui, self.timeline_rgba.as_deref(), &mut self.waveform_parade);
         ui.add_space(6.0);
+        egui::CollapsingHeader::new(egui::RichText::new("Кривые").strong())
+            .default_open(true)
+            .show(ui, |ui| {
+                ui.label(
+                    egui::RichText::new(
+                        "Перетаскивание двигает точку, двойной клик добавляет, правый клик по полю убирает ближайшую. Кривые применяются после яркости/контраста и баланса в превью и экспорте.",
+                    )
+                    .size(12.0)
+                    .color(theme::TEXT_SECONDARY),
+                );
+                for (name, which, color) in [
+                    ("Мастер", 0u8, Color32::WHITE),
+                    ("Красный", 1u8, Color32::from_rgb(255, 90, 90)),
+                    ("Зелёный", 2u8, Color32::from_rgb(110, 220, 120)),
+                    ("Синий", 3u8, Color32::from_rgb(100, 140, 255)),
+                ] {
+                    let mut working = self.clips[index]
+                        .curves
+                        .as_ref()
+                        .map(|curves| match which {
+                            0 => curves.master.clone(),
+                            1 => curves.r.clone(),
+                            2 => curves.g.clone(),
+                            _ => curves.b.clone(),
+                        })
+                        .unwrap_or_else(|| vec![(0.0, 0.0), (1.0, 1.0)]);
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new(name).strong());
+                        if working != vec![(0.0, 0.0), (1.0, 1.0)]
+                            && ui
+                                .add_enabled(!clip_locked, egui::Button::new("Сбросить"))
+                                .clicked()
+                        {
+                            self.remember_edit();
+                            let curves = self.clips[index]
+                                .curves
+                                .get_or_insert_with(media::ColorCurves::default);
+                            match which {
+                                0 => curves.master = vec![(0.0, 0.0), (1.0, 1.0)],
+                                1 => curves.r = vec![(0.0, 0.0), (1.0, 1.0)],
+                                2 => curves.g = vec![(0.0, 0.0), (1.0, 1.0)],
+                                _ => curves.b = vec![(0.0, 0.0), (1.0, 1.0)],
+                            }
+                            self.seek_timeline();
+                        }
+                    });
+                    let changed = draw_curve_plot(ui, &mut working, color, !clip_locked);
+                    if changed {
+                        self.remember_edit_coalesced();
+                        let curves = self.clips[index]
+                            .curves
+                            .get_or_insert_with(media::ColorCurves::default);
+                        match which {
+                            0 => curves.master = working,
+                            1 => curves.r = working,
+                            2 => curves.g = working,
+                            _ => curves.b = working,
+                        }
+                        self.seek_timeline();
+                    }
+                }
+            });
         egui::CollapsingHeader::new(egui::RichText::new("Коррекция").strong())
             .default_open(true)
             .show(ui, |ui| {
