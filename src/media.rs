@@ -4284,11 +4284,11 @@ mod tests {
         assert_eq!(style.color, [255, 255, 255]);
         assert!((style.box_alpha - 0.45).abs() < 1e-6);
         assert!((style.y_pos - 0.78).abs() < 1e-6);
-        assert_eq!(style.align, TextAlign::Center);
+        assert_eq!(style.align, super::TextAlign::Center);
         assert_eq!(style.depth_layers, 0);
         assert!(!style.beat_sync);
         // Частичный JSON стиля: отсутствующие поля — дефолты.
-        let partial: TextStyle = serde_json::from_str(r#"{"depth_layers":3}"#).unwrap();
+        let partial: super::TextStyle = serde_json::from_str(r#"{"depth_layers":3}"#).unwrap();
         assert_eq!(partial.depth_layers, 3);
         assert!(partial.box_enabled);
         assert!((partial.y_pos - 0.78).abs() < 1e-6);
