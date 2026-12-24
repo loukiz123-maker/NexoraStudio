@@ -178,6 +178,15 @@ impl KadrixApp {
             self.clips[index].title_size = title_size as u32;
             self.seek_timeline();
         }
+        if self.clips[index].title.trim().is_empty() {
+            ui.label(
+                egui::RichText::new("Введите текст выше — появятся настройки стиля, объёма 2.5D и «Авто бит».")
+                    .size(12.0)
+                    .color(theme::TEXT_SECONDARY),
+            );
+        } else {
+            self.draw_text_style_controls(index, ui, clip_locked);
+        }
         if linked_counterpart(&self.clips, &self.clips[index], self.video_tracks).is_some() {
             ui.separator();
             ui.label(format!("{} Связанная пара видео/аудио: перемещение, триммы, разрезание, удаление и скорость применяются к обоим клипам.", icons::LINK));
@@ -203,6 +212,294 @@ impl KadrixApp {
                 .size(12.0)
                 .color(theme::TEXT_SECONDARY),
         );
+    }
+
+    /// Стиль титра выбранного клипа: цвет/позиция/выравнивание,
+    /// обводка, тень, подложка, анимации, 2.5D-объём и пульс по
+    /// битам. Правки — коалесцированный undo + seek, как у прочих
+    /// контролов клипа.
+    fn draw_text_style_controls(&mut self, index: usize, ui: &mut egui::Ui, clip_locked: bool) {
+        let mut style = self.clips[index].resolved_text_style().sanitized();
+        let mut changed = false;
+        ui.horizontal(|ui| {
+            ui.label("Цвет текста");
+            let mut color = style.color;
+            let picked = self.text_rgb_button(ui, &mut color);
+            if !clip_locked && picked {
+                style.color = color;
+                changed = true;
+            }
+        });
+        if ui
+            .add_enabled(
+                !clip_locked,
+                egui::Slider::new(&mut style.y_pos, 0.05..=0.95).text("По вертикали"),
+            )
+            .changed()
+        {
+            changed = true;
+        }
+        ui.horizontal(|ui| {
+            ui.label("Выравнивание");
+            let align_label = match style.align {
+                media::TextAlign::Left => "Слева",
+                media::TextAlign::Center => "По центру",
+                media::TextAlign::Right => "Справа",
+            };
+            egui::ComboBox::from_id_salt("text-align")
+                .selected_text(align_label)
+                .show_ui(ui, |ui| {
+                    for (value, label) in [
+                        (media::TextAlign::Left, "Слева"),
+                        (media::TextAlign::Center, "По центру"),
+                        (media::TextAlign::Right, "Справа"),
+                    ] {
+                        if ui.selectable_label(style.align == value, label).clicked() {
+                            style.align = value;
+                            changed = true;
+                        }
+                    }
+                });
+        });
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(
+                    !clip_locked,
+                    egui::Slider::new(&mut style.outline_width, 0.0..=20.0).text("Обводка"),
+                )
+                .changed()
+            {
+                changed = true;
+            }
+            if style.outline_width > 0.05 {
+                let mut color = style.outline_color;
+                let picked = self.text_rgb_button(ui, &mut color);
+                if !clip_locked && picked {
+                    style.outline_color = color;
+                    changed = true;
+                }
+            }
+        });
+        if ui
+            .add_enabled(!clip_locked, egui::Checkbox::new(&mut style.shadow, "Тень"))
+            .changed()
+        {
+            changed = true;
+        }
+        if style.shadow {
+            if ui
+                .add_enabled(
+                    !clip_locked,
+                    egui::Slider::new(&mut style.shadow_offset, 0.0..=24.0).text("Смещение тени"),
+                )
+                .changed()
+            {
+                changed = true;
+            }
+            if ui
+                .add_enabled(
+                    !clip_locked,
+                    egui::Slider::new(&mut style.shadow_alpha, 0.0..=1.0).text("Прозрачность тени"),
+                )
+                .changed()
+            {
+                changed = true;
+            }
+        }
+        if ui
+            .add_enabled(!clip_locked, egui::Checkbox::new(&mut style.box_enabled, "Подложка"))
+            .changed()
+        {
+            changed = true;
+        }
+        if style.box_enabled {
+            if ui
+                .add_enabled(
+                    !clip_locked,
+                    egui::Slider::new(&mut style.box_alpha, 0.0..=1.0).text("Плотность подложки"),
+                )
+                .changed()
+            {
+                changed = true;
+            }
+            if ui
+                .add_enabled(
+                    !clip_locked,
+                    egui::Slider::new(&mut style.box_border, 0.0..=32.0).text("Поля подложки"),
+                )
+                .changed()
+            {
+                changed = true;
+            }
+        }
+        ui.horizontal(|ui| {
+            ui.label("Появление");
+            let in_label = match style.in_anim {
+                media::TextInAnim::None => "Нет",
+                media::TextInAnim::Fade => "Затухание",
+                media::TextInAnim::Pop => "Поп («прыжок»)",
+                media::TextInAnim::Rise => "Подъём снизу",
+            };
+            egui::ComboBox::from_id_salt("text-in-anim")
+                .selected_text(in_label)
+                .show_ui(ui, |ui| {
+                    for (value, label) in [
+                        (media::TextInAnim::None, "Нет"),
+                        (media::TextInAnim::Fade, "Затухание"),
+                        (media::TextInAnim::Pop, "Поп («прыжок»)"),
+                        (media::TextInAnim::Rise, "Подъём снизу"),
+                    ] {
+                        if ui.selectable_label(style.in_anim == value, label).clicked() {
+                            style.in_anim = value;
+                            changed = true;
+                        }
+                    }
+                });
+            ui.label("Уход");
+            egui::ComboBox::from_id_salt("text-out-anim")
+                .selected_text(match style.out_anim {
+                    media::TextOutAnim::None => "Нет",
+                    media::TextOutAnim::Fade => "Затухание",
+                })
+                .show_ui(ui, |ui| {
+                    for (value, label) in [
+                        (media::TextOutAnim::None, "Нет"),
+                        (media::TextOutAnim::Fade, "Затухание"),
+                    ] {
+                        if ui.selectable_label(style.out_anim == value, label).clicked() {
+                            style.out_anim = value;
+                            changed = true;
+                        }
+                    }
+                });
+        });
+        if style.in_anim != media::TextInAnim::None || style.out_anim != media::TextOutAnim::None {
+            if ui
+                .add_enabled(
+                    !clip_locked,
+                    egui::Slider::new(&mut style.anim_duration, 0.1..=2.0).text("Длительность анимации, с"),
+                )
+                .changed()
+            {
+                changed = true;
+            }
+        }
+        let mut depth = style.depth_layers as f32;
+        if ui
+            .add_enabled(
+                !clip_locked,
+                egui::Slider::new(&mut depth, 0.0..=12.0).text("Объём 2.5D: слои экструзии"),
+            )
+            .changed()
+        {
+            style.depth_layers = depth.round() as u32;
+            changed = true;
+        }
+        if style.depth_layers > 0 {
+            if ui
+                .add_enabled(
+                    !clip_locked,
+                    egui::Slider::new(&mut style.depth_step, 0.0..=6.0)
+                        .text("Шаг экструзии, px"),
+                )
+                .changed()
+            {
+                changed = true;
+            }
+            if ui
+                .add_enabled(
+                    !clip_locked,
+                    egui::Slider::new(&mut style.depth_angle, 0.0..=360.0)
+                        .text("Направление объёма, °"),
+                )
+                .changed()
+            {
+                changed = true;
+            }
+        }
+        if ui
+            .add_enabled(
+                !clip_locked,
+                egui::Checkbox::new(&mut style.beat_sync, "Пульс по биту («Авто бит»)"),
+            )
+            .changed()
+        {
+            changed = true;
+        }
+        if style.beat_sync {
+            if ui
+                .add_enabled(
+                    !clip_locked,
+                    egui::Slider::new(&mut style.beat_strength, 0.0..=0.6).text("Сила пульса"),
+                )
+                .changed()
+            {
+                changed = true;
+            }
+            let clip_key = {
+                let clip = &self.clips[index];
+                (
+                    clip.media_id,
+                    (clip.source_in * 100.0).round() as i64,
+                    (clip.duration * 100.0).round() as i64,
+                    (clip.speed * 100.0).round() as i64,
+                )
+            };
+            match self.beat_cache.get(&clip_key) {
+                Some(beats) => {
+                    let tempo = media::beat_tempo_bpm(beats)
+                        .map(|bpm| format!(" · ≈{bpm:.0} BPM"))
+                        .unwrap_or_default();
+                    ui.label(
+                        egui::RichText::new(format!("Битов найдено: {}{tempo}", beats.len()))
+                            .size(12.0)
+                            .color(theme::TEXT_SECONDARY),
+                    );
+                }
+                None => {
+                    ui.label(
+                        egui::RichText::new("Биты ещё не проанализированы для этого диапазона.")
+                            .size(12.0)
+                            .color(theme::TEXT_SECONDARY),
+                    );
+                }
+            }
+            if !clip_locked && ui.button("Найти биты клипа").clicked() {
+                let beats = {
+                    let clip = self.clips[index].clone();
+                    self.clip_beats_for(&clip)
+                };
+                self.status = if beats.is_empty() {
+                    "Авто бит: биты не найдены (нет звука или ровный тон).".into()
+                } else {
+                    let tempo = media::beat_tempo_bpm(&beats)
+                        .map(|bpm| format!(" · ≈{bpm:.0} BPM"))
+                        .unwrap_or_default();
+                    format!("Авто бит: найдено битов {}{tempo}.", beats.len())
+                };
+            }
+        }
+        if changed {
+            self.remember_edit_coalesced();
+            self.clips[index].text_style = Some(style);
+            self.seek_timeline();
+        }
+    }
+
+    /// Кнопка выбора цвета текста (u8[3] <-> egui sRGB).
+    fn text_rgb_button(&self, ui: &mut egui::Ui, value: &mut [u8; 3]) -> bool {
+        let mut rgb = [
+            value[0] as f32 / 255.0,
+            value[1] as f32 / 255.0,
+            value[2] as f32 / 255.0,
+        ];
+        let changed = ui
+            .add(egui::color_picker::color_edit_button_srgb(ui, &mut rgb))
+            .changed();
+        if changed {
+            *value = rgb.map(|channel| (channel.clamp(0.0, 1.0) * 255.0).round() as u8);
+        }
+        changed
     }
 
     fn clip_slider<F, G>(

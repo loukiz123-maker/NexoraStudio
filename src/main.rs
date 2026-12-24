@@ -599,6 +599,7 @@ fn added_media_clips(
         gain: [0.0; 3],
         title: String::new(),
         title_size: 64,
+        text_style: None,
         transition_in: false,
         transition_kind: None,
         transition_duration: 0.5,
@@ -2149,6 +2150,9 @@ struct KadrixApp {
     next_segment_boundary: f64,
     next_playback_generation: u64,
     audio_engine: audio_engine::AudioEngine,
+    /// Кэш битов «Авто бит» по (media_id, source_in, duration, speed)
+    /// в сотых секунды: анализ клипа — только один раз за сессию.
+    beat_cache: std::collections::HashMap<(u64, i64, i64, i64), Vec<f64>>,
     audio_log: std::collections::VecDeque<String>,
     audio_graph_signature: Vec<(u64, u32, u32)>,
     audio_restart_requested: bool,
@@ -2526,6 +2530,7 @@ impl Default for KadrixApp {
             next_segment_boundary: 0.0,
             next_playback_generation: 0,
             audio_engine: audio_engine::AudioEngine::new(),
+            beat_cache: std::collections::HashMap::new(),
             audio_log: std::collections::VecDeque::new(),
             audio_graph_signature: Vec::new(),
             audio_restart_requested: false,
@@ -5515,6 +5520,7 @@ impl KadrixApp {
                 gain: [0.0; 3],
                 title: String::new(),
                 title_size: 64,
+                text_style: None,
                 transition_in: false,
                 transition_kind: None,
                 transition_duration: 0.5,
@@ -5538,6 +5544,7 @@ impl KadrixApp {
                     elapsed: 0.0,
                     blend_in: None,
                     blend_out: None,
+                    text_beats: Vec::new(),
                 }],
                 duration,
                 PreviewTarget::Source,
@@ -7325,6 +7332,33 @@ impl KadrixApp {
         (video_ids, audio_ids, audio_volumes)
     }
 
+    /// Биты клипа для «Авто бит»: из кэша сессии или одноразовый
+    /// потоковый анализ его аудио (0.2–180 с моно 8 кГц). Возвращает
+    /// времена в локальной шкале таймлайна клипа.
+    fn clip_beats_for(&mut self, clip: &Clip) -> Vec<f64> {
+        let key = (
+            clip.media_id,
+            (clip.source_in * 100.0).round() as i64,
+            (clip.duration * 100.0).round() as i64,
+            (clip.speed * 100.0).round() as i64,
+        );
+        if let Some(beats) = self.beat_cache.get(&key) {
+            return beats.clone();
+        }
+        let beats = match self.media.iter().find(|asset| asset.id == clip.media_id) {
+            Some(asset) => {
+                let speed = clip.speed.clamp(0.25, 4.0);
+                media::detect_beats(&asset.path, clip.source_in, clip.duration * speed)
+                    .into_iter()
+                    .map(|beat| beat / speed)
+                    .collect()
+            }
+            None => Vec::new(),
+        };
+        self.beat_cache.insert(key, beats.clone());
+        beats
+    }
+
     fn video_layers_for_range(
         &self,
         seg_start: f64,
@@ -7413,7 +7447,15 @@ impl KadrixApp {
                 elapsed: seg_start - clip.start,
                 blend_in,
                 blend_out,
+                text_beats: Vec::new(),
             });
+        }
+        for layer in &mut layers {
+            if !layer.clip.title.trim().is_empty()
+                && layer.clip.resolved_text_style().beat_sync
+            {
+                layer.text_beats = self.clip_beats_for(&layer.clip);
+            }
         }
         layers.sort_by(|a, b| {
             a.clip
@@ -9014,6 +9056,7 @@ mod project_tests {
             gain: [0.0; 3],
             title: String::new(),
             title_size: 64,
+            text_style: None,
             transition_in: false,
             transition_kind: None,
             transition_duration: 0.5,
@@ -9094,6 +9137,7 @@ mod project_tests {
             gain: [0.0; 3],
             title: String::new(),
             title_size: 64,
+            text_style: None,
             transition_in: true,
             transition_kind: None,
             transition_duration: 0.75,
@@ -9478,6 +9522,7 @@ mod project_tests {
             gain: [0.0; 3],
             title: String::new(),
             title_size: 64,
+            text_style: None,
             transition_in: false,
             transition_kind: None,
             transition_duration: 0.0,
@@ -9527,6 +9572,7 @@ mod project_tests {
             gain: [0.0; 3],
             title: String::new(),
             title_size: 64,
+            text_style: None,
             transition_in: false,
             transition_kind: None,
             transition_duration: 0.0,
@@ -9616,6 +9662,7 @@ mod project_tests {
             gain: [0.0; 3],
             title: String::new(),
             title_size: 64,
+            text_style: None,
             transition_in: false,
             transition_kind: None,
             transition_duration: 0.5,
@@ -9705,6 +9752,7 @@ mod project_tests {
             gain: [0.0; 3],
             title: String::new(),
             title_size: 64,
+            text_style: None,
             transition_in: false,
             transition_kind: None,
             transition_duration: 0.5,
@@ -11559,6 +11607,7 @@ mod project_tests {
             gain: [0.0; 3],
             title: String::new(),
             title_size: 64,
+            text_style: None,
             transition_in: false,
             transition_kind: None,
             transition_duration: 0.5,

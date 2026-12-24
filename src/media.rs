@@ -352,6 +352,181 @@ pub struct ClipTransition {
     pub duration: f64,
 }
 
+/// Горизонтальное выравнивание титра в кадре.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextAlign {
+    Left,
+    #[default]
+    Center,
+    Right,
+}
+
+/// Анимация появления текста: локальное время клипа, секунды.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextInAnim {
+    #[default]
+    None,
+    Fade,
+    /// «Поп»: масштаб с overshoot (easeOutBack), как в AE-пресетах.
+    Pop,
+    /// Подъём снизу с затуханием (easeOutCubic).
+    Rise,
+}
+
+/// Анимация ухода текста.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextOutAnim {
+    #[default]
+    None,
+    Fade,
+}
+
+fn text_default_white() -> [u8; 3] {
+    [255, 255, 255]
+}
+fn text_default_black() -> [u8; 3] {
+    [0, 0, 0]
+}
+fn text_default_true() -> bool {
+    true
+}
+fn text_default_shadow_offset() -> f32 {
+    6.0
+}
+fn text_default_shadow_alpha() -> f32 {
+    0.5
+}
+fn text_default_box_alpha() -> f32 {
+    0.45
+}
+fn text_default_box_border() -> f32 {
+    12.0
+}
+fn text_default_y_pos() -> f32 {
+    0.78
+}
+fn text_default_anim_duration() -> f32 {
+    0.5
+}
+fn text_default_depth_step() -> f32 {
+    2.0
+}
+fn text_default_depth_angle() -> f32 {
+    45.0
+}
+fn text_default_beat_strength() -> f32 {
+    0.25
+}
+
+/// Стиль текстового титра клипа в духе AE: цвет/обводка/тень/подложка,
+/// выравнивание и позиция, анимации входа-выхода, 2.5D-объём
+/// (экструзия слоями по диагонали) и пульс по битам («Авто бит»).
+/// Пиксельные величины — в единицах эталона 360p, как `title_size`:
+/// на канвасе другой высоты умножаются на h/360 и не меняют смысла
+/// старых проектов. `Default` — прежний вид титра (белый на тёмной
+/// подложке), поэтому проекты без стиля выглядят как раньше.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TextStyle {
+    #[serde(default = "text_default_white")]
+    pub color: [u8; 3],
+    #[serde(default)]
+    pub outline_width: f32,
+    #[serde(default = "text_default_black")]
+    pub outline_color: [u8; 3],
+    #[serde(default)]
+    pub shadow: bool,
+    #[serde(default = "text_default_shadow_offset")]
+    pub shadow_offset: f32,
+    #[serde(default = "text_default_shadow_alpha")]
+    pub shadow_alpha: f32,
+    #[serde(default = "text_default_black")]
+    pub shadow_color: [u8; 3],
+    #[serde(default = "text_default_true")]
+    pub box_enabled: bool,
+    #[serde(default = "text_default_box_alpha")]
+    pub box_alpha: f32,
+    #[serde(default = "text_default_box_border")]
+    pub box_border: f32,
+    #[serde(default = "text_default_black")]
+    pub box_color: [u8; 3],
+    #[serde(default)]
+    pub align: TextAlign,
+    #[serde(default = "text_default_y_pos")]
+    pub y_pos: f32,
+    #[serde(default)]
+    pub in_anim: TextInAnim,
+    #[serde(default)]
+    pub out_anim: TextOutAnim,
+    #[serde(default = "text_default_anim_duration")]
+    pub anim_duration: f32,
+    /// Слоёв экструзии 2.5D-объёма (0 — плоский текст, максимум 12).
+    #[serde(default)]
+    pub depth_layers: u32,
+    #[serde(default = "text_default_depth_step")]
+    pub depth_step: f32,
+    /// Направление экструзии, градусы (45 — вниз-вправо).
+    #[serde(default = "text_default_depth_angle")]
+    pub depth_angle: f32,
+    /// Пульс размера по битам аудио клипа («Авто бит»).
+    #[serde(default)]
+    pub beat_sync: bool,
+    #[serde(default = "text_default_beat_strength")]
+    pub beat_strength: f32,
+}
+
+impl Default for TextStyle {
+    fn default() -> Self {
+        Self {
+            color: text_default_white(),
+            outline_width: 0.0,
+            outline_color: text_default_black(),
+            shadow: false,
+            shadow_offset: text_default_shadow_offset(),
+            shadow_alpha: text_default_shadow_alpha(),
+            shadow_color: text_default_black(),
+            box_enabled: true,
+            box_alpha: text_default_box_alpha(),
+            box_border: text_default_box_border(),
+            box_color: text_default_black(),
+            align: TextAlign::Center,
+            y_pos: text_default_y_pos(),
+            in_anim: TextInAnim::None,
+            out_anim: TextOutAnim::None,
+            anim_duration: text_default_anim_duration(),
+            depth_layers: 0,
+            depth_step: text_default_depth_step(),
+            depth_angle: text_default_depth_angle(),
+            beat_sync: false,
+            beat_strength: text_default_beat_strength(),
+        }
+    }
+}
+
+impl TextStyle {
+    /// Кламп всех числовых полей в допустимые диапазоны (значения из
+    /// повреждённых/ручных правок JSON не ломают фильтр-граф).
+    pub fn sanitized(&self) -> TextStyle {
+        let finite = |value: f32, fallback: f32| if value.is_finite() { value } else { fallback };
+        TextStyle {
+            outline_width: finite(self.outline_width, 0.0).clamp(0.0, 32.0),
+            shadow_offset: finite(self.shadow_offset, 6.0).clamp(0.0, 48.0),
+            shadow_alpha: finite(self.shadow_alpha, 0.5).clamp(0.0, 1.0),
+            box_alpha: finite(self.box_alpha, 0.45).clamp(0.0, 1.0),
+            box_border: finite(self.box_border, 12.0).clamp(0.0, 64.0),
+            y_pos: finite(self.y_pos, 0.78).clamp(0.0, 1.0),
+            anim_duration: finite(self.anim_duration, 0.5).clamp(0.1, 2.0),
+            depth_layers: self.depth_layers.min(12),
+            depth_step: finite(self.depth_step, 2.0).clamp(0.0, 12.0),
+            depth_angle: finite(self.depth_angle, 45.0),
+            beat_strength: finite(self.beat_strength, 0.25).clamp(0.0, 0.6),
+            ..*self
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Clip {
     pub id: u64,
@@ -387,6 +562,9 @@ pub struct Clip {
     pub opacity: f64,
     pub title: String,
     pub title_size: u32,
+    /// Стиль титра; `None` — прежний вид по умолчанию (`TextStyle::default`).
+    #[serde(default)]
+    pub text_style: Option<TextStyle>,
     #[serde(default)]
     pub transition_in: bool,
     #[serde(default = "default_transition_duration")]
@@ -608,6 +786,333 @@ pub fn title_fontsize_px(title_size: u32, canvas_height: u32) -> u32 {
     scaled.round().clamp(1.0, 4096.0) as u32
 }
 
+/// Префикс шрифта для drawtext: первый существующий системный шрифт
+/// (общий для всех путей вывода — превью, воспроизведение, экспорт).
+pub fn title_font_prefix() -> String {
+    [
+        "/usr/share/fonts/TTF/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+        "/usr/share/fonts/TTF/NotoSans-Regular.ttf",
+    ]
+    .iter()
+    .find(|candidate| Path::new(candidate).exists())
+    .map(|font| format!("fontfile='{font}':"))
+    .unwrap_or_default()
+}
+
+fn text_hex(color: [u8; 3]) -> String {
+    format!("0x{:02X}{:02X}{:02X}", color[0], color[1], color[2])
+}
+
+fn text_darken(color: [u8; 3], factor: f32) -> [u8; 3] {
+    color.map(|channel| (channel as f32 * factor).round().clamp(0.0, 255.0) as u8)
+}
+
+/// Выражение пульса по битам для множителя размера: регулярная сетка
+/// битов схлопывается в одно периодическое `exp(-7*mod(...))` (дёшево
+/// на каждый кадр), нерегулярные биты — в сумму затухающих импульсов
+/// (кап 96 термов). `tt` — локальное время клипа в выражении.
+pub fn beat_pulse_expr(beats: &[f64], tt: &str) -> Option<String> {
+    if beats.len() >= 4 {
+        let mut intervals: Vec<f64> = beats
+            .windows(2)
+            .map(|pair| pair[1] - pair[0])
+            .filter(|value| *value > 0.05)
+            .collect();
+        intervals.sort_by(|a, b| a.total_cmp(b));
+        if !intervals.is_empty() {
+            let median = intervals[intervals.len() / 2];
+            let consistent = intervals
+                .iter()
+                .filter(|value| (*value - median).abs() <= median * 0.3)
+                .count() as f64
+                / intervals.len() as f64
+                >= 0.7;
+            if (0.2..=2.5).contains(&median) && consistent {
+                let phase = beats[0];
+                return Some(format!(
+                    "exp(-7*if(lt({tt},{phase:.3}),99,mod({tt}-{phase:.3},{median:.3})))"
+                ));
+            }
+        }
+    }
+    if beats.is_empty() {
+        return None;
+    }
+    let terms: Vec<String> = beats
+        .iter()
+        .take(96)
+        .map(|beat| format!("if(lt({tt},{beat:.3}),0,exp(-7*({tt}-{beat:.3})))"))
+        .collect();
+    Some(format!("min(1.5,{})", terms.join("+")))
+}
+
+/// Темп по сетке битов, BPM по медианному интервалу.
+pub fn beat_tempo_bpm(beats: &[f64]) -> Option<f64> {
+    let mut intervals: Vec<f64> = beats
+        .windows(2)
+        .map(|pair| pair[1] - pair[0])
+        .filter(|value| *value > 0.05 && value.is_finite())
+        .collect();
+    if intervals.len() < 2 {
+        return None;
+    }
+    intervals.sort_by(|a, b| a.total_cmp(b));
+    let median = intervals[intervals.len() / 2];
+    if median > 0.05 { Some(60.0 / median) } else { None }
+}
+
+/// Полная цепочка drawtext-фильтров титра клипа (стиль, 2.5D-объём,
+/// анимации, пульс по битам) — единственная реализация для превью,
+/// воспроизведения и экспорта, поэтому все пути вывода совпадают
+/// по построению. `t_offset` — сколько секунд локального времени
+/// клипа уже прошло на старте сегмента (handle-расширения дают
+/// отрицательный сдвиг). `beats` — биты в локальном времени клипа.
+pub fn title_chain(
+    escaped_textfile: &str,
+    font_prefix: &str,
+    clip: &Clip,
+    canvas_h: u32,
+    t_offset: f64,
+    beats: &[f64],
+) -> String {
+    if clip.title.trim().is_empty() {
+        return String::new();
+    }
+    let style = clip.resolved_text_style().sanitized();
+    let k = canvas_h.max(1) as f32 / FRAME_HEIGHT as f32;
+    let base_fs = title_fontsize_px(clip.title_size, canvas_h) as f64;
+    let tt = if t_offset.abs() < 0.0001 {
+        "t".to_owned()
+    } else {
+        format!("(t+{t_offset:.4})")
+    };
+    let mut fs_terms: Vec<String> = vec![format!("{base_fs:.1}")];
+    if style.in_anim == TextInAnim::Pop {
+        let x = format!("clip({tt}/{:.4},0,1)", style.anim_duration);
+        fs_terms.push(format!(
+            "max(0.05,1+2.70158*pow({x}-1,3)+1.70158*pow({x}-1,2))"
+        ));
+    }
+    if style.beat_sync && !beats.is_empty() {
+        if let Some(pulse) = beat_pulse_expr(beats, &tt) {
+            fs_terms.push(format!("(1+{:.3}*({pulse}))", style.beat_strength));
+        }
+    }
+    let fontsize = if fs_terms.len() == 1 {
+        fs_terms[0].clone()
+    } else {
+        format!("'{}'", fs_terms.join("*"))
+    };
+    let mut alpha_terms: Vec<String> = Vec::new();
+    match style.in_anim {
+        TextInAnim::Fade => {
+            alpha_terms.push(format!("clip({tt}/{:.4},0,1)", style.anim_duration));
+        }
+        TextInAnim::Pop => {
+            alpha_terms.push(format!(
+                "clip({tt}/{:.4},0,1)",
+                style.anim_duration * 0.6
+            ));
+        }
+        TextInAnim::None | TextInAnim::Rise => {}
+    }
+    if style.out_anim == TextOutAnim::Fade && clip.duration > 0.05 {
+        alpha_terms.push(format!(
+            "clip(({:.4}-{tt})/{:.4},0,1)",
+            clip.duration, style.anim_duration
+        ));
+    }
+    let alpha_opt = if alpha_terms.is_empty() {
+        String::new()
+    } else {
+        format!(":alpha='{}'", alpha_terms.join("*"))
+    };
+    let pad = 14.0 * k;
+    let x_base = match style.align {
+        TextAlign::Left => format!("{pad:.1}"),
+        TextAlign::Center => "(w-text_w)/2".to_owned(),
+        TextAlign::Right => format!("w-text_w-{pad:.1}"),
+    };
+    let y_base = if style.in_anim == TextInAnim::Rise {
+        let x = format!("clip({tt}/{:.4},0,1)", style.anim_duration);
+        format!(
+            "h*{:.4}-(1-(1-pow(1-{x},3)))*{:.1}",
+            style.y_pos,
+            base_fs * 1.5
+        )
+    } else {
+        format!("h*{:.4}", style.y_pos)
+    };
+    let draw = |color: String, dx: f32, dy: f32, extra: &str| -> String {
+        let x = if dx.abs() < 0.01 {
+            x_base.clone()
+        } else {
+            format!("({x_base}+{dx:.1})")
+        };
+        let y = if dy.abs() < 0.01 {
+            y_base.clone()
+        } else {
+            format!("({y_base}+{dy:.1})")
+        };
+        format!(
+            ",drawtext={font_prefix}textfile='{escaped_textfile}':fontcolor={color}:fontsize={fontsize}{alpha_opt}:x={x}:y={y}{extra}:expansion=none"
+        )
+    };
+    let mut chain = String::new();
+    if style.shadow {
+        let offset = style.shadow_offset * k;
+        chain.push_str(&draw(
+            format!("{}@{:.3}", text_hex(style.shadow_color), style.shadow_alpha),
+            offset,
+            offset,
+            "",
+        ));
+    }
+    let (sin, cos) = style.depth_angle.to_radians().sin_cos();
+    for layer in (1..=style.depth_layers).rev() {
+        let depth = layer as f32;
+        let dx = cos * style.depth_step * k * depth;
+        let dy = sin * style.depth_step * k * depth;
+        let shade = (1.0 - 0.055 * depth).clamp(0.3, 1.0);
+        chain.push_str(&draw(text_hex(text_darken(style.color, shade)), dx, dy, ""));
+    }
+    let mut extra = String::new();
+    if style.outline_width > 0.05 {
+        extra.push_str(&format!(
+            ":borderw={:.1}:bordercolor={}",
+            style.outline_width * k,
+            text_hex(style.outline_color)
+        ));
+    }
+    if style.box_enabled {
+        extra.push_str(&format!(
+            ":box=1:boxcolor={}@{:.3}:boxborderw={:.1}",
+            text_hex(style.box_color),
+            style.box_alpha,
+            style.box_border * k
+        ));
+    }
+    chain.push_str(&draw(text_hex(style.color), 0.0, 0.0, &extra));
+    chain
+}
+
+/// Биты клипа в локальном времени таймлайна (исходные времена
+/// анализа делятся на скорость): пусто, когда стиль не просит
+/// пульс или аудио недоступно. Экспортный путь: вызывается в
+/// воркере рендера, анализ одного клипа — доли секунды.
+pub fn clip_beats_local(clip: &Clip, source_path: &Path) -> Vec<f64> {
+    if !clip.resolved_text_style().beat_sync {
+        return Vec::new();
+    }
+    let speed = clip.speed.clamp(0.25, 4.0);
+    detect_beats(source_path, clip.source_in, clip.duration * speed)
+        .into_iter()
+        .map(|beat| beat / speed)
+        .collect()
+}
+
+/// Потоковый детектор битов («Авто бит»): декодирует аудио в моно
+/// 8 кГц одним проходом (память — только огибающая энергии по
+/// 10-мс хопам, анализ ограничен 180 с), пики новизны энергии —
+/// кандидаты в биты с минимальным интервалом 180 мс. Возвращает
+/// времена в секундах от начала анализируемого окна; биты молчащего
+/// или отсутствующего аудио — пустой вектор.
+pub fn detect_beats(path: &Path, from: f64, dur: f64) -> Vec<f64> {
+    use std::io::Read;
+    let from = from.max(0.0);
+    let dur = dur.clamp(0.2, 180.0);
+    let mut child = match Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-ss",
+            &format!("{from:.3}"),
+            "-i",
+            &path.to_string_lossy(),
+            "-t",
+            &format!("{dur:.3}"),
+            "-vn",
+            "-ac",
+            "1",
+            "-ar",
+            "8000",
+            "-f",
+            "s16le",
+            "-",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(_) => return Vec::new(),
+    };
+    let mut pcm: Vec<u8> = Vec::new();
+    if let Some(mut stdout) = child.stdout.take() {
+        let _ = stdout.by_ref().take(4_000_000).read_to_end(&mut pcm);
+    }
+    let _ = child.wait();
+    const HOP: usize = 80; // 10 мс при 8 кГц
+    let samples: Vec<i16> = pcm
+        .chunks_exact(2)
+        .map(|pair| i16::from_le_bytes([pair[0], pair[1]]))
+        .collect();
+    if samples.len() < HOP * 30 {
+        return Vec::new();
+    }
+    let mut energies: Vec<f64> = Vec::with_capacity(samples.len() / HOP);
+    for hop in samples.chunks(HOP) {
+        let energy: f64 = hop
+            .iter()
+            .map(|sample| {
+                let value = *sample as f64 / 32768.0;
+                value * value
+            })
+            .sum::<f64>()
+            / hop.len().max(1) as f64;
+        energies.push(energy);
+    }
+    let mut sorted = energies.clone();
+    sorted.sort_by(|a, b| a.total_cmp(b));
+    let median_energy = sorted[sorted.len() / 2];
+    let mut novelty: Vec<f64> = vec![0.0; energies.len()];
+    for index in 1..energies.len() {
+        novelty[index] = (energies[index] - energies[index - 1]).max(0.0);
+    }
+    for index in 1..novelty.len().saturating_sub(1) {
+        novelty[index] = (novelty[index - 1] + novelty[index] * 2.0 + novelty[index + 1]) / 4.0;
+    }
+    let max_novelty = novelty.iter().copied().fold(0.0_f64, f64::max);
+    if max_novelty <= 0.0 {
+        return Vec::new();
+    }
+    let threshold = max_novelty * 0.35;
+    let mut beats: Vec<f64> = Vec::new();
+    let mut last_hop = -100_000_i64;
+    for index in 1..novelty.len().saturating_sub(1) {
+        if novelty[index] <= threshold
+            || novelty[index] < novelty[index - 1]
+            || novelty[index] < novelty[index + 1]
+            || energies[index] <= median_energy * 3.0
+        {
+            continue;
+        }
+        let hop_index = index as i64;
+        if hop_index - last_hop < 18 {
+            continue;
+        }
+        last_hop = hop_index;
+        beats.push(index as f64 * 0.01);
+        if beats.len() >= 1024 {
+            break;
+        }
+    }
+    beats
+}
+
 /// Рабочий размер канваса превью: вписывает пропорции проекта в монитор
 /// (физические пиксели), но не превышает разрешение проекта. Без
 /// известного монитора — коробка 640x360.
@@ -659,6 +1164,11 @@ fn default_speed() -> f64 {
 
 impl Clip {
     /// Запрошенный переход этого клипа (он является правым клипом стыка).
+    /// Эффективный стиль титра: сохранённый или дефолтный прежний вид.
+    pub fn resolved_text_style(&self) -> TextStyle {
+        self.text_style.unwrap_or_default()
+    }
+
     pub fn transition(&self) -> Option<ClipTransition> {
         if self.transition_in {
             Some(ClipTransition {
@@ -754,6 +1264,9 @@ pub struct PreviewLayer {
     pub blend_in: Option<LayerBlend>,
     /// Слой — исходящий партнёр перехода (левый клип стыка).
     pub blend_out: Option<LayerBlend>,
+    /// Биты аудио клипа в локальном времени таймлайна — для пульса
+    /// текста («Авто бит»); пусто, когда стиль без beat_sync.
+    pub text_beats: Vec<f64>,
 }
 
 pub struct FrameRequest {
@@ -1689,16 +2202,7 @@ pub fn compose_preview_frame(
                 .map_err(|error| format!("не удалось создать файл титра предпросмотра: {error}"))?;
             temp_files.0.push(title_path.clone());
             let path = escape_filter_path(&title_path.to_string_lossy());
-            let font = [
-                "/usr/share/fonts/TTF/DejaVuSans.ttf",
-                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-                "/usr/share/fonts/noto/NotoSans-Regular.ttf",
-            ]
-            .iter()
-            .find(|candidate| Path::new(candidate).exists())
-            .map(|font| format!("fontfile='{font}':"))
-            .unwrap_or_default();
-            format!(",drawtext={font}textfile='{path}':fontcolor=white:fontsize={}:x=(w-text_w)/2:y=h*0.78:box=1:boxcolor=black@0.45:boxborderw=12:expansion=none", title_fontsize_px(layer.clip.title_size, canvas_h))
+            title_chain(&path, &title_font_prefix(), &layer.clip, canvas_h, layer.elapsed, &layer.text_beats)
         };
         let layer_label = format!("preview_layer{index}");
         let composite_label = format!("preview_composite{index}");
@@ -1868,9 +2372,7 @@ pub fn start_playback_decoder(
                 if std::fs::write(&title_path, layer.clip.title.as_bytes()).is_err() { return; }
                 temp_files.0.push(title_path.clone());
                 let path = escape_filter_path(&title_path.to_string_lossy());
-                let font = ["/usr/share/fonts/TTF/DejaVuSans.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/noto/NotoSans-Regular.ttf"]
-                    .iter().find(|candidate| Path::new(candidate).exists()).map(|font| format!("fontfile='{font}':")).unwrap_or_default();
-                format!(",drawtext={font}textfile='{path}':fontcolor=white:fontsize={}:x=(w-text_w)/2:y=h*0.78:box=1:boxcolor=black@0.45:boxborderw=12:expansion=none", title_fontsize_px(layer.clip.title_size, canvas_h))
+                title_chain(&path, &title_font_prefix(), &layer.clip, canvas_h, layer.elapsed, &layer.text_beats)
             };
             let opacity_filter = if layer.clip.opacity < 0.999 {
                 format!(
@@ -2252,6 +2754,7 @@ mod tests {
             gain: [0.0; 3],
             title: String::new(),
             title_size: 64,
+            text_style: None,
             transition_in: false,
             transition_kind: None,
             transition_duration: 0.5,
@@ -2425,6 +2928,7 @@ mod tests {
             gain: [0.0; 3],
             title: String::new(),
             title_size: 64,
+            text_style: None,
             transition_in: false,
             transition_kind: None,
             transition_duration: 0.0,
@@ -2649,6 +3153,7 @@ mod tests {
             gain: [0.0; 3],
             title: String::new(),
             title_size: 64,
+            text_style: None,
             transition_in: false,
             transition_kind: None,
             transition_duration: 0.0,
@@ -2904,6 +3409,7 @@ mod tests {
                 elapsed: 0.0,
                 blend_in: None,
                 blend_out: None,
+                text_beats: Vec::new(),
             };
         let pixel = |frame: &[u8], x: usize, y: usize| {
             let i = (y * 640 + x) * 4;
@@ -3126,6 +3632,7 @@ mod tests {
             gain: [0.0; 3],
             title: String::new(),
             title_size: 64,
+            text_style: None,
             transition_in: false,
             transition_kind: None,
             transition_duration: 0.5,
@@ -3141,6 +3648,7 @@ mod tests {
             elapsed: 0.0,
             blend_in: None,
             blend_out: None,
+            text_beats: Vec::new(),
         };
         let pixel = |frame: &[u8], x: usize, y: usize| {
             let i = (y * FRAME_WIDTH + x) * 4;
@@ -3264,6 +3772,7 @@ mod tests {
             gain: [0.02, 0.0, -0.03],
             title: "Проверка".to_owned(),
             title_size: 64,
+            text_style: None,
             transition_in: false,
             transition_kind: None,
             transition_duration: 0.0,
@@ -3303,6 +3812,7 @@ mod tests {
                 elapsed: 0.0,
                 blend_in: None,
                 blend_out: None,
+                text_beats: Vec::new(),
             }],
             FRAME_WIDTH as u32,
             FRAME_HEIGHT as u32,
@@ -3467,6 +3977,7 @@ mod tests {
             gain: [0.0; 3],
             title: String::new(),
             title_size: 64,
+            text_style: None,
             transition_in: false,
             transition_kind: None,
             transition_duration: 0.5,
@@ -3746,6 +4257,212 @@ mod tests {
         assert_eq!(super::format_db(2.0), "+6.0 dB");
         assert_eq!(super::format_gain_db(0.5), "\u{00d7}0.50 (-6.0 dB)");
         assert_eq!(super::format_gain_db(0.0), "\u{00d7}0.00 (-inf dB)");
+    }
+
+    #[test]
+    fn text_style_legacy_default_and_partial_roundtrip() {
+        let json = r#"{"id":1,"media_id":2,"track":0,"start":0.0,"source_in":0.0,"duration":2.0,"speed":1.0,"volume":1.0,"scale":1.0,"transform_x":0.0,"transform_y":0.0,"rotation":0.0,"brightness":0.0,"contrast":1.0,"saturation":1.0,"lift":[0.0,0.0,0.0],"gamma":[0.0,0.0,0.0],"gain":[0.0,0.0,0.0],"title":"Привет","title_size":64}"#;
+        let clip: Clip = serde_json::from_str(json).unwrap();
+        assert_eq!(clip.text_style, None);
+        let style = clip.resolved_text_style();
+        assert!(style.box_enabled);
+        assert_eq!(style.color, [255, 255, 255]);
+        assert!((style.box_alpha - 0.45).abs() < 1e-6);
+        assert!((style.y_pos - 0.78).abs() < 1e-6);
+        assert_eq!(style.align, TextAlign::Center);
+        assert_eq!(style.depth_layers, 0);
+        assert!(!style.beat_sync);
+        // Частичный JSON стиля: отсутствующие поля — дефолты.
+        let partial: TextStyle = serde_json::from_str(r#"{"depth_layers":3}"#).unwrap();
+        assert_eq!(partial.depth_layers, 3);
+        assert!(partial.box_enabled);
+        assert!((partial.y_pos - 0.78).abs() < 1e-6);
+        assert!((partial.anim_duration - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn title_chain_builds_layers_anims_and_beat_pulse() {
+        let mut clip = test_clip(1, 0, 0.0, 1);
+        clip.title = "Текст".to_owned();
+        clip.duration = 4.0;
+        // Прежний вид: один drawtext с подложкой, без выражений.
+        let plain = super::title_chain("t.txt", "", &clip, 360, 0.0, &[]);
+        assert_eq!(plain.matches(",drawtext=").count(), 1);
+        assert!(plain.contains("box=1"));
+        assert!(!plain.contains("alpha="));
+        // Полный стиль: тень + 3 слоя глубины + основной с обводкой,
+        // pop-анимация, fade на выходе, периодический пульс по битам.
+        let mut style = super::TextStyle::default();
+        style.depth_layers = 3;
+        style.shadow = true;
+        style.outline_width = 2.0;
+        style.in_anim = super::TextInAnim::Pop;
+        style.out_anim = super::TextOutAnim::Fade;
+        style.beat_sync = true;
+        clip.text_style = Some(style);
+        let beats = vec![0.5, 1.0, 1.5, 2.0];
+        let chain = super::title_chain("t.txt", "", &clip, 720, 0.0, &beats);
+        assert_eq!(chain.matches(",drawtext=").count(), 5, "{chain}");
+        assert!(chain.contains("borderw=4.0"), "{chain}");
+        assert!(chain.contains("pow("), "pop easing missing: {chain}");
+        assert!(chain.contains("mod("), "periodic beat pulse missing: {chain}");
+        assert!(chain.contains(":alpha='"), "fade alpha missing: {chain}");
+        // Без битов пульс вырождается в обычную цепочку без модификаторов размера с запятыми.
+        let no_beats = super::title_chain("t.txt", "", &clip, 720, 0.0, &[]);
+        assert!(!no_beats.contains("mod("), "{no_beats}");
+    }
+
+    #[test]
+    fn beat_pulse_expr_shapes_and_tempo() {
+        assert!(super::beat_pulse_expr(&[], "t").is_none());
+        let regular = super::beat_pulse_expr(&[0.5, 1.0, 1.5, 2.0], "t").unwrap();
+        assert!(regular.contains("mod("), "{regular}");
+        let irregular = super::beat_pulse_expr(&[0.1, 0.9, 2.3], "t").unwrap();
+        assert!(irregular.contains("if(lt(t,"), "{irregular}");
+        let bpm = super::beat_tempo_bpm(&[0.0, 0.5, 1.0, 1.5]).unwrap();
+        assert!((bpm - 120.0).abs() < 1e-9);
+        assert!(super::beat_tempo_bpm(&[1.0]).is_none());
+    }
+
+    #[test]
+    fn detect_beats_finds_pulse_train_and_silence_is_empty() {
+        use std::path::PathBuf;
+        let dir = std::env::temp_dir().join(format!("nexora-beats-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let pulses = dir.join("pulses.wav");
+        let status = std::process::Command::new("ffmpeg")
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "aevalsrc=exprs='0.9*sin(2*PI*180*t)*between(mod(t,0.5),0,0.05)':d=4:s=8000:c=mono",
+                &pulses.to_string_lossy(),
+            ])
+            .status();
+        let Ok(status) = status else {
+            eprintln!("::warning title=BEATTEST::ffmpeg unavailable, skipped");
+            return;
+        };
+        if !status.success() {
+            eprintln!("::warning title=BEATTEST::pulse generation failed, skipped");
+            return;
+        }
+        let beats = super::detect_beats(&pulses, 0.0, 4.0);
+        assert!(beats.len() >= 6, "expected >=6 beats, got {beats:?}");
+        let bpm = super::beat_tempo_bpm(&beats).expect("tempo from beats");
+        assert!((bpm - 120.0).abs() <= 15.0, "tempo {bpm}, beats {beats:?}");
+        let silence = dir.join("silence.wav");
+        let _ = std::process::Command::new("ffmpeg")
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "aevalsrc=exprs='0':d=2:s=8000:c=mono",
+                &silence.to_string_lossy(),
+            ])
+            .status();
+        assert!(super::detect_beats(&silence, 0.0, 2.0).is_empty());
+        let _ = std::fs::remove_file(&pulses);
+        let _ = std::fs::remove_file(&silence);
+        let missing = PathBuf::from("/tmp/nexora-no-such-audio-file.wav");
+        assert!(super::detect_beats(&missing, 0.0, 2.0).is_empty());
+    }
+
+    #[test]
+    fn synthetic_styled_title_export_renders_text_shadow_and_depth() {
+        use std::sync::atomic::AtomicBool;
+        use std::sync::{Arc, Mutex};
+        let dir =
+            std::env::temp_dir().join(format!("nexora-synth-title-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let red = dir.join("red.mp4");
+        let status = std::process::Command::new("ffmpeg")
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=0xFF0000:s=640x360:r=25:d=2",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                &red.to_string_lossy(),
+            ])
+            .status();
+        let Ok(status) = status else {
+            eprintln!("::warning title=TITLETEST::ffmpeg unavailable, skipped");
+            return;
+        };
+        assert!(status.success(), "lavfi red generation failed");
+        let media = vec![super::Media {
+            id: 1,
+            path: red.clone(),
+            duration: 2.0,
+            width: 640,
+            height: 360,
+            fps: 25.0,
+            has_video: true,
+            has_audio: false,
+            favorite: false,
+            is_image: false,
+        }];
+        let mut clip = test_clip(1, 0, 0.0, 1);
+        clip.duration = 2.0;
+        clip.title = "ТЕСТ".to_owned();
+        let mut style = super::TextStyle::default();
+        style.color = [255, 220, 0];
+        style.box_enabled = false;
+        style.shadow = true;
+        style.shadow_alpha = 0.6;
+        style.depth_layers = 3;
+        clip.text_style = Some(style);
+        let tracks = vec![super::TrackControl::default(), super::TrackControl::default()];
+        let out = dir.join("styled.mp4");
+        let rendered = super::render_mp4(
+            &[clip],
+            &media,
+            640,
+            360,
+            25,
+            1,
+            1,
+            &tracks,
+            1.0,
+            super::RenderProfile::Fast,
+            false,
+            &out,
+            Arc::new(Mutex::new(None)),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(|_| {}),
+        );
+        assert!(rendered.is_ok(), "render failed: {rendered:?}");
+        let frame = super::decode_frame(&out, 1.0).unwrap();
+        let mut yellow = 0_usize;
+        let mut dark_red = 0_usize;
+        for pixel in frame.chunks_exact(4) {
+            let (r, g, b) = (pixel[0], pixel[1], pixel[2]);
+            if r > 150 && g > 120 && b < 130 {
+                yellow += 1;
+            }
+            // Тень/глубина поверх красного фона затемняют его.
+            if (50..200).contains(&r) && g < 60 && b < 60 {
+                dark_red += 1;
+            }
+        }
+        assert!(yellow > 100, "yellow text pixels missing: {yellow}");
+        assert!(dark_red > 20, "shadow/depth shading pixels missing: {dark_red}");
     }
 }
 
@@ -4500,16 +5217,8 @@ pub fn render_mp4(
                 .map_err(|error| format!("не удалось создать файл титра: {error}"))?;
             temp_files.0.push(title_path.clone());
             let path = escape_filter_path(&title_path.to_string_lossy());
-            let font = [
-                "/usr/share/fonts/TTF/DejaVuSans.ttf",
-                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-                "/usr/share/fonts/noto/NotoSans-Regular.ttf",
-            ]
-            .iter()
-            .find(|candidate| Path::new(candidate).exists())
-            .map(|font| format!("fontfile='{font}':"))
-            .unwrap_or_default();
-            format!(",drawtext={font}textfile='{path}':fontcolor=white:fontsize={}:x=(w-text_w)/2:y=h*0.78:box=1:boxcolor=black@0.45:boxborderw=12:expansion=none", title_fontsize_px(clip.title_size, height))
+            let beats = clip_beats_local(clip, &asset.path);
+            title_chain(&path, &title_font_prefix(), clip, height, -ext_in, &beats)
         };
         let opacity = clip.opacity.clamp(0.0, 1.0);
         let video_tail = if opacity < 0.999 {
@@ -4732,16 +5441,8 @@ pub fn render_mp4(
                         .map_err(|error| format!("не удалось создать файл титра: {error}"))?;
                     temp_files.0.push(title_path.clone());
                     let path = escape_filter_path(&title_path.to_string_lossy());
-                    let font = [
-                        "/usr/share/fonts/TTF/DejaVuSans.ttf",
-                        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-                        "/usr/share/fonts/noto/NotoSans-Regular.ttf",
-                    ]
-                    .iter()
-                    .find(|candidate| Path::new(candidate).exists())
-                    .map(|font| format!("fontfile='{font}':"))
-                    .unwrap_or_default();
-                    format!(",drawtext={font}textfile='{path}':fontcolor=white:fontsize={}:x=(w-text_w)/2:y=h*0.78:box=1:boxcolor=black@0.45:boxborderw=12:expansion=none", title_fontsize_px(clip.title_size, height))
+                    let beats = clip_beats_local(clip, &asset.path);
+                    title_chain(&path, &title_font_prefix(), clip, height, clip.start - ext_start, &beats)
                 };
                 let opacity_filter = if clip.opacity < 0.999 {
                     format!(",colorchannelmixer=aa={:.4}", clip.opacity.clamp(0.0, 1.0))
