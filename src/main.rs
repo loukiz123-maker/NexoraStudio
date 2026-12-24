@@ -9458,15 +9458,15 @@ mod project_tests {
         insert_clips_at, link_group_issues, linked_counterpart, linked_delete_ids,
         linked_drag_candidate, linked_partner_lookup, looks_like_project_file, next_marker_number,
         overwrite_clips_range, parse_xdg_user_dirs, quantize_frame_time, read_project_document,
-        restore_missing_audio_partners, retimed_duration, retimed_pair_durations, roll_edit_at,
-        safe_zone_rect, shift_audio_tracks_for_video_insertion, shuttle_step_rate, slide_clip_by,
-        slip_clip_by, source_start_trim, split_clip_at, split_clip_with_linked,
-        timeline_lane_heights, timeline_lane_tops, timeline_thumbnail_bucket,
-        timeline_thumbnail_index, timeline_time_at_x, timeline_track_at_offset, timeline_x_at_time,
-        rgb_to_cbcr_offsets, trimmed_start_at, v1_clip_conflicts, vectorscope_bins, waveform_bins,
-        waveform_clip_uv, Clip, DragMode,
-        DragSnapshot, EditMode, KadrixApp, Media, MediaBin, PartnerLookup, ProjectDocument,
-        TimelineMarker, TrackControl, TrimTool, Workspace,
+        restore_missing_audio_partners, retimed_duration, retimed_pair_durations,
+        rgb_to_cbcr_offsets, roll_edit_at, safe_zone_rect, shift_audio_tracks_for_video_insertion,
+        shuttle_step_rate, slide_clip_by, slip_clip_by, source_start_trim, split_clip_at,
+        split_clip_with_linked, timeline_lane_heights, timeline_lane_tops,
+        timeline_thumbnail_bucket, timeline_thumbnail_index, timeline_time_at_x,
+        timeline_track_at_offset, timeline_x_at_time, trimmed_start_at, v1_clip_conflicts,
+        vectorscope_bins, waveform_bins, waveform_clip_uv, Clip, DragMode, DragSnapshot, EditMode,
+        KadrixApp, Media, MediaBin, PartnerLookup, ProjectDocument, TimelineMarker, TrackControl,
+        TrimTool, Workspace,
     };
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -12086,9 +12086,9 @@ mod project_tests {
         assert_eq!(rgb_to_cbcr_offsets(0, 255, 0), (-84, -106));
         let rgba: Vec<u8> = vec![
             128, 128, 128, 255, // серый → центр (64,64)
-            255, 0, 0, 255,     // красный → колонка 42, строка 127
-            0, 0, 255, 255,     // синий → колонка 127, строка 54
-            255, 255, 255, 0,   // прозрачный — игнор
+            255, 0, 0, 255, // красный → колонка 42, строка 127
+            0, 0, 255, 255, // синий → колонка 127, строка 54
+            255, 255, 255, 0, // прозрачный — игнор
         ];
         let size = 128usize;
         let bins = vectorscope_bins(&rgba, size);
