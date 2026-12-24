@@ -1497,6 +1497,10 @@ pub struct TransformKey {
     pub time: f64,
     pub x: f64,
     pub y: f64,
+    /// Ключевая прозрачность слоя (фаза 2 ключей): None — ключ
+    /// прозрачность не задаёт (действует базовый opacity клипа).
+    #[serde(default)]
+    pub opacity: Option<f64>,
 }
 
 /// Эффективная позиция клипа в локальное время `local_time` от его начала:
@@ -1524,6 +1528,40 @@ pub fn transform_position_at(clip: &Clip, local_time: f64) -> (f64, f64) {
     }
     let last = keys[keys.len() - 1];
     (last.x, last.y)
+}
+
+/// Эффективная прозрачность клипа в локальное время: без ключей с
+/// opacity — базовая; иначе линейная интерполяция между ключами с
+/// opacity, до первого/после последнего — удержание крайнего.
+pub fn opacity_at(clip: &Clip, local_time: f64) -> f64 {
+    let mut keys: Vec<&TransformKey> = clip
+        .transform_keys
+        .iter()
+        .filter(|key| key.opacity.is_some())
+        .collect();
+    if keys.is_empty() {
+        return clip.opacity.clamp(0.0, 1.0);
+    }
+    keys.sort_by(|a, b| a.time.total_cmp(&b.time));
+    let t = local_time.clamp(0.0, clip.duration.max(0.0));
+    let first = keys[0];
+    if t <= first.time {
+        return first.opacity.unwrap_or(clip.opacity).clamp(0.0, 1.0);
+    }
+    for pair in keys.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        if t <= b.time {
+            let span = (b.time - a.time).max(1e-9);
+            let fraction = ((t - a.time) / span).clamp(0.0, 1.0);
+            let av = a.opacity.unwrap_or(clip.opacity);
+            let bv = b.opacity.unwrap_or(clip.opacity);
+            return (av + (bv - av) * fraction).clamp(0.0, 1.0);
+        }
+    }
+    keys[keys.len() - 1]
+        .opacity
+        .unwrap_or(clip.opacity)
+        .clamp(0.0, 1.0)
 }
 
 /// Добавить ключ позиции или заменить существующий в пределах 0.01 с;
@@ -1568,6 +1606,7 @@ fn expand_transform_keyframe_clips(clip: &Clip) -> Vec<Clip> {
             continue;
         }
         let (x, y) = transform_position_at(clip, (t0 + t1) / 2.0);
+        let sub_opacity = opacity_at(clip, (t0 + t1) / 2.0);
         let mut sub = clip.clone();
         if !out.is_empty() {
             sub.transition_in = false;
@@ -1577,6 +1616,7 @@ fn expand_transform_keyframe_clips(clip: &Clip) -> Vec<Clip> {
         sub.duration = t1 - t0;
         sub.transform_x = x;
         sub.transform_y = y;
+        sub.opacity = sub_opacity;
         sub.transform_keys = Vec::new();
         out.push(sub);
     }
@@ -2149,7 +2189,7 @@ pub fn compose_preview_frame(
             "colorbalance=rs={:.4}:gs={:.4}:bs={:.4}:rm={:.4}:gm={:.4}:bm={:.4}:rh={:.4}:gh={:.4}:bh={:.4}",
             layer.clip.lift[0], layer.clip.lift[1], layer.clip.lift[2], layer.clip.gamma[0], layer.clip.gamma[1], layer.clip.gamma[2], layer.clip.gain[0], layer.clip.gain[1], layer.clip.gain[2]
         );
-        let mut alpha_scale = (layer.transition_gain * layer.clip.opacity).clamp(0.0, 1.0);
+        let mut alpha_scale = (layer.transition_gain * opacity_at(&layer.clip, layer.elapsed)).clamp(0.0, 1.0);
         let mut blend_filter = String::new();
         let mut overlay_x: i64 = 0;
         if let Some(blend) = layer.blend_out {
@@ -2432,10 +2472,11 @@ pub fn start_playback_decoder(
                     &layer.text_beats,
                 )
             };
-            let opacity_filter = if layer.clip.opacity < 0.999 {
+            let effective_opacity = opacity_at(&layer.clip, layer.elapsed);
+            let opacity_filter = if effective_opacity < 0.999 {
                 format!(
                     ",colorchannelmixer=aa={:.4}",
-                    layer.clip.opacity.clamp(0.0, 1.0)
+                    effective_opacity.clamp(0.0, 1.0)
                 )
             } else {
                 String::new()
@@ -3228,11 +3269,13 @@ mod tests {
                 time: 1.0,
                 x: 0.0,
                 y: 0.0,
+                opacity: None,
             },
             super::TransformKey {
                 time: 3.0,
                 x: 100.0,
                 y: 50.0,
+                opacity: None,
             },
         ];
         assert_eq!(super::transform_position_at(&clip, 0.0), (0.0, 0.0));
@@ -3251,6 +3294,7 @@ mod tests {
                 time: 2.0,
                 x: 1.0,
                 y: 2.0,
+                opacity: None,
             },
         );
         super::upsert_transform_key(
@@ -3259,6 +3303,7 @@ mod tests {
                 time: 0.5,
                 x: 3.0,
                 y: 4.0,
+                opacity: None,
             },
         );
         assert_eq!(
@@ -3271,6 +3316,7 @@ mod tests {
                 time: 2.005,
                 x: 9.0,
                 y: 9.0,
+                opacity: None,
             },
         );
         assert_eq!(keys.len(), 2);
@@ -3294,16 +3340,19 @@ mod tests {
                 time: 0.0,
                 x: -100.0,
                 y: 0.0,
+                opacity: None,
             },
             super::TransformKey {
                 time: 2.0,
                 x: 0.0,
                 y: 10.0,
+                opacity: None,
             },
             super::TransformKey {
                 time: 4.0,
                 x: 100.0,
                 y: 20.0,
+                opacity: None,
             },
         ];
         let subs = super::expand_transform_keyframe_clips(&clip);
@@ -4588,6 +4637,134 @@ mod tests {
         assert!(
             !args.join(" ").contains("pan=stereo"),
             "mono output must skip pan filter"
+        );
+    }
+
+    #[test]
+    fn opacity_at_interpolates_holds_and_falls_back_to_base() {
+        let mut clip = test_clip(1, 0, 0.0, 1);
+        clip.opacity = 0.8;
+        // Без ключей — базовая прозрачность.
+        assert!((super::opacity_at(&clip, 0.5) - 0.8).abs() < 1e-9);
+        clip.transform_keys = vec![
+            super::TransformKey {
+                time: 0.5,
+                x: 0.0,
+                y: 0.0,
+                opacity: Some(1.0),
+            },
+            super::TransformKey {
+                time: 1.5,
+                x: 0.0,
+                y: 0.0,
+                opacity: Some(0.0),
+            },
+        ];
+        assert!((super::opacity_at(&clip, 0.0) - 1.0).abs() < 1e-9); // удержание первого
+        assert!((super::opacity_at(&clip, 1.0) - 0.5).abs() < 1e-9); // середина
+        assert!((super::opacity_at(&clip, 2.0) - 0.0).abs() < 1e-9); // удержание последнего
+        // Легаси-ключ без поля opacity в JSON — None, прозрачности не задаёт.
+        let legacy: super::TransformKey =
+            serde_json::from_str(r#"{"time":0.5,"x":1.0,"y":2.0}"#).unwrap();
+        assert_eq!(legacy.opacity, None);
+    }
+
+    #[test]
+    fn synthetic_opacity_keyframes_fade_exported_frame() {
+        use std::sync::atomic::AtomicBool;
+        use std::sync::{Arc, Mutex};
+        let dir =
+            std::env::temp_dir().join(format!("nexora-synth-opacity-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let red = dir.join("red.mp4");
+        let status = std::process::Command::new("ffmpeg")
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=0xFF0000:s=640x360:r=25:d=2",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                &red.to_string_lossy(),
+            ])
+            .status();
+        let Ok(status) = status else {
+            eprintln!("::warning title=OPACITYTEST::ffmpeg unavailable, skipped");
+            return;
+        };
+        assert!(status.success(), "lavfi red generation failed");
+        let media = vec![super::Media {
+            id: 1,
+            path: red.clone(),
+            duration: 2.0,
+            width: 640,
+            height: 360,
+            fps: 25.0,
+            has_video: true,
+            has_audio: false,
+            favorite: false,
+            is_image: false,
+        }];
+        let mut clip = test_clip(1, 0, 0.0, 1);
+        clip.duration = 2.0;
+        clip.transform_keys = vec![
+            super::TransformKey {
+                time: 0.0,
+                x: 0.0,
+                y: 0.0,
+                opacity: Some(1.0),
+            },
+            super::TransformKey {
+                time: 2.0,
+                x: 0.0,
+                y: 0.0,
+                opacity: Some(0.0),
+            },
+        ];
+        let tracks = vec![
+            super::TrackControl::default(),
+            super::TrackControl::default(),
+        ];
+        let out = dir.join("opacity-fade.mp4");
+        let rendered = super::render_mp4(
+            &[clip],
+            &media,
+            640,
+            360,
+            25,
+            1,
+            1,
+            &tracks,
+            1.0,
+            super::RenderProfile::Fast,
+            false,
+            &out,
+            Arc::new(Mutex::new(None)),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(|_| {}),
+        );
+        assert!(rendered.is_ok(), "render failed: {rendered:?}");
+        let early = super::decode_frame(&out, 0.25).unwrap();
+        let late = super::decode_frame(&out, 1.75).unwrap();
+        let center_red = |frame: &[u8]| -> u32 {
+            let i = (180 * 640 + 320) * 4;
+            frame[i] as u32
+        };
+        assert!(
+            center_red(&early) > 150,
+            "early frame should be mostly opaque red: {}",
+            center_red(&early)
+        );
+        assert!(
+            center_red(&late) < 90,
+            "late frame should fade toward black base: {}",
+            center_red(&late)
         );
     }
 }

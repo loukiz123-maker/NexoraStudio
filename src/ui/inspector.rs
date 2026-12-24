@@ -729,10 +729,16 @@ impl KadrixApp {
                 .clicked()
             {
                 self.remember_edit();
+                let preserved_opacity = self.clips[index]
+                    .transform_keys
+                    .iter()
+                    .find(|key| (key.time - clip_local_time).abs() < 0.01)
+                    .and_then(|key| key.opacity);
                 let key = media::TransformKey {
                     time: clip_local_time,
                     x: self.clips[index].transform_x,
                     y: self.clips[index].transform_y,
+                    opacity: preserved_opacity,
                 };
                 media::upsert_transform_key(&mut self.clips[index].transform_keys, key);
                 self.project_dirty = true;
@@ -745,15 +751,22 @@ impl KadrixApp {
             }
         });
         if has_keys {
-            let keys_snapshot: Vec<(usize, f64, f64, f64)> = self.clips[index]
+            let keys_snapshot: Vec<(usize, f64, f64, f64, Option<f64>)> = self.clips[index]
                 .transform_keys
                 .iter()
                 .enumerate()
-                .map(|(i, key)| (i, key.time, key.x, key.y))
+                .map(|(i, key)| (i, key.time, key.x, key.y, key.opacity))
                 .collect();
-            for (key_index, key_time, key_x, key_y) in keys_snapshot {
+            for (key_index, key_time, key_x, key_y, key_opacity) in keys_snapshot {
                 ui.horizontal(|ui| {
-                    ui.label(format!("ключ {key_time:.2}с: X {key_x:.0} · Y {key_y:.0}"));
+                    let opacity_suffix = key_opacity
+                        .map(|value| {
+                            format!(" · непрозр. {}%", (value.clamp(0.0, 1.0) * 100.0).round() as i64)
+                        })
+                        .unwrap_or_default();
+                    ui.label(format!(
+                        "ключ {key_time:.2}с: X {key_x:.0} · Y {key_y:.0}{opacity_suffix}"
+                    ));
                     if ui
                         .add_enabled(
                             !clip_locked,
@@ -773,7 +786,7 @@ impl KadrixApp {
             }
             ui.label(
                 egui::RichText::new(
-                    "Позиция анимируется линейно между ключами в превью и экспорте; при живом воспроизведении берётся значение на момент старта декодера.",
+                    "Позиция и прозрачность анимируются линейно между ключами в превью и экспорте (подсегментами по границам ключей); при живом воспроизведении берётся значение на момент старта декодера.",
                 )
                 .size(12.0)
                 .color(theme::TEXT_SECONDARY),
@@ -901,6 +914,43 @@ impl KadrixApp {
                     self.seek_timeline();
                 }
                 if has_video {
+                    let local_time = (self.playhead - self.clips[index].start)
+                        .clamp(0.0, self.clips[index].duration.max(0.0));
+                    if self.clips[index]
+                        .transform_keys
+                        .iter()
+                        .any(|key| key.opacity.is_some())
+                    {
+                        let effective = media::opacity_at(&self.clips[index], local_time);
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Сейчас по ключам: {}%",
+                                (effective * 100.0).round() as u32
+                            ))
+                            .size(12.0)
+                            .color(theme::TEXT_SECONDARY),
+                        );
+                    }
+                    if ui
+                        .add_enabled(!clip_locked, egui::Button::new("Ключевой кадр прозрачности"))
+                        .clicked()
+                    {
+                        self.remember_edit();
+                        let (key_x, key_y) =
+                            media::transform_position_at(&self.clips[index], local_time);
+                        let key = media::TransformKey {
+                            time: local_time,
+                            x: key_x,
+                            y: key_y,
+                            opacity: Some(opacity as f64),
+                        };
+                        media::upsert_transform_key(
+                            &mut self.clips[index].transform_keys,
+                            key,
+                        );
+                        self.project_dirty = true;
+                        self.seek_timeline();
+                    }
                     ui.label(
                         egui::RichText::new(format!(
                             "Сейчас: {}%",

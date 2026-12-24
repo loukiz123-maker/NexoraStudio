@@ -10921,6 +10921,7 @@ mod project_tests {
                 time: 0.0,
                 x: -120.0,
                 y: 0.0,
+                opacity: None,
             },
         );
         super::media::upsert_transform_key(
@@ -10929,6 +10930,7 @@ mod project_tests {
                 time: 2.0,
                 x: 0.0,
                 y: 0.0,
+                opacity: None,
             },
         );
         super::media::upsert_transform_key(
@@ -10937,6 +10939,7 @@ mod project_tests {
                 time: 4.0,
                 x: 120.0,
                 y: 0.0,
+                opacity: None,
             },
         );
         let animated_out = render_to(&clips, "animated.mp4");
