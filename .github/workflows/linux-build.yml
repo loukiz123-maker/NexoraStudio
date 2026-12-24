@@ -19,19 +19,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Install rustfmt
         run: rustup component add rustfmt
-      - name: TEMP fmt dump (diagnostic, remove before final)
-        if: always()
-        continue-on-error: true
-        run: |
-          cargo fmt --all 2>/dev/null || true
-          git diff > /tmp/fmtdiff.txt || true
-          python3 - <<'PY'
-          import pathlib, urllib.parse
-          data = pathlib.Path('/tmp/fmtdiff.txt').read_text(errors='replace')
-          for i in range(0, max(len(data), 1), 700):
-              chunk = urllib.parse.quote(data[i:i + 700])
-              print(f"::error title=TEMPFMT{i // 700}::{chunk}")
-          PY
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Install native GUI build dependencies
@@ -65,26 +52,6 @@ jobs:
         run: rustup component add clippy
       - name: Run clippy
         run: cargo clippy --all-targets
-      - name: TEMP clippy dump (diagnostic, remove before final)
-        if: always()
-        continue-on-error: true
-        run: |
-          cargo clippy --all-targets > /tmp/clippy.txt 2>&1 || true
-          python3 - <<'PY'
-          import pathlib, re, urllib.parse
-          raw = pathlib.Path('/tmp/clippy.txt').read_text(errors='replace')
-          text = re.sub(r"\x1b\[[0-9;]*m", "", raw)
-          lines = text.splitlines()
-          err_idx = [i for i, line in enumerate(lines) if line.startswith("error")]
-          blocks = []
-          for i in err_idx:
-              blocks.extend(lines[i:i + 14])
-              blocks.append("-----")
-          out = ("\n".join(blocks) if blocks else "\n".join(lines[-40:]))[:9000]
-          for i in range(0, max(len(out), 1), 700):
-              chunk = urllib.parse.quote(out[i:i + 700])
-              print(f"::error title=TEMPCLIP{i // 700}::{chunk}")
-          PY
       - name: Run unit tests
         run: |
           set +e
