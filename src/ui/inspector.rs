@@ -1020,7 +1020,7 @@ impl KadrixApp {
             .color(theme::TEXT_SECONDARY),
         );
         ui.add_space(6.0);
-        draw_frame_scopes(ui, self.timeline_rgba.as_deref());
+        draw_frame_scopes(ui, self.timeline_rgba.as_deref(), &mut self.waveform_parade);
         ui.add_space(6.0);
         egui::CollapsingHeader::new(egui::RichText::new("Коррекция").strong())
             .default_open(true)

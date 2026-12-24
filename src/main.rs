@@ -2135,6 +2135,9 @@ struct KadrixApp {
     source_texture: Option<egui::TextureHandle>,
     timeline_texture: Option<egui::TextureHandle>,
     timeline_rgba: Option<Vec<u8>>,
+    /// Режим waveform-скопа на странице «Цвет»: false — яркость,
+    /// true — RGB-парад (сохраняется только в сессии).
+    waveform_parade: bool,
     source_preview_error: Option<String>,
     timeline_preview_error: Option<String>,
     media_thumbnails: HashMap<u64, Vec<egui::TextureHandle>>,
@@ -2515,6 +2518,7 @@ impl Default for KadrixApp {
             source_texture: None,
             timeline_texture: None,
             timeline_rgba: None,
+            waveform_parade: false,
             source_preview_error: None,
             timeline_preview_error: None,
             media_thumbnails: HashMap::new(),
@@ -8017,6 +8021,51 @@ fn hue_color(hue: f32) -> Color32 {
 /// Гистограммы кадра (яркость, R, G, B) из RGBA превью. Полностью
 /// прозрачные пиксели (a < 16) пропускаются — это letterbox-области
 /// композиции, а не картинка. Возвращает (luma, r, g, b).
+/// Разрешение сетки waveform-скопа: 192 колонки × 128 уровней яркости
+/// (парад режет колонки на три группы по 64).
+const WAVEFORM_COLS: usize = 192;
+const WAVEFORM_ROWS: usize = 128;
+
+/// Бины waveform-скопа по кадру RGBA: сетка cols×rows, индекс
+/// `col * rows + level`, level 0 — чёрный (0), rows−1 — белый (255).
+/// Канал: 0 — яркость (BT.601, как в гистограмме), 1/2/3 — R/G/B.
+/// Прозрачные пиксели (alpha < 16) пропускаются, как в гистограмме.
+/// Короткий буфер не паникует: недостающие пиксели просто отсутствуют.
+fn waveform_bins(
+    rgba: &[u8],
+    width: usize,
+    height: usize,
+    cols: usize,
+    rows: usize,
+    channel: u8,
+) -> Vec<u32> {
+    let mut bins = vec![0u32; cols.saturating_mul(rows)];
+    if width == 0 || height == 0 || cols == 0 || rows == 0 {
+        return bins;
+    }
+    let full = width
+        .saturating_mul(height)
+        .min(rgba.len() / 4);
+    for index in 0..full {
+        let pixel = &rgba[index * 4..index * 4 + 4];
+        if pixel[3] < 16 {
+            continue;
+        }
+        let (r, g, b) = (pixel[0] as u32, pixel[1] as u32, pixel[2] as u32);
+        let value = match channel {
+            1 => r,
+            2 => g,
+            3 => b,
+            _ => (r * 299 + g * 587 + b * 114 + 500) / 1000,
+        }
+        .min(255) as usize;
+        let col = (index % width) * cols / width;
+        let level = value * (rows - 1) / 255;
+        bins[col * rows + level] += 1;
+    }
+    bins
+}
+
 fn frame_histograms(rgba: &[u8]) -> ([u32; 256], [u32; 256], [u32; 256], [u32; 256]) {
     let mut luma = [0u32; 256];
     let mut red = [0u32; 256];
@@ -8036,8 +8085,9 @@ fn frame_histograms(rgba: &[u8]) -> ([u32; 256], [u32; 256], [u32; 256], [u32; 2
     (luma, red, green, blue)
 }
 
-/// Скопы Color: гистограмма яркости и RGB-парад по текущему кадру Program.
-fn draw_frame_scopes(ui: &mut egui::Ui, rgba: Option<&[u8]>) {
+/// Скопы Color по текущему кадру Program: гистограмма яркости и
+/// RGB-парад, ниже — waveform (яркость или RGB-парад по режиму).
+fn draw_frame_scopes(ui: &mut egui::Ui, rgba: Option<&[u8]>, waveform_parade: &mut bool) {
     ui.label(egui::RichText::new("Гистограмма программы").strong());
     let (rect, _) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), 118.0), egui::Sense::hover());
@@ -8046,6 +8096,18 @@ fn draw_frame_scopes(ui: &mut egui::Ui, rgba: Option<&[u8]>) {
     let Some(rgba) = rgba.filter(|data| !data.is_empty()) else {
         painter.text(
             rect.center(),
+            Align2::CENTER_CENTER,
+            "Нет кадра программы — подвигайте курсор по таймлайну.",
+            FontId::proportional(12.0),
+            theme::TEXT_SECONDARY,
+        );
+        ui.add_space(4.0);
+        ui.label(egui::RichText::new("Волна (waveform)").strong());
+        let (wave_rect, _) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), 150.0), egui::Sense::hover());
+        painter.rect_filled(wave_rect, 3.0, theme::BG_APP);
+        painter.text(
+            wave_rect.center(),
             Align2::CENTER_CENTER,
             "Нет кадра программы — подвигайте курсор по таймлайну.",
             FontId::proportional(12.0),
@@ -8097,6 +8159,113 @@ fn draw_frame_scopes(ui: &mut egui::Ui, rgba: Option<&[u8]>) {
     ui.label(
         egui::RichText::new(
             "Слева — яркость, справа — каналы RGB. Прозрачные области не учитываются.",
+        )
+        .size(12.0)
+        .color(theme::TEXT_SECONDARY),
+    );
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("Волна (waveform)").strong());
+        if ui
+            .selectable_label(!*waveform_parade, "Яркость")
+            .clicked()
+        {
+            *waveform_parade = false;
+        }
+        if ui.selectable_label(*waveform_parade, "RGB-парад").clicked() {
+            *waveform_parade = true;
+        }
+    });
+    let (wave_rect, _) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 150.0), egui::Sense::hover());
+    painter.rect_filled(wave_rect, 3.0, theme::BG_APP);
+    // Шкала IRE: вертикаль кадра — 0 (чёрный) внизу, 255 (белый) вверху.
+    for (label, value) in [("100", 255u32), ("75", 191), ("50", 128), ("25", 64), ("0", 0)] {
+        let y = wave_rect.bottom() - value as f32 / 255.0 * wave_rect.height();
+        painter.line_segment(
+            [
+                Pos2::new(wave_rect.left(), y),
+                Pos2::new(wave_rect.right(), y),
+            ],
+            Stroke::new(1.0, Color32::from_white_alpha(28)),
+        );
+        painter.text(
+            Pos2::new(wave_rect.left() + 3.0, y - 6.0),
+            Align2::LEFT_TOP,
+            label,
+            FontId::proportional(9.0),
+            theme::TEXT_SECONDARY,
+        );
+    }
+    // Плотность бина — ярко; нормировка по максимуму своего поля.
+    let draw_wave = |area: Rect, bins: &[u32], cols: usize, tint: (u8, u8, u8)| {
+        let rows = WAVEFORM_ROWS;
+        let peak = bins.iter().copied().max().unwrap_or(1).max(1) as f32;
+        let bin_w = (area.width() / cols.max(1) as f32).max(1.0);
+        let bin_h = area.height() / rows as f32;
+        for col in 0..cols {
+            let x = area.left() + col as f32 * bin_w;
+            for level in 0..rows {
+                let count = bins.get(col * rows + level).copied().unwrap_or(0);
+                if count == 0 {
+                    continue;
+                }
+                let alpha = (36.0 + 219.0 * (count as f32 / peak).sqrt()) as u8;
+                let y_bottom = area.bottom() - level as f32 * bin_h;
+                painter.rect_filled(
+                    Rect::from_min_max(
+                        Pos2::new(x, (y_bottom - bin_h).max(area.top())),
+                        Pos2::new((x + bin_w).min(area.right()), y_bottom),
+                    ),
+                    0.0,
+                    Color32::from_rgba_unmultiplied(tint.0, tint.1, tint.2, alpha),
+                );
+            }
+        }
+    };
+    if *waveform_parade {
+        let cols = WAVEFORM_COLS / 3;
+        let gap = 4.0;
+        let group_w = (wave_rect.width() - gap * 2.0) / 3.0;
+        for (group, (channel, tint)) in [
+            (1u8, (255u8, 90u8, 90u8)),
+            (2u8, (110u8, 220u8, 120u8)),
+            (3u8, (100u8, 140u8, 255u8)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let area = Rect::from_min_size(
+                Pos2::new(
+                    wave_rect.left() + (group_w + gap) * group as f32,
+                    wave_rect.top(),
+                ),
+                Vec2::new(group_w, wave_rect.height()),
+            );
+            let bins = waveform_bins(
+                rgba,
+                media::FRAME_WIDTH,
+                media::FRAME_HEIGHT,
+                cols,
+                WAVEFORM_ROWS,
+                channel,
+            );
+            draw_wave(area, &bins, cols, tint);
+        }
+    } else {
+        let bins = waveform_bins(
+            rgba,
+            media::FRAME_WIDTH,
+            media::FRAME_HEIGHT,
+            WAVEFORM_COLS,
+            WAVEFORM_ROWS,
+            0,
+        );
+        draw_wave(wave_rect, &bins, WAVEFORM_COLS, (255, 255, 255));
+    }
+    ui.label(
+        egui::RichText::new(
+            "Горизонталь — позиция в кадре, вертикаль — яркость (0–100 IRE). Режим «RGB-парад» показывает волну каждого канала отдельно.",
         )
         .size(12.0)
         .color(theme::TEXT_SECONDARY),
@@ -9146,7 +9315,8 @@ mod project_tests {
         slip_clip_by, source_start_trim, split_clip_at, split_clip_with_linked,
         timeline_lane_heights, timeline_lane_tops, timeline_thumbnail_bucket,
         timeline_thumbnail_index, timeline_time_at_x, timeline_track_at_offset, timeline_x_at_time,
-        trimmed_start_at, v1_clip_conflicts, waveform_clip_uv, Clip, DragMode, DragSnapshot,
+        trimmed_start_at, v1_clip_conflicts, waveform_bins, waveform_clip_uv, Clip, DragMode,
+        DragSnapshot,
         EditMode, KadrixApp, Media, MediaBin, PartnerLookup, ProjectDocument, TimelineMarker,
         TrackControl, TrimTool, Workspace,
     };
@@ -11724,6 +11894,36 @@ mod project_tests {
         assert_eq!(luma[29], 1);
         assert_eq!(luma[255], 1);
         assert_eq!(luma.iter().sum::<u32>(), 4);
+    }
+
+    #[test]
+    fn waveform_bins_maps_columns_levels_and_channels() {
+        // Кадр 2×2: белый, чёрный, красный (яркость 76), прозрачный белый.
+        let rgba: Vec<u8> = vec![
+            255, 255, 255, 255, // (0,0) белый
+            0, 0, 0, 255,       // (1,0) чёрный
+            255, 0, 0, 255,     // (0,1) красный
+            255, 255, 255, 0,   // (1,1) прозрачный — игнор
+        ];
+        let (cols, rows) = (2usize, 128usize);
+        let luma = waveform_bins(&rgba, 2, 2, cols, rows, 0);
+        assert_eq!(luma.len(), cols * rows);
+        assert_eq!(luma[127], 1); // белый: колонка 0, верх (255 → 127)
+        assert_eq!(luma[128], 1); // чёрный: колонка 1, низ (0)
+        assert_eq!(luma[37], 1); // красный: колонка 0, яркость 76 * 127 / 255 = 37
+        assert_eq!(luma.iter().sum::<u32>(), 3);
+        // Канал R: белый и красный оба дают 255 в колонке 0.
+        let red = waveform_bins(&rgba, 2, 2, cols, rows, 1);
+        assert_eq!(red[127], 2);
+        assert_eq!(red[128], 1);
+        // Канал B: у красного синий 0 — колонка 0, низ.
+        let blue = waveform_bins(&rgba, 2, 2, cols, rows, 3);
+        assert_eq!(blue[127], 1);
+        assert_eq!(blue[0], 1);
+        // Пустой буфер и нулевые размеры — нули без паники.
+        assert!(waveform_bins(&[], 640, 360, 8, 8, 0).iter().all(|&v| v == 0));
+        assert!(waveform_bins(&rgba, 0, 0, 4, 4, 0).iter().all(|&v| v == 0));
+        assert_eq!(waveform_bins(&rgba, 2, 2, 0, 0, 0).len(), 0);
     }
 
     fn orphan_video_clip() -> Clip {
