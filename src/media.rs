@@ -924,6 +924,21 @@ pub fn beat_tempo_bpm(beats: &[f64]) -> Option<f64> {
 /// по построению. `t_offset` — сколько секунд локального времени
 /// клипа уже прошло на старте сегмента (handle-расширения дают
 /// отрицательный сдвиг). `beats` — биты в локальном времени клипа.
+/// Уникальный временный путь файла титра: префикс + pid + монотонный
+/// счётчик процесса + сегмент. Раньше имя было только pid+сегмент —
+/// параллельные тесты/экспорты попадали в один файл: drawtext читал
+/// его, пока другой рендер удалял после себя (флейк CI: «Cannot read
+/// file … No such file or directory»).
+fn unique_title_temp_path(prefix: &str, segment: usize) -> std::path::PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let serial = COUNTER.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!(
+        "{prefix}-{}-{serial}-{segment}.txt",
+        std::process::id()
+    ))
+}
+
 pub fn title_chain(
     escaped_textfile: &str,
     font_prefix: &str,
@@ -2490,7 +2505,7 @@ pub fn start_playback_decoder(
             let title_filter = if layer.clip.title.trim().is_empty() {
                 String::new()
             } else {
-                let title_path = std::env::temp_dir().join(format!("kadrix-playback-title-{}-{index}.txt", std::process::id()));
+                let title_path = unique_title_temp_path("kadrix-playback-title", index);
                 if std::fs::write(&title_path, layer.clip.title.as_bytes()).is_err() { return; }
                 temp_files.0.push(title_path.clone());
                 let path = escape_filter_path(&title_path.to_string_lossy());
@@ -5570,10 +5585,7 @@ pub fn render_mp4(
         let title_filter = if clip.title.trim().is_empty() {
             String::new()
         } else {
-            let title_path = std::env::temp_dir().join(format!(
-                "kadrix-title-{}-{segment_id}.txt",
-                std::process::id()
-            ));
+            let title_path = unique_title_temp_path("kadrix-title", segment_id);
             std::fs::write(&title_path, clip.title.as_bytes())
                 .map_err(|error| format!("не удалось создать файл титра: {error}"))?;
             temp_files.0.push(title_path.clone());
@@ -5795,10 +5807,7 @@ pub fn render_mp4(
                 let title_filter = if clip.title.trim().is_empty() {
                     String::new()
                 } else {
-                    let title_path = std::env::temp_dir().join(format!(
-                        "kadrix-title-overlay-{}-{seg}.txt",
-                        std::process::id()
-                    ));
+                    let title_path = unique_title_temp_path("kadrix-title-overlay", seg);
                     std::fs::write(&title_path, clip.title.as_bytes())
                         .map_err(|error| format!("не удалось создать файл титра: {error}"))?;
                     temp_files.0.push(title_path.clone());
