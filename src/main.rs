@@ -2305,6 +2305,10 @@ struct KadrixApp {
     editor_settings: user_settings::EditorSettings,
     dock_state: Option<DockState<EditorDockTab>>,
     settings_window_open: bool,
+    show_command_palette: bool,
+    command_palette_query: String,
+    command_palette_index: usize,
+    command_palette_focus: bool,
     shortcut_query: String,
     shortcut_capture: Option<(String, Option<usize>)>,
     shortcut_message: String,
@@ -2663,6 +2667,10 @@ impl Default for KadrixApp {
             editor_settings,
             dock_state: Some(dock_state),
             settings_window_open: false,
+            show_command_palette: false,
+            command_palette_query: String::new(),
+            command_palette_index: 0,
+            command_palette_focus: false,
             shortcut_query: String::new(),
             shortcut_capture: None,
             shortcut_message: String::new(),
@@ -2867,6 +2875,7 @@ impl eframe::App for KadrixApp {
             return;
         }
         self.handle_shortcuts(ctx);
+        self.draw_command_palette(ctx);
         self.draw_pending_media_removal(ctx);
         if self.shuttle_rate != 0.0 {
             self.advance_shuttle();
@@ -2965,6 +2974,68 @@ fn reset_clip_grade(clip: &mut Clip) {
     clip.lift = [0.0; 3];
     clip.gamma = [0.0; 3];
     clip.gain = [0.0; 3];
+}
+
+/// Каталог команд палитры (Ctrl+K): (заголовок, ключевые слова поиска,
+/// id действия). Каждое действие выполняется существующим методом —
+/// см. `run_command`; фейковых пунктов здесь нет.
+fn command_catalog() -> Vec<(&'static str, &'static str, &'static str)> {
+    vec![
+        ("Играть / пауза", "play pause пробел space", "play_pause"),
+        ("Остановить шаттл", "stop стоп шаттл shuttle", "shuttle_stop"),
+        ("Сохранить проект", "save ctrl s сохранить", "save_project"),
+        ("Открыть проект…", "open открыть проект", "open_project"),
+        ("Импортировать медиафайлы…", "import media файлы добавить", "import_media"),
+        ("Импортировать папку медиа…", "import folder папка", "import_folder"),
+        ("Отменить", "undo ctrl z назад", "undo"),
+        ("Вернуть", "redo ctrl y вперёд", "redo"),
+        ("Разрезать клип под курсором", "split s разрезать", "split"),
+        ("Удалить выбранное", "delete del backspace удалить", "delete"),
+        ("Удалить с Ripple (со сдвигом)", "ripple сдвиг удалить", "ripple_delete"),
+        ("Дублировать клип", "duplicate copy дублировать", "duplicate"),
+        ("Добавить маркер", "marker m маркер", "marker"),
+        ("Курсор в начало таймлайна", "home начало старт timeline", "timeline_start"),
+        ("Курсор в конец таймлайна", "end конец timeline", "timeline_end"),
+        ("Кадр назад", "frame назад влево", "frame_back"),
+        ("Кадр вперёд", "frame вперёд вправо", "frame_forward"),
+        ("Увеличить масштаб таймлайна", "zoom масштаб плюс приблизить", "zoom_in"),
+        ("Уменьшить масштаб таймлайна", "zoom масштаб минус отдалить", "zoom_out"),
+        ("Вписать таймлайн в окно", "fit вписать масштаб", "fit_timeline"),
+        ("Переключить прилипание (snap)", "snap прилипание магнит", "snap"),
+        ("Переключить безопасные зоны", "safe зоны кадра", "safe_zones"),
+        ("Страница «Монтаж»", "workspace монтаж edit страница", "ws_montage"),
+        ("Страница «Цвет»", "workspace color цвет страница", "ws_color"),
+        ("Страница «Звук»", "workspace sound звук страница", "ws_sound"),
+        ("Страница «Экспорт»", "workspace export экспорт страница", "ws_export"),
+        ("Добавить в очередь экспорта…", "export очередь рендер mp4", "export_queue"),
+        ("Точка входа источника (in)", "mark in источник вход", "mark_in"),
+        ("Точка выхода источника (out)", "mark out источник выход", "mark_out"),
+        ("Инструмент «Выбор»", "tool selection выбор v", "tool_selection"),
+        ("Инструмент «Ролл»", "tool roll ролл n", "tool_roll"),
+        ("Инструмент «Слип»", "tool slip слип y", "tool_slip"),
+        ("Инструмент «Слайд»", "tool slide слайд u", "tool_slide"),
+        ("Инструмент «Рука»", "tool hand рука h", "tool_hand"),
+        ("Инструмент «Лупа»", "tool zoom лупа z", "tool_zoom"),
+        ("Режим размещения Insert", "edit insert режим вставка", "edit_insert"),
+        ("Режим размещения Overwrite", "edit overwrite режим перезапись", "edit_overwrite"),
+    ]
+}
+
+/// Индексы команд палитры под запрос: подстрока без регистра по
+/// заголовку или ключевым словам; запрос обрезается, пустой — все.
+fn filter_command_indices(commands: &[(&str, &str, &str)], query: &str) -> Vec<usize> {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return (0..commands.len()).collect();
+    }
+    commands
+        .iter()
+        .enumerate()
+        .filter(|(_, (title, keywords, _))| {
+            title.to_lowercase().contains(&query) || keywords.to_lowercase().contains(&query)
+        })
+        .map(|(index, _)| index)
+        .collect()
 }
 
 impl KadrixApp {
@@ -6608,7 +6679,243 @@ impl KadrixApp {
         })
     }
 
+    /// Открыть командную палитру с чистым запросом и фокусом в поиске.
+    fn open_command_palette(&mut self) {
+        self.show_command_palette = true;
+        self.command_palette_query.clear();
+        self.command_palette_index = 0;
+        self.command_palette_focus = true;
+    }
+
+    /// Окно командной палитры: поиск, ↑↓/Enter/Esc, клик мышью.
+    /// Пока открыта, обычные шорткаты отключены (см. handle_shortcuts).
+    fn draw_command_palette(&mut self, ctx: &egui::Context) {
+        if !self.show_command_palette {
+            return;
+        }
+        let catalog = command_catalog();
+        let filtered = filter_command_indices(&catalog, &self.command_palette_query);
+        if !filtered.is_empty() && self.command_palette_index >= filtered.len() {
+            self.command_palette_index = filtered.len() - 1;
+        }
+        let (up, down, enter, escape) = ctx.input(|input| {
+            (
+                input.key_pressed(egui::Key::ArrowUp),
+                input.key_pressed(egui::Key::ArrowDown),
+                input.key_pressed(egui::Key::Enter),
+                input.key_pressed(egui::Key::Escape),
+            )
+        });
+        if escape {
+            self.show_command_palette = false;
+            return;
+        }
+        if up {
+            self.command_palette_index = self.command_palette_index.saturating_sub(1);
+        }
+        if down && !filtered.is_empty() {
+            self.command_palette_index =
+                (self.command_palette_index + 1).min(filtered.len() - 1);
+        }
+        if enter && !filtered.is_empty() {
+            let id = catalog[filtered[self.command_palette_index]].2;
+            self.show_command_palette = false;
+            self.run_command(id);
+            return;
+        }
+        let mut open = self.show_command_palette;
+        let mut chosen: Option<&'static str> = None;
+        egui::Window::new("Команды")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .fixed_size([440.0, 340.0])
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                let response = ui.add(
+                    egui::TextEdit::singleline(&mut self.command_palette_query)
+                        .hint_text("Поиск команды…"),
+                );
+                if self.command_palette_focus {
+                    response.request_focus();
+                    self.command_palette_focus = false;
+                }
+                if response.changed() {
+                    self.command_palette_index = 0;
+                }
+                ui.add_space(6.0);
+                egui::ScrollArea::vertical()
+                    .max_height(250.0)
+                    .show(ui, |ui| {
+                        if filtered.is_empty() {
+                            ui.label("Ничего не найдено. Попробуйте другое слово.");
+                        }
+                        for (position, &catalog_index) in filtered.iter().enumerate() {
+                            let (title, _keywords, id) = catalog[catalog_index];
+                            let item = ui.selectable_label(
+                                position == self.command_palette_index,
+                                title,
+                            );
+                            if position == self.command_palette_index && (up || down) {
+                                item.scroll_to_me(Some(egui::Align::Center));
+                            }
+                            if item.clicked() {
+                                chosen = Some(id);
+                            }
+                        }
+                    });
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new("↑↓ — выбор, Enter — выполнить, Esc — закрыть (Ctrl+K).")
+                        .size(12.0)
+                        .color(theme::TEXT_SECONDARY),
+                );
+            });
+        self.show_command_palette = open;
+        if let Some(id) = chosen {
+            self.show_command_palette = false;
+            self.run_command(id);
+        }
+    }
+
+    /// Выполнить команду палитры по id — тела повторяют обработчики
+    /// существующих шорткатов и кнопок (без новых механизмов).
+    fn run_command(&mut self, id: &str) {
+        match id {
+            "play_pause" => self.toggle_active_playback(),
+            "shuttle_stop" => self.shuttle_stop(),
+            "save_project" => self.save_project(),
+            "open_project" => self.open_project(),
+            "import_media" => self.choose_media(),
+            "import_folder" => self.choose_media_folder(),
+            "undo" => self.undo(),
+            "redo" => self.redo(),
+            "split" => self.split_selected(),
+            "delete" => {
+                if !self.delete_selected_transition() {
+                    self.delete_selected();
+                }
+            }
+            "ripple_delete" => self.ripple_delete_selected(),
+            "duplicate" => {
+                if let Some(clip_id) = self.selected_clip {
+                    self.duplicate_clip(clip_id);
+                } else {
+                    self.status = "Сначала выберите клип для дублирования.".into();
+                }
+            }
+            "marker" => self.add_marker(),
+            "timeline_start" => {
+                self.stop_playback();
+                self.playhead = 0.0;
+                self.timeline_offset = 0.0;
+                self.project_dirty = true;
+                self.seek_timeline();
+            }
+            "timeline_end" => {
+                self.stop_playback();
+                self.playhead = self.timeline_duration();
+                self.project_dirty = true;
+                self.seek_timeline();
+            }
+            "frame_back" => {
+                self.stop_playback();
+                self.playhead = (self.playhead - 1.0 / self.fps.max(1) as f64).max(0.0);
+                self.project_dirty = true;
+                self.seek_timeline();
+            }
+            "frame_forward" => {
+                self.stop_playback();
+                self.playhead += 1.0 / self.fps.max(1) as f64;
+                self.project_dirty = true;
+                self.seek_timeline();
+            }
+            "zoom_in" => self.zoom = (self.zoom * 1.15).min(TIMELINE_ZOOM_MAX),
+            "zoom_out" => self.zoom = (self.zoom / 1.15).max(TIMELINE_ZOOM_MIN),
+            "fit_timeline" => {
+                self.timeline_offset = 0.0;
+                let duration = self.timeline_duration().max(1.0);
+                self.zoom = fit_zoom(duration, self.timeline_view_width);
+            }
+            "snap" => self.snapping = !self.snapping,
+            "safe_zones" => {
+                self.editor_settings.show_safe_zones =
+                    !self.editor_settings.show_safe_zones;
+                self.editor_settings_dirty = true;
+            }
+            "ws_montage" => self.set_workspace(Workspace::Montage),
+            "ws_color" => self.set_workspace(Workspace::Color),
+            "ws_sound" => self.set_workspace(Workspace::Sound),
+            "ws_export" => self.set_workspace(Workspace::Export),
+            "export_queue" => {
+                if self.export_choosing || self.pending_export_path.is_some() {
+                    self.status =
+                        "Выбор файла экспорта уже идёт — завершите текущий диалог или экспорт."
+                            .into();
+                } else {
+                    self.export_choose_for_queue = true;
+                    self.choose_export();
+                }
+            }
+            "mark_in" => self.source_in = self.source_playhead,
+            "mark_out" => {
+                if let Some(asset) = self
+                    .selected_media
+                    .and_then(|asset_id| {
+                        self.media.iter().find(|asset| asset.id == asset_id)
+                    })
+                {
+                    self.source_out = self
+                        .source_playhead
+                        .max(self.source_in + 0.05)
+                        .min(asset.duration);
+                }
+            }
+            "tool_selection" => self.trim_tool = TrimTool::Selection,
+            "tool_roll" => self.trim_tool = TrimTool::Roll,
+            "tool_slip" => self.trim_tool = TrimTool::Slip,
+            "tool_slide" => self.trim_tool = TrimTool::Slide,
+            "tool_hand" => {
+                self.trim_tool = TrimTool::Hand;
+                self.view_drag = None;
+            }
+            "tool_zoom" => {
+                self.trim_tool = TrimTool::Zoom;
+                self.view_drag = None;
+            }
+            "edit_insert" => {
+                self.edit_mode = EditMode::Insert;
+                self.status =
+                    "Режим размещения: Insert — новые клипы раздвигают затронутые дорожки в точке курсора."
+                        .into();
+            }
+            "edit_overwrite" => {
+                self.edit_mode = EditMode::Overwrite;
+                self.status =
+                    "Режим размещения: Overwrite — новые клипы заменяют диапазон на затронутых дорожках."
+                        .into();
+            }
+            _ => {}
+        }
+    }
+
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        // Командная палитра (Ctrl+K) — отдельный слой над обычными
+        // шорткатами: пока она открыта поиску, остальные не работают.
+        if ctx.input(|input| {
+            (input.modifiers.ctrl || input.modifiers.command)
+                && input.key_pressed(egui::Key::K)
+        }) {
+            if self.show_command_palette {
+                self.show_command_palette = false;
+            } else {
+                self.open_command_palette();
+            }
+            return;
+        }
+        if self.show_command_palette {
+            return;
+        }
         if !user_settings::dispatch_allowed(ctx.wants_keyboard_input(), false) {
             return;
         }
@@ -9452,9 +9759,9 @@ fn main() -> eframe::Result<()> {
 mod project_tests {
     use super::{
         add_media_to_bin, added_media_clips, ambiguous_link_error, browser_empty_hint,
-        clip_drag_is_video, collect_media_files, counterpart_source_start_values,
+        clip_drag_is_video, collect_media_files, command_catalog, counterpart_source_start_values,
         counterpart_trim_end_keep, counterpart_trimmed_start_values, destination_must_be_confirmed,
-        drag_trim_end_values, drag_trim_start_values, format_timecode, frame_histograms,
+        drag_trim_end_values, drag_trim_start_values, filter_command_indices, format_timecode, frame_histograms,
         insert_clips_at, link_group_issues, linked_counterpart, linked_delete_ids,
         linked_drag_candidate, linked_partner_lookup, looks_like_project_file, next_marker_number,
         overwrite_clips_range, parse_xdg_user_dirs, quantize_frame_time, read_project_document,
@@ -12105,6 +12412,32 @@ mod project_tests {
         assert_eq!(bins.iter().sum::<u32>(), 3);
         assert!(vectorscope_bins(&[], 8).iter().all(|&v| v == 0));
         assert_eq!(vectorscope_bins(&rgba, 0).len(), 0);
+    }
+
+    #[test]
+    fn command_palette_filter_matches_title_and_keywords() {
+        let catalog: Vec<(&str, &str, &str)> = vec![
+            ("Сохранить проект", "save ctrl", "save"),
+            ("Экспорт MP4", "export render", "export"),
+        ];
+        assert_eq!(filter_command_indices(&catalog, ""), vec![0, 1]);
+        assert_eq!(filter_command_indices(&catalog, "сохранить"), vec![0]);
+        assert_eq!(filter_command_indices(&catalog, "SAVE"), vec![0]);
+        assert_eq!(filter_command_indices(&catalog, "export"), vec![1]);
+        assert!(filter_command_indices(&catalog, "qwerty").is_empty());
+        assert_eq!(filter_command_indices(&catalog, "  экспорт "), vec![1]);
+    }
+
+    #[test]
+    fn command_catalog_ids_unique_and_titled() {
+        let catalog = command_catalog();
+        assert!(!catalog.is_empty());
+        let mut ids: Vec<&str> = catalog.iter().map(|command| command.2).collect();
+        let total = ids.len();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), total);
+        assert!(catalog.iter().all(|command| !command.0.trim().is_empty()));
     }
 
     fn orphan_video_clip() -> Clip {

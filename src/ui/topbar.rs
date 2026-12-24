@@ -28,6 +28,13 @@ impl KadrixApp {
                     )
                     .on_hover_text("NexoraStudio · монтажный редактор");
                     ui.separator();
+                    if ui
+                        .button(egui::RichText::new("Команды (Ctrl+K)").size(13.5))
+                        .clicked()
+                    {
+                        self.open_command_palette();
+                    }
+                    ui.separator();
                     ui.menu_button(
                         egui::RichText::new(format!("{}  Файл", icons::FILE))
                             .size(13.5)
