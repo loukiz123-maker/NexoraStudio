@@ -185,7 +185,11 @@ pub fn audible_volume(clip: &Clip, tracks: &[TrackControl], master_volume: f64) 
 /// сумма квадратов всегда 1 (уровень не прыгает при движении ручки,
 /// в центре — по 0.7071 на канал).
 pub fn pan_gains(pan: f64) -> (f64, f64) {
-    let pan = if pan.is_finite() { pan.clamp(-1.0, 1.0) } else { 0.0 };
+    let pan = if pan.is_finite() {
+        pan.clamp(-1.0, 1.0)
+    } else {
+        0.0
+    };
     let angle = (pan + 1.0) * std::f64::consts::FRAC_PI_4;
     (angle.cos(), angle.sin())
 }
@@ -208,7 +212,11 @@ pub fn track_pan_filter(track: usize, tracks: &[TrackControl], stereo: bool) -> 
 
 /// Подпись панорамы для UI: «C», «L0.5», «R0.3».
 pub fn format_pan(pan: f64) -> String {
-    let pan = if pan.is_finite() { pan.clamp(-1.0, 1.0) } else { 0.0 };
+    let pan = if pan.is_finite() {
+        pan.clamp(-1.0, 1.0)
+    } else {
+        0.0
+    };
     if pan.abs() < 0.05 {
         "C".to_owned()
     } else if pan < 0.0 {
@@ -2211,7 +2219,8 @@ pub fn compose_preview_frame(
             "colorbalance=rs={:.4}:gs={:.4}:bs={:.4}:rm={:.4}:gm={:.4}:bm={:.4}:rh={:.4}:gh={:.4}:bh={:.4}",
             layer.clip.lift[0], layer.clip.lift[1], layer.clip.lift[2], layer.clip.gamma[0], layer.clip.gamma[1], layer.clip.gamma[2], layer.clip.gain[0], layer.clip.gain[1], layer.clip.gain[2]
         );
-        let mut alpha_scale = (layer.transition_gain * opacity_at(&layer.clip, layer.elapsed)).clamp(0.0, 1.0);
+        let mut alpha_scale =
+            (layer.transition_gain * opacity_at(&layer.clip, layer.elapsed)).clamp(0.0, 1.0);
         let mut blend_filter = String::new();
         let mut overlay_x: i64 = 0;
         if let Some(blend) = layer.blend_out {
@@ -4646,7 +4655,15 @@ mod tests {
         panned.pan = 1.0;
         let tracks = vec![super::TrackControl::default(), panned];
         let (args, _) = super::timeline_playback_audio_args(
-            &[clip.clone()], &media, &tracks, 1, 1.0, 0.0, 48000, 2, 4.0,
+            &[clip.clone()],
+            &media,
+            &tracks,
+            1,
+            1.0,
+            0.0,
+            48000,
+            2,
+            4.0,
         );
         let joined = args.join(" ");
         assert!(
@@ -4654,7 +4671,15 @@ mod tests {
             "full-right pan missing: {joined}"
         );
         let (args, _) = super::timeline_playback_audio_args(
-            &[clip], &media, &tracks, 1, 1.0, 0.0, 48000, 1, 4.0,
+            &[clip],
+            &media,
+            &tracks,
+            1,
+            1.0,
+            0.0,
+            48000,
+            1,
+            4.0,
         );
         assert!(
             !args.join(" ").contains("pan=stereo"),
@@ -4685,7 +4710,7 @@ mod tests {
         assert!((super::opacity_at(&clip, 0.0) - 1.0).abs() < 1e-9); // удержание первого
         assert!((super::opacity_at(&clip, 1.0) - 0.5).abs() < 1e-9); // середина
         assert!((super::opacity_at(&clip, 2.0) - 0.0).abs() < 1e-9); // удержание последнего
-        // Легаси-ключ без поля opacity в JSON — None, прозрачности не задаёт.
+                                                                     // Легаси-ключ без поля opacity в JSON — None, прозрачности не задаёт.
         let legacy: super::TransformKey =
             serde_json::from_str(r#"{"time":0.5,"x":1.0,"y":2.0}"#).unwrap();
         assert_eq!(legacy.opacity, None);
@@ -4704,8 +4729,7 @@ mod tests {
     fn synthetic_opacity_keyframes_fade_exported_frame() {
         use std::sync::atomic::AtomicBool;
         use std::sync::{Arc, Mutex};
-        let dir =
-            std::env::temp_dir().join(format!("nexora-synth-opacity-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("nexora-synth-opacity-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let red = dir.join("red.mp4");
         let status = std::process::Command::new("ffmpeg")

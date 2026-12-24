@@ -761,7 +761,10 @@ impl KadrixApp {
                 ui.horizontal(|ui| {
                     let opacity_suffix = key_opacity
                         .map(|value| {
-                            format!(" · непрозр. {}%", (value.clamp(0.0, 1.0) * 100.0).round() as i64)
+                            format!(
+                                " · непрозр. {}%",
+                                (value.clamp(0.0, 1.0) * 100.0).round() as i64
+                            )
                         })
                         .unwrap_or_default();
                     ui.label(format!(
@@ -932,7 +935,10 @@ impl KadrixApp {
                         );
                     }
                     if ui
-                        .add_enabled(!clip_locked, egui::Button::new("Ключевой кадр прозрачности"))
+                        .add_enabled(
+                            !clip_locked,
+                            egui::Button::new("Ключевой кадр прозрачности"),
+                        )
                         .clicked()
                     {
                         self.remember_edit();
@@ -944,10 +950,7 @@ impl KadrixApp {
                             y: key_y,
                             opacity: Some(opacity as f64),
                         };
-                        media::upsert_transform_key(
-                            &mut self.clips[index].transform_keys,
-                            key,
-                        );
+                        media::upsert_transform_key(&mut self.clips[index].transform_keys, key);
                         self.project_dirty = true;
                         self.seek_timeline();
                     }
@@ -1378,11 +1381,9 @@ impl KadrixApp {
                         let readout = ui
                             .add(
                                 egui::Label::new(
-                                    egui::RichText::new(media::format_pan(
-                                        self.tracks[track].pan,
-                                    ))
-                                    .size(12.0)
-                                    .color(theme::TEXT_SECONDARY),
+                                    egui::RichText::new(media::format_pan(self.tracks[track].pan))
+                                        .size(12.0)
+                                        .color(theme::TEXT_SECONDARY),
                                 )
                                 .sense(Sense::click()),
                             )
