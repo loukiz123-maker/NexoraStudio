@@ -8043,9 +8043,7 @@ fn waveform_bins(
     if width == 0 || height == 0 || cols == 0 || rows == 0 {
         return bins;
     }
-    let full = width
-        .saturating_mul(height)
-        .min(rgba.len() / 4);
+    let full = width.saturating_mul(height).min(rgba.len() / 4);
     for index in 0..full {
         let pixel = &rgba[index * 4..index * 4 + 4];
         if pixel[3] < 16 {
@@ -8105,6 +8103,8 @@ fn draw_frame_scopes(ui: &mut egui::Ui, rgba: Option<&[u8]>, waveform_parade: &m
         ui.label(egui::RichText::new("Волна (waveform)").strong());
         let (wave_rect, _) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), 150.0), egui::Sense::hover());
+        // Свежий painter: прежний заимствовал ui до виджетных вызовов выше.
+        let painter = ui.painter();
         painter.rect_filled(wave_rect, 3.0, theme::BG_APP);
         painter.text(
             wave_rect.center(),
@@ -8166,10 +8166,7 @@ fn draw_frame_scopes(ui: &mut egui::Ui, rgba: Option<&[u8]>, waveform_parade: &m
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new("Волна (waveform)").strong());
-        if ui
-            .selectable_label(!*waveform_parade, "Яркость")
-            .clicked()
-        {
+        if ui.selectable_label(!*waveform_parade, "Яркость").clicked() {
             *waveform_parade = false;
         }
         if ui.selectable_label(*waveform_parade, "RGB-парад").clicked() {
@@ -8178,9 +8175,17 @@ fn draw_frame_scopes(ui: &mut egui::Ui, rgba: Option<&[u8]>, waveform_parade: &m
     });
     let (wave_rect, _) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), 150.0), egui::Sense::hover());
+    // Свежий painter: прежний заимствовал ui до подписи и аллокации выше.
+    let painter = ui.painter();
     painter.rect_filled(wave_rect, 3.0, theme::BG_APP);
     // Шкала IRE: вертикаль кадра — 0 (чёрный) внизу, 255 (белый) вверху.
-    for (label, value) in [("100", 255u32), ("75", 191), ("50", 128), ("25", 64), ("0", 0)] {
+    for (label, value) in [
+        ("100", 255u32),
+        ("75", 191),
+        ("50", 128),
+        ("25", 64),
+        ("0", 0),
+    ] {
         let y = wave_rect.bottom() - value as f32 / 255.0 * wave_rect.height();
         painter.line_segment(
             [
@@ -9316,9 +9321,8 @@ mod project_tests {
         timeline_lane_heights, timeline_lane_tops, timeline_thumbnail_bucket,
         timeline_thumbnail_index, timeline_time_at_x, timeline_track_at_offset, timeline_x_at_time,
         trimmed_start_at, v1_clip_conflicts, waveform_bins, waveform_clip_uv, Clip, DragMode,
-        DragSnapshot,
-        EditMode, KadrixApp, Media, MediaBin, PartnerLookup, ProjectDocument, TimelineMarker,
-        TrackControl, TrimTool, Workspace,
+        DragSnapshot, EditMode, KadrixApp, Media, MediaBin, PartnerLookup, ProjectDocument,
+        TimelineMarker, TrackControl, TrimTool, Workspace,
     };
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -11901,9 +11905,9 @@ mod project_tests {
         // Кадр 2×2: белый, чёрный, красный (яркость 76), прозрачный белый.
         let rgba: Vec<u8> = vec![
             255, 255, 255, 255, // (0,0) белый
-            0, 0, 0, 255,       // (1,0) чёрный
-            255, 0, 0, 255,     // (0,1) красный
-            255, 255, 255, 0,   // (1,1) прозрачный — игнор
+            0, 0, 0, 255, // (1,0) чёрный
+            255, 0, 0, 255, // (0,1) красный
+            255, 255, 255, 0, // (1,1) прозрачный — игнор
         ];
         let (cols, rows) = (2usize, 128usize);
         let luma = waveform_bins(&rgba, 2, 2, cols, rows, 0);
@@ -11921,7 +11925,9 @@ mod project_tests {
         assert_eq!(blue[127], 1);
         assert_eq!(blue[0], 1);
         // Пустой буфер и нулевые размеры — нули без паники.
-        assert!(waveform_bins(&[], 640, 360, 8, 8, 0).iter().all(|&v| v == 0));
+        assert!(waveform_bins(&[], 640, 360, 8, 8, 0)
+            .iter()
+            .all(|&v| v == 0));
         assert!(waveform_bins(&rgba, 0, 0, 4, 4, 0).iter().all(|&v| v == 0));
         assert_eq!(waveform_bins(&rgba, 2, 2, 0, 0, 0).len(), 0);
     }
