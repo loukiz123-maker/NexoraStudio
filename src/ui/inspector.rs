@@ -453,7 +453,12 @@ impl KadrixApp {
                     (clip.speed * 100.0).round() as i64,
                 )
             };
-            match self.beat_cache.get(&clip_key) {
+            let cached_beats = self
+                .beat_cache
+                .lock()
+                .ok()
+                .and_then(|cache| cache.get(&clip_key).cloned());
+            match cached_beats.as_ref() {
                 Some(beats) => {
                     let tempo = media::beat_tempo_bpm(beats)
                         .map(|bpm| format!(" · ≈{bpm:.0} BPM"))
@@ -494,20 +499,9 @@ impl KadrixApp {
         }
     }
 
-    /// Кнопка выбора цвета текста (u8[3] <-> egui sRGB).
+    /// Кнопка выбора цвета текста (egui 0.31 работает прямо с u8[3]).
     fn text_rgb_button(&self, ui: &mut egui::Ui, value: &mut [u8; 3]) -> bool {
-        let mut rgb = [
-            value[0] as f32 / 255.0,
-            value[1] as f32 / 255.0,
-            value[2] as f32 / 255.0,
-        ];
-        let changed = ui
-            .add(egui::color_picker::color_edit_button_srgb(ui, &mut rgb))
-            .changed();
-        if changed {
-            *value = rgb.map(|channel| (channel.clamp(0.0, 1.0) * 255.0).round() as u8);
-        }
-        changed
+        egui::color_picker::color_edit_button_srgb(ui, value).changed()
     }
 
     fn clip_slider<F, G>(

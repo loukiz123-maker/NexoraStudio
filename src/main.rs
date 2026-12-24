@@ -2152,7 +2152,7 @@ struct KadrixApp {
     audio_engine: audio_engine::AudioEngine,
     /// Кэш битов «Авто бит» по (media_id, source_in, duration, speed)
     /// в сотых секунды: анализ клипа — только один раз за сессию.
-    beat_cache: std::collections::HashMap<(u64, i64, i64, i64), Vec<f64>>,
+    beat_cache: std::sync::Mutex<std::collections::HashMap<(u64, i64, i64, i64), Vec<f64>>>,
     audio_log: std::collections::VecDeque<String>,
     audio_graph_signature: Vec<(u64, u32, u32)>,
     audio_restart_requested: bool,
@@ -2530,7 +2530,7 @@ impl Default for KadrixApp {
             next_segment_boundary: 0.0,
             next_playback_generation: 0,
             audio_engine: audio_engine::AudioEngine::new(),
-            beat_cache: std::collections::HashMap::new(),
+            beat_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
             audio_log: std::collections::VecDeque::new(),
             audio_graph_signature: Vec::new(),
             audio_restart_requested: false,
@@ -7335,15 +7335,17 @@ impl KadrixApp {
     /// Биты клипа для «Авто бит»: из кэша сессии или одноразовый
     /// потоковый анализ его аудио (0.2–180 с моно 8 кГц). Возвращает
     /// времена в локальной шкале таймлайна клипа.
-    fn clip_beats_for(&mut self, clip: &Clip) -> Vec<f64> {
+    fn clip_beats_for(&self, clip: &Clip) -> Vec<f64> {
         let key = (
             clip.media_id,
             (clip.source_in * 100.0).round() as i64,
             (clip.duration * 100.0).round() as i64,
             (clip.speed * 100.0).round() as i64,
         );
-        if let Some(beats) = self.beat_cache.get(&key) {
-            return beats.clone();
+        if let Ok(cache) = self.beat_cache.lock() {
+            if let Some(beats) = cache.get(&key) {
+                return beats.clone();
+            }
         }
         let beats = match self.media.iter().find(|asset| asset.id == clip.media_id) {
             Some(asset) => {
@@ -7355,7 +7357,9 @@ impl KadrixApp {
             }
             None => Vec::new(),
         };
-        self.beat_cache.insert(key, beats.clone());
+        if let Ok(mut cache) = self.beat_cache.lock() {
+            cache.insert(key, beats.clone());
+        }
         beats
     }
 
