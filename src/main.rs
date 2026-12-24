@@ -12087,4 +12087,25 @@ mod project_tests {
         // unsupported font file panics here instead of at application startup.
         let _fonts = egui::epaint::text::Fonts::new(1.0, 1024, definitions);
     }
+
+    #[test]
+    fn find_relink_candidates_walks_nested_and_respects_depth() {
+        let dir = std::env::temp_dir().join(format!("nexora-relink-{}", std::process::id()));
+        let nested = dir.join("a/b/c");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(nested.join("movie.mp4"), b"x").unwrap();
+        std::fs::write(dir.join("other.mp4"), b"x").unwrap();
+        // глубже капа глубины (8) — файл не должен находиться
+        let mut deep = dir.clone();
+        for index in 0..10 {
+            deep = deep.join(format!("d{index}"));
+        }
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::write(deep.join("movie.mp4"), b"x").unwrap();
+
+        let found = super::find_relink_candidates(&dir, std::ffi::OsStr::new("movie.mp4"));
+        assert_eq!(found, vec![nested.join("movie.mp4")]);
+        assert!(super::find_relink_candidates(&dir, std::ffi::OsStr::new("absent.mp4")).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
