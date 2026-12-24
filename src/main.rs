@@ -12171,10 +12171,10 @@ mod project_tests {
 
     #[test]
     fn quantize_frame_time_rounds_to_project_frames() {
-        assert_eq!(quantize_frame_time(0.061, 25), 0.08);
-        assert_eq!(quantize_frame_time(1.0, 25), 1.0);
-        assert_eq!(quantize_frame_time(0.0, 25), 0.0);
-        assert_eq!(quantize_frame_time(f64::NAN, 25), 0.0);
+        assert_eq!(quantize_frame_time(0.061, 25.0), 0.08);
+        assert_eq!(quantize_frame_time(1.0, 25.0), 1.0);
+        assert_eq!(quantize_frame_time(0.0, 25.0), 0.0);
+        assert_eq!(quantize_frame_time(f64::NAN, 25.0), 0.0);
     }
 
     #[test]
@@ -12329,13 +12329,13 @@ mod project_tests {
             },
             TrackControl::default(),
         ];
-        assert!(slip_clip_by(&clips, 10, 1.0, 25, &|_| 100.0, 1, &locked_video).is_err());
+        assert!(slip_clip_by(&clips, 10, 1.0, 25.0, &|_| 100.0, 1, &locked_video).is_err());
     }
 
     #[test]
     fn roll_moves_cut_point_and_preserves_total_duration() {
         let clips = vec![op_clip(1, 0, 0.0, 10.0, 4.0), op_clip(2, 0, 4.0, 20.0, 4.0)];
-        let result = roll_edit_at(&clips, 1, 1.0, 25, &|_| 100.0, 1, &[]).unwrap();
+        let result = roll_edit_at(&clips, 1, 1.0, 25.0, &|_| 100.0, 1, &[]).unwrap();
         assert_eq!(op_clip_by_id(&result, 1).duration, 5.0);
         let right = op_clip_by_id(&result, 2);
         assert_eq!(
@@ -12343,12 +12343,12 @@ mod project_tests {
             (5.0, 21.0, 3.0, 8.0)
         );
         // Слишком большой сдвиг влево убьёт левый клип — отказ.
-        assert!(roll_edit_at(&clips, 1, -5.0, 25, &|_| 100.0, 1, &[]).is_err());
+        assert!(roll_edit_at(&clips, 1, -5.0, 25.0, &|_| 100.0, 1, &[]).is_err());
         // Зазор между клипами — roll неприменим.
         let gapped = vec![op_clip(1, 0, 0.0, 10.0, 4.0), op_clip(2, 0, 5.0, 20.0, 4.0)];
-        assert!(roll_edit_at(&gapped, 1, 1.0, 25, &|_| 100.0, 1, &[]).is_err());
+        assert!(roll_edit_at(&gapped, 1, 1.0, 25.0, &|_| 100.0, 1, &[]).is_err());
         // Нет ручки источника после конца левого клипа — отказ.
-        assert!(roll_edit_at(&clips, 1, 1.0, 25, &|_| 13.0, 1, &[]).is_err());
+        assert!(roll_edit_at(&clips, 1, 1.0, 25.0, &|_| 13.0, 1, &[]).is_err());
     }
 
     #[test]
@@ -12356,7 +12356,7 @@ mod project_tests {
         let asset = import_test_asset(true, true);
         let mut clips = linked_pair_fixture();
         clips.extend(added_media_clips(&asset, 0, 4.0, 0.0, 4.0, 1, 1, 20));
-        let result = roll_edit_at(&clips, 10, 1.0, 25, &|_| 100.0, 1, &[]).unwrap();
+        let result = roll_edit_at(&clips, 10, 1.0, 25.0, &|_| 100.0, 1, &[]).unwrap();
         assert_eq!(op_clip_by_id(&result, 10).duration, 5.0);
         assert_eq!(
             (
@@ -12379,7 +12379,7 @@ mod project_tests {
     #[test]
     fn slip_shifts_source_window_without_moving_clip() {
         let clips = vec![op_clip(1, 0, 4.0, 10.0, 4.0)];
-        let result = slip_clip_by(&clips, 1, 1.0, 25, &|_| 100.0, 1, &[]).unwrap();
+        let result = slip_clip_by(&clips, 1, 1.0, 25.0, &|_| 100.0, 1, &[]).unwrap();
         assert_eq!(
             (
                 op_clip_by_id(&result, 1).start,
@@ -12388,8 +12388,8 @@ mod project_tests {
             ),
             (4.0, 11.0, 4.0)
         );
-        assert!(slip_clip_by(&clips, 1, -20.0, 25, &|_| 100.0, 1, &[]).is_err());
-        assert!(slip_clip_by(&clips, 1, 1.0, 25, &|_| 13.0, 1, &[]).is_err());
+        assert!(slip_clip_by(&clips, 1, -20.0, 25.0, &|_| 100.0, 1, &[]).is_err());
+        assert!(slip_clip_by(&clips, 1, 1.0, 25.0, &|_| 13.0, 1, &[]).is_err());
     }
 
     #[test]
@@ -12399,7 +12399,7 @@ mod project_tests {
             op_clip(2, 0, 4.0, 10.0, 4.0),
             op_clip(3, 0, 8.0, 20.0, 4.0),
         ];
-        let result = slide_clip_by(&clips, 2, 1.0, 25, &|_| 100.0, 1, &[]).unwrap();
+        let result = slide_clip_by(&clips, 2, 1.0, 25.0, &|_| 100.0, 1, &[]).unwrap();
         assert_eq!(op_clip_by_id(&result, 1).duration, 5.0);
         assert_eq!(op_clip_by_id(&result, 2).start, 5.0);
         let right = op_clip_by_id(&result, 3);
@@ -12407,9 +12407,9 @@ mod project_tests {
             (right.start, right.source_in, right.duration, right.end()),
             (9.0, 21.0, 3.0, 12.0)
         );
-        assert!(slide_clip_by(&clips, 2, -5.0, 25, &|_| 100.0, 1, &[]).is_err());
+        assert!(slide_clip_by(&clips, 2, -5.0, 25.0, &|_| 100.0, 1, &[]).is_err());
         // Первый клип не имеет левого соседа — slide отказывается.
-        assert!(slide_clip_by(&clips, 1, 1.0, 25, &|_| 100.0, 1, &[]).is_err());
+        assert!(slide_clip_by(&clips, 1, 1.0, 25.0, &|_| 100.0, 1, &[]).is_err());
     }
 
     #[test]
