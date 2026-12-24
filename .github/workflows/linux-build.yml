@@ -75,9 +75,12 @@ jobs:
           raw = pathlib.Path('/tmp/clippy.txt').read_text(errors='replace')
           text = re.sub(r"\x1b\[[0-9;]*m", "", raw)
           lines = text.splitlines()
-          marks = [i for i, line in enumerate(lines) if re.search(r"^(error|warning)(\[|:)", line) or line.strip().startswith("-->")]
-          keep = sorted({j for i in marks for j in range(max(0, i - 1), min(len(lines), i + 3))})
-          out = "\n".join(lines[j] for j in keep)[:9000]
+          err_idx = [i for i, line in enumerate(lines) if line.startswith("error")]
+          blocks = []
+          for i in err_idx:
+              blocks.extend(lines[i:i + 14])
+              blocks.append("-----")
+          out = ("\n".join(blocks) if blocks else "\n".join(lines[-40:]))[:9000]
           for i in range(0, max(len(out), 1), 1400):
               chunk = urllib.parse.quote(out[i:i + 1400])
               print(f"::error title=TEMPCLIP{i // 1400}::{chunk}")
