@@ -578,7 +578,6 @@ impl TextStyle {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
 /// Точки кривой по умолчанию: линейная (без изменений).
 fn default_curve_points() -> Vec<(f64, f64)> {
     vec![(0.0, 0.0), (1.0, 1.0)]
@@ -656,10 +655,7 @@ pub fn color_curves_filter(clip: &Clip) -> String {
     };
     let mut parts: Vec<String> = Vec::new();
     if !ColorCurves::is_identity(&curves.master) {
-        parts.push(format!(
-            "all='{}'",
-            ColorCurves::points_arg(&curves.master)
-        ));
+        parts.push(format!("all='{}'", ColorCurves::points_arg(&curves.master)));
     }
     for (name, points) in [("r", &curves.r), ("g", &curves.g), ("b", &curves.b)] {
         if !ColorCurves::is_identity(points) {
@@ -712,6 +708,7 @@ pub fn curve_remove_nearest(points: &[(f64, f64)], x: f64, y: f64) -> Vec<(f64, 
     }
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Clip {
     pub id: u64,
     pub media_id: u64,
@@ -5012,7 +5009,10 @@ mod tests {
             "{filter}"
         );
         assert!(!filter.contains("g='"), "{filter}");
-        assert!(filter.contains("b='0.000/0.000 0.500/1.000 1.000/1.000'"), "{filter}");
+        assert!(
+            filter.contains("b='0.000/0.000 0.500/1.000 1.000/1.000'"),
+            "{filter}"
+        );
         // Легаси-JSON без поля curves — None (прежняя картинка).
         let mut value = serde_json::to_value(&clip).unwrap();
         value.as_object_mut().unwrap().remove("curves");
@@ -5044,8 +5044,7 @@ mod tests {
     fn synthetic_color_curves_boost_red_channel() {
         use std::sync::atomic::AtomicBool;
         use std::sync::{Arc, Mutex};
-        let dir =
-            std::env::temp_dir().join(format!("nexora-synth-curves-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("nexora-synth-curves-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let gray = dir.join("gray.mp4");
         let status = std::process::Command::new("ffmpeg")
@@ -5113,7 +5112,10 @@ mod tests {
         let frame = super::decode_frame(&out, 0.5).unwrap();
         let i = (180 * 640 + 320) * 4;
         let (r, g, b) = (frame[i] as i32, frame[i + 1] as i32, frame[i + 2] as i32);
-        assert!(r > 170, "red channel should be boosted by curve: r={r} g={g} b={b}");
+        assert!(
+            r > 170,
+            "red channel should be boosted by curve: r={r} g={g} b={b}"
+        );
         assert!(
             (100..=165).contains(&g) && (100..=165).contains(&b),
             "green/blue should stay near gray 128: r={r} g={g} b={b}"
