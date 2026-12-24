@@ -6714,8 +6714,7 @@ impl KadrixApp {
             self.command_palette_index = self.command_palette_index.saturating_sub(1);
         }
         if down && !filtered.is_empty() {
-            self.command_palette_index =
-                (self.command_palette_index + 1).min(filtered.len() - 1);
+            self.command_palette_index = (self.command_palette_index + 1).min(filtered.len() - 1);
         }
         if enter && !filtered.is_empty() {
             let id = catalog[filtered[self.command_palette_index]].2;
@@ -6752,10 +6751,8 @@ impl KadrixApp {
                         }
                         for (position, &catalog_index) in filtered.iter().enumerate() {
                             let (title, _keywords, id) = catalog[catalog_index];
-                            let item = ui.selectable_label(
-                                position == self.command_palette_index,
-                                title,
-                            );
+                            let item =
+                                ui.selectable_label(position == self.command_palette_index, title);
                             if position == self.command_palette_index && (up || down) {
                                 item.scroll_to_me(Some(egui::Align::Center));
                             }
@@ -6839,8 +6836,7 @@ impl KadrixApp {
             }
             "snap" => self.snapping = !self.snapping,
             "safe_zones" => {
-                self.editor_settings.show_safe_zones =
-                    !self.editor_settings.show_safe_zones;
+                self.editor_settings.show_safe_zones = !self.editor_settings.show_safe_zones;
                 self.editor_settings_dirty = true;
             }
             "ws_montage" => self.set_workspace(Workspace::Montage),
@@ -6861,9 +6857,7 @@ impl KadrixApp {
             "mark_out" => {
                 if let Some(asset) = self
                     .selected_media
-                    .and_then(|asset_id| {
-                        self.media.iter().find(|asset| asset.id == asset_id)
-                    })
+                    .and_then(|asset_id| self.media.iter().find(|asset| asset.id == asset_id))
                 {
                     self.source_out = self
                         .source_playhead
@@ -6903,8 +6897,7 @@ impl KadrixApp {
         // Командная палитра (Ctrl+K) — отдельный слой над обычными
         // шорткатами: пока она открыта поиску, остальные не работают.
         if ctx.input(|input| {
-            (input.modifiers.ctrl || input.modifiers.command)
-                && input.key_pressed(egui::Key::K)
+            (input.modifiers.ctrl || input.modifiers.command) && input.key_pressed(egui::Key::K)
         }) {
             if self.show_command_palette {
                 self.show_command_palette = false;
@@ -9761,19 +9754,19 @@ mod project_tests {
         add_media_to_bin, added_media_clips, ambiguous_link_error, browser_empty_hint,
         clip_drag_is_video, collect_media_files, command_catalog, counterpart_source_start_values,
         counterpart_trim_end_keep, counterpart_trimmed_start_values, destination_must_be_confirmed,
-        drag_trim_end_values, drag_trim_start_values, filter_command_indices, format_timecode, frame_histograms,
-        insert_clips_at, link_group_issues, linked_counterpart, linked_delete_ids,
-        linked_drag_candidate, linked_partner_lookup, looks_like_project_file, next_marker_number,
-        overwrite_clips_range, parse_xdg_user_dirs, quantize_frame_time, read_project_document,
-        restore_missing_audio_partners, retimed_duration, retimed_pair_durations,
-        rgb_to_cbcr_offsets, roll_edit_at, safe_zone_rect, shift_audio_tracks_for_video_insertion,
-        shuttle_step_rate, slide_clip_by, slip_clip_by, source_start_trim, split_clip_at,
-        split_clip_with_linked, timeline_lane_heights, timeline_lane_tops,
-        timeline_thumbnail_bucket, timeline_thumbnail_index, timeline_time_at_x,
-        timeline_track_at_offset, timeline_x_at_time, trimmed_start_at, v1_clip_conflicts,
-        vectorscope_bins, waveform_bins, waveform_clip_uv, Clip, DragMode, DragSnapshot, EditMode,
-        KadrixApp, Media, MediaBin, PartnerLookup, ProjectDocument, TimelineMarker, TrackControl,
-        TrimTool, Workspace,
+        drag_trim_end_values, drag_trim_start_values, filter_command_indices, format_timecode,
+        frame_histograms, insert_clips_at, link_group_issues, linked_counterpart,
+        linked_delete_ids, linked_drag_candidate, linked_partner_lookup, looks_like_project_file,
+        next_marker_number, overwrite_clips_range, parse_xdg_user_dirs, quantize_frame_time,
+        read_project_document, restore_missing_audio_partners, retimed_duration,
+        retimed_pair_durations, rgb_to_cbcr_offsets, roll_edit_at, safe_zone_rect,
+        shift_audio_tracks_for_video_insertion, shuttle_step_rate, slide_clip_by, slip_clip_by,
+        source_start_trim, split_clip_at, split_clip_with_linked, timeline_lane_heights,
+        timeline_lane_tops, timeline_thumbnail_bucket, timeline_thumbnail_index,
+        timeline_time_at_x, timeline_track_at_offset, timeline_x_at_time, trimmed_start_at,
+        v1_clip_conflicts, vectorscope_bins, waveform_bins, waveform_clip_uv, Clip, DragMode,
+        DragSnapshot, EditMode, KadrixApp, Media, MediaBin, PartnerLookup, ProjectDocument,
+        TimelineMarker, TrackControl, TrimTool, Workspace,
     };
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
