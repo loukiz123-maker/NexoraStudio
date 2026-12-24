@@ -13137,7 +13137,7 @@ mod project_tests {
             &[asset],
             640,
             360,
-            25,
+            25.0,
             1,
             1,
             &tracks,
