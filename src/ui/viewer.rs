@@ -450,7 +450,7 @@ impl KadrixApp {
             }
             if transport(ui, "−1 кадр", "На один кадр назад", 62.0).clicked() {
                 self.stop_playback();
-                self.playhead = (self.playhead - 1.0 / self.fps.max(1) as f64).max(0.0);
+                self.playhead = (self.playhead - 1.0 / self.fps).max(0.0);
                 self.project_dirty = true;
                 self.seek_timeline();
             }
@@ -475,7 +475,7 @@ impl KadrixApp {
             }
             if transport(ui, "+1 кадр", "На один кадр вперёд", 62.0).clicked() {
                 self.stop_playback();
-                self.playhead += 1.0 / self.fps.max(1) as f64;
+                self.playhead += 1.0 / self.fps;
                 self.project_dirty = true;
                 self.seek_timeline();
             }

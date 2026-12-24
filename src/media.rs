@@ -2571,7 +2571,7 @@ pub fn start_playback_decoder(
     layers: Vec<PreviewLayer>,
     duration: f64,
     target: PreviewTarget,
-    fps: u32,
+    fps: f64,
     stopped: Arc<AtomicBool>,
     frames: SyncSender<Frame>,
     generation: u64,
@@ -2583,9 +2583,13 @@ pub fn start_playback_decoder(
 ) -> Result<(), String> {
     thread::Builder::new().name("kadrix-video-playback".into()).spawn(move || {
         let duration = duration.max(0.05);
-        let fps = fps.clamp(1, 60);
+        let fps = if fps.is_finite() {
+            fps.clamp(1.0, 60.0)
+        } else {
+            24.0
+        };
         let mut args = vec!["-hide_banner".to_owned(), "-loglevel".into(), "error".into()];
-        let mut graph = format!("color=c=black:s={canvas_w}x{canvas_h}:r={fps}:d={duration:.4},format=rgba[playback_base0];");
+        let mut graph = format!("color=c=black:s={canvas_w}x{canvas_h}:r={fps:.3}:d={duration:.4},format=rgba[playback_base0];");
         let mut output_label = "playback_base0".to_owned();
         let mut prev_layer_label = String::new();
         let mut prev_output_label = String::new();
@@ -2698,7 +2702,7 @@ pub fn start_playback_decoder(
             let layer_label = format!("playback_layer{index}");
             let composite_label = format!("playback_composite{index}");
             graph.push_str(&format!(
-                "[{}:v:0]setpts=(PTS-STARTPTS)/{speed:.4},fps={fps},scale={canvas_w}:{canvas_h}:force_original_aspect_ratio=decrease,pad={canvas_w}:{canvas_h}:(ow-iw)/2:(oh-ih)/2,{framing}{rotation},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{curves}{effect_filter}{title_filter},format=rgba{opacity_filter}{transition_filter},format=rgba[{layer_label}];",
+                "[{}:v:0]setpts=(PTS-STARTPTS)/{speed:.4},fps={fps:.3},scale={canvas_w}:{canvas_h}:force_original_aspect_ratio=decrease,pad={canvas_w}:{canvas_h}:(ow-iw)/2:(oh-ih)/2,{framing}{rotation},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{curves}{effect_filter}{title_filter},format=rgba{opacity_filter}{transition_filter},format=rgba[{layer_label}];",
                 index, layer.clip.brightness, layer.clip.contrast, layer.clip.saturation
             ));
             if paired_xfade {
@@ -3257,7 +3261,7 @@ mod tests {
                 &media,
                 1280,
                 720,
-                30,
+                30.0,
                 1,
                 0,
                 &[],
@@ -3848,7 +3852,7 @@ mod tests {
                 &media,
                 640,
                 360,
-                25,
+                25.0,
                 1,
                 1,
                 &tracks,
@@ -4126,7 +4130,7 @@ mod tests {
             &media,
             640,
             360,
-            25,
+            25.0,
             1,
             0,
             &[],
@@ -4783,7 +4787,7 @@ mod tests {
             &media,
             640,
             360,
-            25,
+            25.0,
             1,
             1,
             &tracks,
@@ -5096,7 +5100,7 @@ mod tests {
             &media,
             640,
             360,
-            25,
+            25.0,
             1,
             1,
             &tracks,
@@ -5193,7 +5197,7 @@ mod tests {
             &media,
             640,
             360,
-            25,
+            25.0,
             1,
             1,
             &tracks,
@@ -5221,6 +5225,82 @@ mod tests {
             center_red(&late) < 90,
             "late frame should fade toward black base: {}",
             center_red(&late)
+        );
+    }
+
+    #[test]
+    fn synthetic_render_at_ntsc_rate_reports_fractional_fps() {
+        use std::sync::atomic::AtomicBool;
+        use std::sync::{Arc, Mutex};
+        let dir =
+            std::env::temp_dir().join(format!("nexora-synth-ntsc-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let src = dir.join("src.mp4");
+        let status = std::process::Command::new("ffmpeg")
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=0x204080:s=640x360:r=25:d=1",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                &src.to_string_lossy(),
+            ])
+            .status();
+        let Ok(status) = status else {
+            eprintln!("::warning title=NTSCCTEST::ffmpeg unavailable, skipped");
+            return;
+        };
+        assert!(status.success(), "lavfi generation failed");
+        let media = vec![super::Media {
+            id: 1,
+            path: src,
+            duration: 1.0,
+            width: 640,
+            height: 360,
+            fps: 25.0,
+            has_video: true,
+            has_audio: false,
+            favorite: false,
+            is_image: false,
+        }];
+        let mut clip = test_clip(1, 0, 0.0, 1);
+        clip.duration = 1.0;
+        let tracks = vec![
+            super::TrackControl::default(),
+            super::TrackControl::default(),
+        ];
+        let out = dir.join("ntsc29.mp4");
+        let ntsc29 = 30000.0 / 1001.0;
+        let rendered = super::render_mp4(
+            &[clip],
+            &media,
+            640,
+            360,
+            ntsc29,
+            1,
+            1,
+            &tracks,
+            1.0,
+            super::RenderProfile::Fast,
+            false,
+            &out,
+            Arc::new(Mutex::new(None)),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(|_| {}),
+        );
+        assert!(rendered.is_ok(), "render failed: {rendered:?}");
+        let probed = super::probe(1, out).expect("probe rendered file");
+        assert!(
+            (probed.fps - ntsc29).abs() < 0.05,
+            "output fps should be NTSC 29.97, got {}",
+            probed.fps
         );
     }
 }
@@ -5794,7 +5874,7 @@ pub fn render_mp4(
     media: &[Media],
     width: u32,
     height: u32,
-    fps: u32,
+    fps: f64,
     video_tracks: usize,
     audio_tracks: usize,
     tracks: &[TrackControl],
@@ -5808,7 +5888,11 @@ pub fn render_mp4(
 ) -> Result<String, String> {
     let width = width.clamp(320, 7680);
     let height = height.clamp(320, 4320);
-    let fps = fps.clamp(1, 120);
+    let fps = if fps.is_finite() {
+        fps.clamp(1.0, 120.0)
+    } else {
+        24.0
+    };
     // VA-API включается только при реальном наличии рендер-узла DRM и
     // энкодера h264_vaapi в системном FFmpeg; иначе — программный libx264.
     let vaapi_device = if use_vaapi {
@@ -5870,7 +5954,7 @@ pub fn render_mp4(
         if gap > 0.01 {
             let v = format!("gapv{segment_id}");
             graph.push_str(&format!(
-                "color=c=black:s={width}x{height}:r={fps}:d={gap:.4},format=yuv420p,setsar=1[{v}];"
+                "color=c=black:s={width}x{height}:r={fps:.3}:d={gap:.4},format=yuv420p,setsar=1[{v}];"
             ));
             base_entries.push(BaseEntry {
                 v,
@@ -5893,7 +5977,7 @@ pub fn render_mp4(
         if !video_track_visible(tracks, clip.track, video_tracks) {
             let v = format!("gapv{segment_id}");
             graph.push_str(&format!(
-                "color=c=black:s={width}x{height}:r={fps}:d={:.4},format=yuv420p,setsar=1[{v}];",
+                "color=c=black:s={width}x{height}:r={fps:.3}:d={:.4},format=yuv420p,setsar=1[{v}];",
                 clip.duration
             ));
             base_entries.push(BaseEntry {
@@ -5983,11 +6067,11 @@ pub fn render_mp4(
         let opacity = clip.opacity.clamp(0.0, 1.0);
         let video_tail = if opacity < 0.999 {
             format!(
-                ",fps={fps},format=rgba,colorchannelmixer=aa={opacity:.4},format=yuva420p[vop{segment_id}];color=c=black:s={width}x{height}:r={fps}:d={:.4},format=rgba[vbase{segment_id}];[vbase{segment_id}][vop{segment_id}]overlay=0:0:eof_action=pass:shortest=1[{video_label}];",
+                ",fps={fps:.3},format=rgba,colorchannelmixer=aa={opacity:.4},format=yuva420p[vop{segment_id}];color=c=black:s={width}x{height}:r={fps:.3}:d={:.4},format=rgba[vbase{segment_id}];[vbase{segment_id}][vop{segment_id}]overlay=0:0:eof_action=pass:shortest=1[{video_label}];",
                 ext_dur
             )
         } else {
-            format!(",fps={fps},format=yuv420p[{video_label}];")
+            format!(",fps={fps:.3},format=yuv420p[{video_label}];")
         };
         graph.push_str(&format!(
             "[{input_id}:v:0]trim=start={:.4}:duration={:.4},setpts=(PTS-STARTPTS)/{:.4},scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,{framing}{rotation},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{curves}{effect_filter}{title_filter}{video_tail}",
@@ -6019,13 +6103,13 @@ pub fn render_mp4(
 
     let mut video_output_label: String;
     if base_entries.is_empty() {
-        graph.push_str(&format!("color=c=black:s={width}x{height}:r={fps}:d={duration:.4},format=yuv420p,setsar=1[vcat];anullsrc=r=48000:cl=stereo,atrim=duration={duration:.4}[acat];"));
+        graph.push_str(&format!("color=c=black:s={width}x{height}:r={fps:.3}:d={duration:.4},format=yuv420p,setsar=1[vcat];anullsrc=r=48000:cl=stereo,atrim=duration={duration:.4}[acat];"));
         video_output_label = "vcat".to_owned();
     } else {
         let tail = (duration - timeline_end).max(0.0);
         if tail > 0.001 {
             let v = format!("gapv{segment_id}");
-            graph.push_str(&format!("color=c=black:s={width}x{height}:r={fps}:d={tail:.4},format=yuv420p,setsar=1[{v}];"));
+            graph.push_str(&format!("color=c=black:s={width}x{height}:r={fps:.3}:d={tail:.4},format=yuv420p,setsar=1[{v}];"));
             base_entries.push(BaseEntry {
                 v,
                 trans_from_prev: None,
@@ -6135,7 +6219,7 @@ pub fn render_mp4(
                     if gap > 0.001 && trans_from_prev.is_none() {
                         let v = format!("ovgap{seg}");
                         graph.push_str(&format!(
-                            "color=c=black@0.0:s={width}x{height}:r={fps}:d={gap:.4},format=yuva420p,setsar=1[{v}];"
+                            "color=c=black@0.0:s={width}x{height}:r={fps:.3}:d={gap:.4},format=yuva420p,setsar=1[{v}];"
                         ));
                         entries.push(OvEntry {
                             v,
@@ -6217,7 +6301,7 @@ pub fn render_mp4(
                 };
                 let label = format!("video_overlay{seg}");
                 graph.push_str(&format!(
-                    "[{input_id}:v:0]trim=start={trim_start:.4}:duration={source_duration:.4},setpts=(PTS-STARTPTS)/{speed:.4},format=rgba{opacity_filter},{framing}{rotation},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{curves}{effect_filter}{title_filter},fps={fps},format=yuva420p[{label}];",
+                    "[{input_id}:v:0]trim=start={trim_start:.4}:duration={source_duration:.4},setpts=(PTS-STARTPTS)/{speed:.4},format=rgba{opacity_filter},{framing}{rotation},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{curves}{effect_filter}{title_filter},fps={fps:.3},format=yuva420p[{label}];",
                     clip.brightness, clip.contrast, clip.saturation
                 ));
                 entries.push(OvEntry {

@@ -201,7 +201,7 @@ struct ProjectCard {
     name: String,
     width: u32,
     height: u32,
-    fps: u32,
+    fps: f64,
     clips: usize,
     modified: String,
     modified_order: u64,
@@ -962,17 +962,106 @@ impl TrimTool {
     }
 }
 
+/// Санитизация частоты кадров проекта: нечисловое — 24, кламп [1, 120].
+/// Единственная точка приведения fps; остальные места доверяют инварианту.
+fn sanitize_fps(fps: f64) -> f64 {
+    if fps.is_finite() {
+        fps.clamp(1.0, 120.0)
+    } else {
+        24.0
+    }
+}
+
+/// Человекочитаемая частота для UI: «24», «29.97», «23.976» (без хвоста).
+fn format_fps_rate(fps: f64) -> String {
+    let fps = sanitize_fps(fps);
+    if (fps - fps.round()).abs() < 1e-9 {
+        format!("{:.0}", fps)
+    } else if (fps - 24000.0 / 1001.0).abs() < 0.001 {
+        "23.976".to_string()
+    } else if (fps - 30000.0 / 1001.0).abs() < 0.001 {
+        "29.97".to_string()
+    } else if (fps - 60000.0 / 1001.0).abs() < 0.001 {
+        "59.94".to_string()
+    } else {
+        format!("{fps:.2}")
+    }
+}
+
+/// Параметры drop-frame таймкода для NTSC-частот: (номинальный fps,
+/// число пропускаемых номеров кадров в начале каждой минуты, кроме
+/// каждой десятой). 23.976 здесь нет — для неё обычный показ.
+fn drop_frame_params(fps: f64) -> Option<(u64, u64)> {
+    if (fps - 30000.0 / 1001.0).abs() < 0.01 {
+        Some((30, 2))
+    } else if (fps - 60000.0 / 1001.0).abs() < 0.01 {
+        Some((60, 4))
+    } else {
+        None
+    }
+}
+
+fn format_drop_frame_timecode(seconds: f64, fps: f64, nominal: u64, drop: u64) -> String {
+    let real_frames = (seconds * fps).floor() as u64;
+    let per_10_minutes = nominal * 600 - drop * 9;
+    let first_minute = nominal * 60;
+    let dropped_minute = nominal * 60 - drop;
+    let ten_minutes = real_frames / per_10_minutes;
+    let remainder = real_frames % per_10_minutes;
+    let mut nominal_count = ten_minutes * nominal * 600 + remainder;
+    if remainder >= first_minute {
+        let dropped_minutes = (remainder - first_minute) / dropped_minute + 1;
+        nominal_count += drop * dropped_minutes;
+    }
+    let total_seconds = nominal_count / nominal;
+    let frame = nominal_count % nominal;
+    format!(
+        "{:02}:{:02}:{:02}:{:02}",
+        total_seconds / 3_600,
+        (total_seconds / 60) % 60,
+        total_seconds % 60,
+        frame
+    )
+}
+
+/// Обратное преобразование номинального DF-номера кадра в реальные
+/// кадры; пропущенные номера (начало «пропускаемой» минуты) — None.
+fn drop_frame_nominal_to_real(
+    hours: i64,
+    minutes: i64,
+    secs: i64,
+    frames: i64,
+    nominal: u64,
+    drop: u64,
+) -> Option<u64> {
+    if minutes > 59 || secs > 59 || frames < 0 || frames as u64 >= nominal {
+        return None;
+    }
+    let nominal_count =
+        ((hours * 3600 + minutes * 60 + secs) * nominal as i64 + frames) as u64;
+    let per_10_nominal = nominal * 600;
+    let ten_minutes = nominal_count / per_10_nominal;
+    let remainder = nominal_count % per_10_nominal;
+    let minute_in_block = remainder / (nominal * 60);
+    let offset_in_minute = remainder % (nominal * 60);
+    if minute_in_block > 0 && offset_in_minute < drop {
+        return None;
+    }
+    let dropped_before = drop * minute_in_block;
+    Some(ten_minutes * (per_10_nominal - drop * 9) + (remainder - dropped_before))
+}
+
 /// Округление таймлайн-момента к ближайшему кадру проекта.
-fn quantize_frame_time(seconds: f64, fps: u32) -> f64 {
-    let fps = fps.max(1) as f64;
+fn quantize_frame_time(seconds: f64, fps: f64) -> f64 {
+    let fps = sanitize_fps(fps);
     if !seconds.is_finite() {
         return 0.0;
     }
     (seconds * fps).round() / fps
 }
 
-fn frame_duration(fps: u32) -> f64 {
-    1.0 / fps.max(1) as f64
+fn frame_duration(fps: f64) -> f64 {
+    1.0 / sanitize_fps(fps)
 }
 
 fn track_is_locked(tracks: &[TrackControl], track: usize) -> bool {
@@ -1294,7 +1383,7 @@ fn roll_edit_at(
     clips: &[Clip],
     left_id: u64,
     delta_seconds: f64,
-    fps: u32,
+    fps: f64,
     media_duration: &dyn Fn(u64) -> f64,
     video_tracks: usize,
     tracks: &[TrackControl],
@@ -1355,7 +1444,7 @@ fn slip_clip_by(
     clips: &[Clip],
     clip_id: u64,
     delta_seconds: f64,
-    fps: u32,
+    fps: f64,
     media_duration: &dyn Fn(u64) -> f64,
     video_tracks: usize,
     tracks: &[TrackControl],
@@ -1433,7 +1522,7 @@ fn slide_clip_by(
     clips: &[Clip],
     clip_id: u64,
     delta_seconds: f64,
-    fps: u32,
+    fps: f64,
     media_duration: &dyn Fn(u64) -> f64,
     video_tracks: usize,
     tracks: &[TrackControl],
@@ -1863,7 +1952,7 @@ struct ProjectDocument {
     #[serde(default = "default_height")]
     height: u32,
     #[serde(default = "default_fps")]
-    fps: u32,
+    fps: f64,
     playhead: f64,
 }
 
@@ -1872,7 +1961,7 @@ struct ProjectScanCard {
     name: String,
     width: u32,
     height: u32,
-    fps: u32,
+    fps: f64,
     clips: usize,
     modified: String,
     modified_order: u64,
@@ -2040,7 +2129,7 @@ struct ExportRequest {
     assets: Vec<Media>,
     width: u32,
     height: u32,
-    fps: u32,
+    fps: f64,
     video_tracks: usize,
     audio_tracks: usize,
     tracks: Vec<TrackControl>,
@@ -2089,8 +2178,8 @@ fn default_width() -> u32 {
 fn default_height() -> u32 {
     1080
 }
-fn default_fps() -> u32 {
-    24
+fn default_fps() -> f64 {
+    24.0
 }
 
 struct KadrixApp {
@@ -2288,7 +2377,7 @@ struct KadrixApp {
     project_dirty: bool,
     width: u32,
     height: u32,
-    fps: u32,
+    fps: f64,
     render_profile: media::RenderProfile,
     project_cards: Vec<ProjectCard>,
     projects_loaded: bool,
@@ -2297,7 +2386,9 @@ struct KadrixApp {
     create_project_open: bool,
     create_project_name: String,
     create_preset: usize,
-    create_fps: u32,
+    /// Переопределение частоты экспорта (None — как в проекте).
+    export_fps_override: Option<f64>,
+    create_fps: f64,
     rename_project: Option<PathBuf>,
     rename_value: String,
     delete_project: Option<PathBuf>,
@@ -2651,7 +2742,7 @@ impl Default for KadrixApp {
             project_dirty: false,
             width: 1920,
             height: 1080,
-            fps: 24,
+            fps: 24.0,
             render_profile: media::RenderProfile::Fast,
             project_cards: Vec::new(),
             projects_loaded: false,
@@ -2660,7 +2751,8 @@ impl Default for KadrixApp {
             create_project_open: false,
             create_project_name: "Новый проект".into(),
             create_preset: 0,
-            create_fps: 24,
+            create_fps: 24.0,
+            export_fps_override: None,
             rename_project: None,
             rename_value: String::new(),
             delete_project: None,
@@ -3386,7 +3478,7 @@ impl KadrixApp {
                     self.project_open_in_flight = false;
                     match result {
                         Ok((project, path)) => {
-                            if !(1..=8).contains(&project.version) {
+                            if !(1..=9).contains(&project.version) {
                                 self.project_load_error = Some("Версия файла проекта не поддерживается. Выберите другой файл проекта.".into());
                             } else {
                                 let missing_media: Vec<(u64, PathBuf)> = project
@@ -3402,7 +3494,8 @@ impl KadrixApp {
                                 self.project_name = project.name;
                                 self.width = project.width.clamp(320, 7680);
                                 self.height = project.height.clamp(320, 4320);
-                                self.fps = project.fps.clamp(1, 120);
+                                self.fps = sanitize_fps(project.fps);
+                                self.export_fps_override = None;
                                 self.active_project_path = Some(path.clone());
                                 self.last_autosave = Instant::now();
                                 self.project_dirty = false;
@@ -4007,7 +4100,9 @@ impl KadrixApp {
                                                 let format_row = ui.add(
                                                     egui::Label::new(format!(
                                                         "{}×{} · {} FPS",
-                                                        card.width, card.height, card.fps
+                                                        card.width,
+                                                        card.height,
+                                                        format_fps_rate(card.fps)
                                                     ))
                                                     .sense(Sense::click()),
                                                 );
@@ -4100,13 +4195,22 @@ impl KadrixApp {
                             }
                         });
                     egui::ComboBox::from_label("Частота кадров")
-                        .selected_text(format!("{} FPS", self.create_fps))
+                        .selected_text(format!("{} FPS", format_fps_rate(self.create_fps)))
                         .show_ui(ui, |ui| {
-                            for fps in [24, 30, 60] {
+                            for (label, fps) in [
+                                ("23.976", 24000.0 / 1001.0),
+                                ("24", 24.0),
+                                ("25", 25.0),
+                                ("29.97", 30000.0 / 1001.0),
+                                ("30", 30.0),
+                                ("50", 50.0),
+                                ("59.94", 60000.0 / 1001.0),
+                                ("60", 60.0),
+                            ] {
                                 ui.selectable_value(
                                     &mut self.create_fps,
                                     fps,
-                                    format!("{fps} FPS"),
+                                    format!("{label} FPS"),
                                 );
                             }
                         });
@@ -5198,7 +5302,7 @@ impl KadrixApp {
                 .map(|asset| asset.duration)
                 .unwrap_or(f64::MAX)
         };
-        let delta = delta_frames as f64 / self.fps.max(1) as f64;
+        let delta = delta_frames as f64 / self.fps;
         let result = match kind {
             TrimTool::Hand | TrimTool::Zoom => return,
             TrimTool::Roll => {
@@ -6371,7 +6475,7 @@ impl KadrixApp {
 
     fn project_document(&self) -> ProjectDocument {
         ProjectDocument {
-            version: 8,
+            version: 9,
             name: self.project_name.clone(),
             media: self.media.clone(),
             clips: self.clips.clone(),
@@ -6468,7 +6572,8 @@ impl KadrixApp {
         self.trim_tool = TrimTool::Selection;
         self.width = 1920;
         self.height = 1080;
-        self.fps = 24;
+        self.fps = 24.0;
+        self.export_fps_override = None;
         self.undo_stack.clear();
         self.redo_stack.clear();
         self.last_coalesced_edit = None;
@@ -6490,7 +6595,8 @@ impl KadrixApp {
         };
         self.width = width;
         self.height = height;
-        self.fps = self.create_fps;
+        self.fps = sanitize_fps(self.create_fps);
+        self.export_fps_override = None;
         self.media.clear();
         self.bins.clear();
         self.active_bin = None;
@@ -6658,7 +6764,7 @@ impl KadrixApp {
             assets: self.media.clone(),
             width,
             height,
-            fps: self.fps,
+            fps: sanitize_fps(self.export_fps_override.unwrap_or(self.fps)),
             video_tracks: self.video_tracks,
             audio_tracks: self.audio_tracks,
             tracks: self.tracks.clone(),
@@ -6920,13 +7026,13 @@ impl KadrixApp {
             }
             "frame_back" => {
                 self.stop_playback();
-                self.playhead = (self.playhead - 1.0 / self.fps.max(1) as f64).max(0.0);
+                self.playhead = (self.playhead - 1.0 / self.fps).max(0.0);
                 self.project_dirty = true;
                 self.seek_timeline();
             }
             "frame_forward" => {
                 self.stop_playback();
-                self.playhead += 1.0 / self.fps.max(1) as f64;
+                self.playhead += 1.0 / self.fps;
                 self.project_dirty = true;
                 self.seek_timeline();
             }
@@ -7088,13 +7194,13 @@ impl KadrixApp {
         }
         if self.shortcut_pressed(ctx, "frame_back") {
             self.stop_playback();
-            self.playhead = (self.playhead - 1.0 / self.fps.max(1) as f64).max(0.0);
+            self.playhead = (self.playhead - 1.0 / self.fps).max(0.0);
             self.project_dirty = true;
             self.seek_timeline();
         }
         if self.shortcut_pressed(ctx, "frame_forward") {
             self.stop_playback();
-            self.playhead += 1.0 / self.fps.max(1) as f64;
+            self.playhead += 1.0 / self.fps;
             self.project_dirty = true;
             self.seek_timeline();
         }
@@ -9797,11 +9903,23 @@ fn set_texture(
     }
 }
 
-fn format_timecode(seconds: f64, fps: u32) -> String {
-    let fps = fps.clamp(1, 120) as u64;
-    let total_frames = (seconds.max(0.0) * fps as f64).floor() as u64;
-    let total_seconds = total_frames / fps;
-    let frame = total_frames % fps;
+fn format_timecode(seconds: f64, fps: f64) -> String {
+    let fps = sanitize_fps(fps);
+    let seconds = if seconds.is_finite() {
+        seconds.max(0.0)
+    } else {
+        0.0
+    };
+    if let Some((nominal, drop)) = drop_frame_params(fps) {
+        return format_drop_frame_timecode(seconds, fps, nominal, drop);
+    }
+    // Реальные секунды + номинальный кадр: при целых fps результат
+    // бит-в-бит как у прежнего целочисленного алгоритма; при дробных —
+    // монотонно и обратимо парсится, без дрейфа номинального деления.
+    let total_seconds = seconds.floor() as u64;
+    let fraction = seconds - total_seconds as f64;
+    let nominal = fps.ceil() as u64;
+    let frame = ((fraction * fps).floor() as u64).min(nominal - 1);
     format!(
         "{:02}:{:02}:{:02}:{:02}",
         total_seconds / 3_600,
@@ -9815,27 +9933,35 @@ fn format_timecode(seconds: f64, fps: u32) -> String {
 /// Поддерживается: `HH:MM:SS:FF` (старшие части можно опускать), голое число
 /// группами по две цифры справа (FF, SS, MM, HH), `+N`/`-N` — сдвиг в кадрах
 /// от текущего времени. Результат ограничивается `[0, duration]`.
-fn parse_timecode_input(input: &str, fps: u32, current: f64, duration: f64) -> Option<f64> {
-    let fps = fps.max(1) as i64;
+fn parse_timecode_input(input: &str, fps: f64, current: f64, duration: f64) -> Option<f64> {
+    let fps = sanitize_fps(fps);
     let text = input.trim();
     if text.is_empty() {
         return None;
     }
     let relative_sign = if text.starts_with('-') { -1.0 } else { 1.0 };
     let relative_rest = text.strip_prefix('+').or_else(|| text.strip_prefix('-'));
-    let absolute_frames = |fields: [i64; 4]| -> Option<i64> {
+    let absolute_seconds = |fields: [i64; 4]| -> Option<f64> {
         let [hours, minutes, secs, frames] = fields;
-        if minutes > 59 || secs > 59 || frames >= fps {
+        if minutes > 59 || secs > 59 || frames < 0 {
             return None;
         }
-        Some((hours * 3600 + minutes * 60 + secs) * fps + frames)
+        if let Some((nominal, drop)) = drop_frame_params(fps) {
+            let real_frames =
+                drop_frame_nominal_to_real(hours, minutes, secs, frames, nominal, drop)?;
+            return Some(real_frames as f64 / fps);
+        }
+        if frames as f64 >= fps {
+            return None;
+        }
+        Some((hours * 3600 + minutes * 60 + secs) as f64 + frames as f64 / fps)
     };
     let seconds = if let Some(rest) = relative_rest {
         if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
             return None;
         }
         let frames: i64 = rest.parse().ok()?;
-        current + relative_sign * frames as f64 / fps as f64
+        current + relative_sign * frames as f64 / fps
     } else if text.contains(':') {
         let parts: Vec<&str> = text.split(':').collect();
         if parts.is_empty() || parts.len() > 4 {
@@ -9848,7 +9974,7 @@ fn parse_timecode_input(input: &str, fps: u32, current: f64, duration: f64) -> O
             }
             fields[3 - (parts.len() - 1 - index)] = part.parse().ok()?;
         }
-        absolute_frames(fields)? as f64 / fps as f64
+        absolute_seconds(fields)?
     } else {
         if !text.bytes().all(|b| b.is_ascii_digit()) {
             return None;
@@ -9867,7 +9993,7 @@ fn parse_timecode_input(input: &str, fps: u32, current: f64, duration: f64) -> O
         if !rest.is_empty() {
             return None;
         }
-        absolute_frames(fields)? as f64 / fps as f64
+        absolute_seconds(fields)?
     };
     Some(seconds.clamp(0.0, duration.max(0.0)))
 }
@@ -9976,12 +10102,12 @@ mod project_tests {
         add_media_to_bin, added_media_clips, ambiguous_link_error, browser_empty_hint,
         clip_drag_is_video, collect_media_files, command_catalog, counterpart_source_start_values,
         counterpart_trim_end_keep, counterpart_trimmed_start_values, destination_must_be_confirmed,
-        drag_trim_end_values, drag_trim_start_values, filter_command_indices, format_timecode,
+        drag_trim_end_values, drag_trim_start_values, filter_command_indices, format_fps_rate, format_timecode,
         frame_histograms, insert_clips_at, link_group_issues, linked_counterpart,
         linked_delete_ids, linked_drag_candidate, linked_partner_lookup, looks_like_project_file,
         next_marker_number, overwrite_clips_range, parse_xdg_user_dirs, quantize_frame_time,
         read_project_document, restore_missing_audio_partners, retimed_duration,
-        retimed_pair_durations, rgb_to_cbcr_offsets, roll_edit_at, safe_zone_rect,
+        retimed_pair_durations, rgb_to_cbcr_offsets, roll_edit_at, safe_zone_rect, sanitize_fps,
         shift_audio_tracks_for_video_insertion, shuttle_step_rate, slide_clip_by, slip_clip_by,
         source_start_trim, split_clip_at, split_clip_with_linked, timeline_lane_heights,
         timeline_lane_tops, timeline_thumbnail_bucket, timeline_thumbnail_index,
@@ -10158,7 +10284,7 @@ mod project_tests {
             master_volume: 1.0,
             width: 1920,
             height: 1080,
-            fps: 24,
+            fps: 24.0,
             playhead: 3.25,
         };
         let json = serde_json::to_vec(&project).unwrap();
@@ -10371,15 +10497,65 @@ mod project_tests {
 
     #[test]
     fn timecode_uses_the_project_frame_rate() {
-        assert_eq!(format_timecode(61.5, 30), "00:01:01:15");
-        assert_eq!(format_timecode(1.0, 24), "00:00:01:00");
+        assert_eq!(format_timecode(61.5, 30.0), "00:01:01:15");
+        assert_eq!(format_timecode(1.0, 24.0), "00:00:01:00");
+    }
+
+    #[test]
+    fn timecode_fractional_rates_and_drop_frame() {
+        use super::{format_timecode, parse_timecode_input};
+        let ntsc29 = 30000.0 / 1001.0;
+        let ntsc59 = 60000.0 / 1001.0;
+        let p976 = 24000.0 / 1001.0;
+        // Обычный (не DF) дробный режим: реальные секунды + номинальный кадр.
+        assert_eq!(format_timecode(60.0, p976), "00:01:00:00");
+        assert_eq!(format_timecode(59.99, p976), "00:00:59:23");
+        assert_eq!(format_timecode(1.5, p976), "00:00:01:11");
+        // Drop-frame 29.97: границы минут и десятой минуты.
+        assert_eq!(format_timecode(1799.5 / ntsc29, ntsc29), "00:00:59:29");
+        assert_eq!(format_timecode(1800.5 / ntsc29, ntsc29), "00:01:00:02");
+        assert_eq!(format_timecode(17982.5 / ntsc29, ntsc29), "00:10:00:00");
+        assert_eq!(format_timecode(19782.5 / ntsc29, ntsc29), "00:11:00:02");
+        // Парсинг DF: пропущенные номера недействительны, валидные обратимы.
+        assert_eq!(parse_timecode_input("00:01:00:00", ntsc29, 0.0, 100000.0), None);
+        assert_eq!(parse_timecode_input("00:01:00:01", ntsc29, 0.0, 100000.0), None);
+        let parsed = parse_timecode_input("00:01:00:02", ntsc29, 0.0, 100000.0).unwrap();
+        assert!((parsed - 1800.0 / ntsc29).abs() < 1e-9);
+        assert_eq!(format_timecode(parsed, ntsc29), "00:01:00:02");
+        let parsed10 = parse_timecode_input("00:10:00:00", ntsc29, 0.0, 100000.0).unwrap();
+        assert!((parsed10 - 17982.0 / ntsc29).abs() < 1e-9);
+        // 59.94: пропуск четырёх номеров в начале минуты.
+        assert_eq!(format_timecode(3600.5 / ntsc59, ntsc59), "00:01:00:04");
+        assert_eq!(parse_timecode_input("00:01:00:03", ntsc59, 0.0, 100000.0), None);
+        let parsed59 = parse_timecode_input("00:01:00:04", ntsc59, 0.0, 100000.0).unwrap();
+        assert!((parsed59 - 3600.0 / ntsc59).abs() < 1e-9);
+        // Квантование к кадрам 29.97: граница на полкадра.
+        let step = 1.0 / ntsc29;
+        assert!((quantize_frame_time(step * 10.49, ntsc29) - step * 10.0).abs() < 1e-9);
+        assert!((quantize_frame_time(step * 10.51, ntsc29) - step * 11.0).abs() < 1e-9);
+        // Сохранение дробного fps: round-trip через JSON бит-в-бит.
+        for value in [ntsc29, ntsc59, p976, 24.0] {
+            let raw = serde_json::to_string(&value).unwrap();
+            let back: f64 = serde_json::from_str(&raw).unwrap();
+            assert_eq!(back, value);
+        }
+        // Легаси-целое читается в f64; sanitize приводит мусор к норме.
+        let legacy: f64 = serde_json::from_str("24").unwrap();
+        assert_eq!(legacy, 24.0);
+        assert_eq!(sanitize_fps(f64::NAN), 24.0);
+        assert_eq!(sanitize_fps(0.0), 1.0);
+        assert_eq!(sanitize_fps(500.0), 120.0);
+        assert_eq!(format_fps_rate(24.0), "24");
+        assert_eq!(format_fps_rate(ntsc29), "29.97");
+        assert_eq!(format_fps_rate(ntsc59), "59.94");
+        assert_eq!(format_fps_rate(p976), "23.976");
     }
 
     #[test]
     fn timecode_input_parses_absolute_relative_and_rejects_invalid() {
         use super::parse_timecode_input;
         let frames = |input: &str, current: f64| {
-            parse_timecode_input(input, 25, current, 600.0).map(|s| (s * 25.0).round() as i64)
+            parse_timecode_input(input, 25.0, current, 600.0).map(|s| (s * 25.0).round() as i64)
         };
         assert_eq!(frames("1000", 0.0), Some(250));
         assert_eq!(frames("00:01:00:12", 0.0), Some(1512));
@@ -11081,7 +11257,7 @@ mod project_tests {
             master_volume: 1.0,
             width: 1920,
             height: 1080,
-            fps: 24,
+            fps: 24.0,
             playhead: 0.0,
         };
         let json = serde_json::to_vec(&project).unwrap();
@@ -11938,7 +12114,7 @@ mod project_tests {
             master_volume: 1.0,
             width: 1920,
             height: 1080,
-            fps: 24,
+            fps: 24.0,
             playhead: 0.0,
         };
         let json = serde_json::to_vec(&project).unwrap();

@@ -27,7 +27,50 @@ impl KadrixApp {
                 let (out_w, out_h) =
                     export_dimensions(self.export_preset, (self.width, self.height));
                 ui.label("Контейнер: MP4 (H.264, AAC)");
-                ui.label(format!("Видео: {out_w}×{out_h} · {} FPS", self.fps));
+                ui.label(format!(
+                    "Видео: {out_w}×{out_h} · {} FPS",
+                    format_fps_rate(self.export_fps_override.unwrap_or(self.fps))
+                ));
+                ui.horizontal(|ui| {
+                    ui.label("Частота экспорта:");
+                    let mut override_value = self.export_fps_override;
+                    egui::ComboBox::from_id_salt("export_fps")
+                        .selected_text(match override_value {
+                            Some(value) => format!("{} FPS", format_fps_rate(value)),
+                            None => format!("Как в проекте ({})", format_fps_rate(self.fps)),
+                        })
+                        .show_ui(ui, |ui| {
+                            if ui
+                                .selectable_label(override_value.is_none(), "Как в проекте")
+                                .clicked()
+                            {
+                                override_value = None;
+                            }
+                            for (label, value) in [
+                                ("23.976", 24000.0 / 1001.0),
+                                ("24", 24.0),
+                                ("25", 25.0),
+                                ("29.97", 30000.0 / 1001.0),
+                                ("30", 30.0),
+                                ("50", 50.0),
+                                ("59.94", 60000.0 / 1001.0),
+                                ("60", 60.0),
+                            ] {
+                                let is_current = override_value
+                                    .map(|current| (current - value).abs() < 1e-9)
+                                    .unwrap_or(false);
+                                if ui
+                                    .selectable_label(is_current, format!("{label} FPS"))
+                                    .clicked()
+                                {
+                                    override_value = Some(value);
+                                }
+                            }
+                        });
+                    if override_value != self.export_fps_override {
+                        self.export_fps_override = override_value;
+                    }
+                });
                 ui.label("Аудио: AAC · 48 кГц · 192 кбит/с");
                 ui.label("Слои: V1 снизу, V2 и V3 поверх; звук — с учётом mute/solo, громкостей дорожек и мастера.");
             });

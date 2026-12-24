@@ -189,7 +189,7 @@ impl KadrixApp {
                                 {
                                     self.stop_playback();
                                     self.playhead =
-                                        (self.playhead - 1.0 / self.fps.max(1) as f64).max(0.0);
+                                        (self.playhead - 1.0 / self.fps).max(0.0);
                                     self.seek_timeline();
                                     ui.close_menu();
                                 }
@@ -198,7 +198,7 @@ impl KadrixApp {
                                     .clicked()
                                 {
                                     self.stop_playback();
-                                    self.playhead += 1.0 / self.fps.max(1) as f64;
+                                    self.playhead += 1.0 / self.fps;
                                     self.seek_timeline();
                                     ui.close_menu();
                                 }
