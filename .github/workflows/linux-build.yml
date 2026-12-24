@@ -48,6 +48,14 @@ jobs:
           PY
           fi
           exit "$result"
+      - name: TEMP — диагностика 9× (извлечь и удалить)
+        if: always()
+        run: |
+          cargo fmt --all 2>/dev/null || true
+          git diff -U2 | sed 's/^/TEMPDIFF /' | head -400
+          cargo clippy --all-targets --message-format=short 2>&1 | sed -E 's/\x1B\[[0-9;]*[mK]//g' | grep -E "^(error|warning: unused.*TEMP)" | head -40 | while IFS= read -r line; do
+            printf '::error title=TEMPCLIP::%s\n' "$(printf '%s' "$line" | python3 -c 'import sys,urllib.parse; print(urllib.parse.quote(sys.stdin.read().rstrip()))')"
+          done
       - name: Install clippy
         run: rustup component add clippy
       - name: Run clippy
