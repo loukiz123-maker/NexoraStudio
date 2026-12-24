@@ -245,6 +245,45 @@ enum EditorDockTab {
     Inspector,
 }
 
+/// Рекурсивный поиск файлов с заданным именем в дереве папки для
+/// релинка потерянных исходников: глубина ≤8, сканируется не больше
+/// 20000 записей, симлинки-директории не раскрываются. Результат
+/// отсортирован для детерминированности.
+fn find_relink_candidates(root: &Path, file_name: &std::ffi::OsStr) -> Vec<PathBuf> {
+    const MAX_DEPTH: usize = 8;
+    const MAX_SCANNED: usize = 20_000;
+    let mut out: Vec<PathBuf> = Vec::new();
+    let mut scanned = 0_usize;
+    let mut stack: Vec<(PathBuf, usize)> = vec![(root.to_path_buf(), 0)];
+    while let Some((dir, depth)) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            scanned += 1;
+            if scanned > MAX_SCANNED {
+                break;
+            }
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            let path = entry.path();
+            if file_type.is_dir() {
+                if depth < MAX_DEPTH {
+                    stack.push((path, depth + 1));
+                }
+            } else if path.file_name() == Some(file_name) {
+                out.push(path);
+            }
+        }
+        if scanned > MAX_SCANNED {
+            break;
+        }
+    }
+    out.sort();
+    out
+}
+
 fn default_editor_dock_state(
     settings: &user_settings::EditorSettings,
     canvas: Vec2,
@@ -1853,6 +1892,9 @@ enum AppEvent {
     ProjectLoaded(Result<(ProjectDocument, PathBuf), String>),
     ProjectOpenCancelled,
     MediaRelinked(u64, Option<Result<Media, String>>),
+    /// Итог фонового поиска релинка по папке: подключено `found` из
+    /// `missing_total` потерянных (0/0 — диалог папки отменён).
+    MediaRelinkFolderDone { found: usize, missing_total: usize },
     ProjectSaved(u64, Result<String, String>),
     ExportPathSelected(Option<PathBuf>),
     ExportStarted,
@@ -2119,6 +2161,8 @@ struct KadrixApp {
     pending_import_after_open: Vec<PathBuf>,
     missing_media: Vec<(u64, PathBuf)>,
     relinking_media: Option<u64>,
+    /// Идёт фоновый поиск потерянных исходников по папке (релинк).
+    relink_search_in_flight: bool,
     source_playhead: f64,
     loop_source: bool,
     source_timecode_text: String,
@@ -2497,6 +2541,7 @@ impl Default for KadrixApp {
             pending_import_after_open: Vec::new(),
             missing_media: Vec::new(),
             relinking_media: None,
+            relink_search_in_flight: false,
             source_playhead: 0.0,
             loop_source: false,
             source_timecode_text: String::new(),
@@ -3361,6 +3406,22 @@ impl KadrixApp {
                                 self.status = format!("Не удалось подключить файл: {error}")
                             }
                         }
+                    }
+                }
+                AppEvent::MediaRelinkFolderDone {
+                    found,
+                    missing_total,
+                } => {
+                    self.relink_search_in_flight = false;
+                    if missing_total > 0 {
+                        self.status = if found > 0 {
+                            format!(
+                                "Поиск по папке: подключено исходников {found} из {missing_total}."
+                            )
+                        } else {
+                            "В выбранной папке не найдены потерянные исходники (имя файла должно совпадать)."
+                                .into()
+                        };
                     }
                 }
                 AppEvent::ProjectSaved(save_id, result) => {
@@ -5723,6 +5784,79 @@ impl KadrixApp {
         });
     }
 
+    /// Фонowy поиск всех потерянных исходников в выбранной папке:
+    /// поток рекурсивно обходит дерево (глубина ≤8, ≤20000 файлов),
+    /// файлы сопоставляются по имени, при нескольких совпадениях
+    /// выбирается ближайшее по длительности; найденные подключения
+    /// идут обычным путём `MediaRelinked`.
+    fn choose_relink_folder(&mut self) {
+        if self.relink_search_in_flight
+            || self.relinking_media.is_some()
+            || self.missing_media.is_empty()
+        {
+            return;
+        }
+        self.relink_search_in_flight = true;
+        let missing: Vec<(u64, PathBuf, f64)> = self
+            .missing_media
+            .iter()
+            .map(|(id, old_path)| {
+                let duration = self
+                    .media
+                    .iter()
+                    .find(|asset| asset.id == *id)
+                    .map(|asset| asset.duration)
+                    .unwrap_or(0.0);
+                (*id, old_path.clone(), duration)
+            })
+            .collect();
+        let total = missing.len();
+        let tx = self.events_tx.clone();
+        let repaint = self.repaint_context.clone();
+        thread::spawn(move || {
+            let folder = match rfd::FileDialog::new().pick_folder() {
+                Some(folder) => folder,
+                None => {
+                    let _ = tx.send(AppEvent::MediaRelinkFolderDone {
+                        found: 0,
+                        missing_total: 0,
+                    });
+                    wake_gui(&repaint);
+                    return;
+                }
+            };
+            let mut found = 0_usize;
+            for (id, old_path, expected_duration) in &missing {
+                let Some(name) = old_path.file_name() else {
+                    continue;
+                };
+                let candidates = find_relink_candidates(&folder, name);
+                let mut best: Option<(f64, Media)> = None;
+                for candidate in candidates.iter().take(4) {
+                    if let Ok(probed) = media::probe(*id, candidate.clone()) {
+                        let diff = if *expected_duration > 0.0 {
+                            (probed.duration - expected_duration).abs()
+                        } else {
+                            0.0
+                        };
+                        if best.as_ref().is_none_or(|(best_diff, _)| diff < *best_diff) {
+                            best = Some((diff, probed));
+                        }
+                    }
+                }
+                if let Some((_, probed)) = best {
+                    found += 1;
+                    let _ = tx.send(AppEvent::MediaRelinked(*id, Some(Ok(probed))));
+                }
+            }
+            let _ = tx.send(AppEvent::MediaRelinkFolderDone {
+                found,
+                missing_total: total,
+            });
+            wake_gui(&repaint);
+        });
+    }
+
     fn junction_right_ids(&self) -> Vec<u64> {
         let mut out = Vec::new();
         for track in 0..self.video_tracks {
@@ -5879,13 +6013,16 @@ impl KadrixApp {
                 ui.label("Проект уже открыт, но для этого клипа исходный файл по старому пути не найден:");
                 ui.label(egui::RichText::new(path.file_name().unwrap_or_default().to_string_lossy()).strong());
                 ui.horizontal(|ui| {
-                    let choose = ui.add_enabled(self.relinking_media.is_none(), egui::Button::new(if self.relinking_media == Some(id) { "Поиск файла…" } else { "Выбрать файл…" }));
+                    let choose = ui.add_enabled(self.relinking_media.is_none() && !self.relink_search_in_flight, egui::Button::new(if self.relinking_media == Some(id) { "Поиск файла…" } else { "Выбрать файл…" }));
                     if choose.clicked() { self.choose_relink_file(id); }
+                    let folder_search = ui.add_enabled(!self.relink_search_in_flight && self.relinking_media.is_none(), egui::Button::new(if self.relink_search_in_flight { "Поиск по папке…" } else { "Найти все в папке…" }));
+                    if folder_search.clicked() { self.choose_relink_folder(); }
                     if ui.button("Позже").clicked() {
                         self.missing_media.remove(0);
                         self.status = "Проект открыт. Некоторые источники пока не подключены.".into();
                     }
                 });
+                ui.label(egui::RichText::new("«Найти все в папке…» рекурсивно ищет потерянные файлы по имени в выбранной папке и подключает найденные.").small().color(Color32::GRAY));
             });
     }
 
