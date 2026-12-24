@@ -7451,9 +7451,7 @@ impl KadrixApp {
             });
         }
         for layer in &mut layers {
-            if !layer.clip.title.trim().is_empty()
-                && layer.clip.resolved_text_style().beat_sync
-            {
+            if !layer.clip.title.trim().is_empty() && layer.clip.resolved_text_style().beat_sync {
                 layer.text_beats = self.clip_beats_for(&layer.clip);
             }
         }
