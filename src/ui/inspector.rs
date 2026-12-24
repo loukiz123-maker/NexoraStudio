@@ -180,9 +180,11 @@ impl KadrixApp {
         }
         if self.clips[index].title.trim().is_empty() {
             ui.label(
-                egui::RichText::new("Введите текст выше — появятся настройки стиля, объёма 2.5D и «Авто бит».")
-                    .size(12.0)
-                    .color(theme::TEXT_SECONDARY),
+                egui::RichText::new(
+                    "Введите текст выше — появятся настройки стиля, объёма 2.5D и «Авто бит».",
+                )
+                .size(12.0)
+                .color(theme::TEXT_SECONDARY),
             );
         } else {
             self.draw_text_style_controls(index, ui, clip_locked);
@@ -307,7 +309,10 @@ impl KadrixApp {
             }
         }
         if ui
-            .add_enabled(!clip_locked, egui::Checkbox::new(&mut style.box_enabled, "Подложка"))
+            .add_enabled(
+                !clip_locked,
+                egui::Checkbox::new(&mut style.box_enabled, "Подложка"),
+            )
             .changed()
         {
             changed = true;
@@ -366,7 +371,10 @@ impl KadrixApp {
                         (media::TextOutAnim::None, "Нет"),
                         (media::TextOutAnim::Fade, "Затухание"),
                     ] {
-                        if ui.selectable_label(style.out_anim == value, label).clicked() {
+                        if ui
+                            .selectable_label(style.out_anim == value, label)
+                            .clicked()
+                        {
                             style.out_anim = value;
                             changed = true;
                         }
@@ -377,7 +385,8 @@ impl KadrixApp {
             if ui
                 .add_enabled(
                     !clip_locked,
-                    egui::Slider::new(&mut style.anim_duration, 0.1..=2.0).text("Длительность анимации, с"),
+                    egui::Slider::new(&mut style.anim_duration, 0.1..=2.0)
+                        .text("Длительность анимации, с"),
                 )
                 .changed()
             {
@@ -399,8 +408,7 @@ impl KadrixApp {
             if ui
                 .add_enabled(
                     !clip_locked,
-                    egui::Slider::new(&mut style.depth_step, 0.0..=6.0)
-                        .text("Шаг экструзии, px"),
+                    egui::Slider::new(&mut style.depth_step, 0.0..=6.0).text("Шаг экструзии, px"),
                 )
                 .changed()
             {

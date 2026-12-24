@@ -860,7 +860,11 @@ pub fn beat_tempo_bpm(beats: &[f64]) -> Option<f64> {
     }
     intervals.sort_by(|a, b| a.total_cmp(b));
     let median = intervals[intervals.len() / 2];
-    if median > 0.05 { Some(60.0 / median) } else { None }
+    if median > 0.05 {
+        Some(60.0 / median)
+    } else {
+        None
+    }
 }
 
 /// Полная цепочка drawtext-фильтров титра клипа (стиль, 2.5D-объём,
@@ -911,10 +915,7 @@ pub fn title_chain(
             alpha_terms.push(format!("clip({tt}/{:.4},0,1)", style.anim_duration));
         }
         TextInAnim::Pop => {
-            alpha_terms.push(format!(
-                "clip({tt}/{:.4},0,1)",
-                style.anim_duration * 0.6
-            ));
+            alpha_terms.push(format!("clip({tt}/{:.4},0,1)", style.anim_duration * 0.6));
         }
         TextInAnim::None | TextInAnim::Rise => {}
     }
@@ -2202,7 +2203,14 @@ pub fn compose_preview_frame(
                 .map_err(|error| format!("не удалось создать файл титра предпросмотра: {error}"))?;
             temp_files.0.push(title_path.clone());
             let path = escape_filter_path(&title_path.to_string_lossy());
-            title_chain(&path, &title_font_prefix(), &layer.clip, canvas_h, layer.elapsed, &layer.text_beats)
+            title_chain(
+                &path,
+                &title_font_prefix(),
+                &layer.clip,
+                canvas_h,
+                layer.elapsed,
+                &layer.text_beats,
+            )
         };
         let layer_label = format!("preview_layer{index}");
         let composite_label = format!("preview_composite{index}");
@@ -2372,7 +2380,14 @@ pub fn start_playback_decoder(
                 if std::fs::write(&title_path, layer.clip.title.as_bytes()).is_err() { return; }
                 temp_files.0.push(title_path.clone());
                 let path = escape_filter_path(&title_path.to_string_lossy());
-                title_chain(&path, &title_font_prefix(), &layer.clip, canvas_h, layer.elapsed, &layer.text_beats)
+                title_chain(
+                    &path,
+                    &title_font_prefix(),
+                    &layer.clip,
+                    canvas_h,
+                    layer.elapsed,
+                    &layer.text_beats,
+                )
             };
             let opacity_filter = if layer.clip.opacity < 0.999 {
                 format!(
@@ -4305,7 +4320,10 @@ mod tests {
         assert_eq!(chain.matches(",drawtext=").count(), 5, "{chain}");
         assert!(chain.contains("borderw=4.0"), "{chain}");
         assert!(chain.contains("pow("), "pop easing missing: {chain}");
-        assert!(chain.contains("mod("), "periodic beat pulse missing: {chain}");
+        assert!(
+            chain.contains("mod("),
+            "periodic beat pulse missing: {chain}"
+        );
         assert!(chain.contains(":alpha='"), "fade alpha missing: {chain}");
         // Без битов пульс вырождается в обычную цепочку без модификаторов размера с запятыми.
         let no_beats = super::title_chain("t.txt", "", &clip, 720, 0.0, &[]);
@@ -4380,8 +4398,7 @@ mod tests {
     fn synthetic_styled_title_export_renders_text_shadow_and_depth() {
         use std::sync::atomic::AtomicBool;
         use std::sync::{Arc, Mutex};
-        let dir =
-            std::env::temp_dir().join(format!("nexora-synth-title-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("nexora-synth-title-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let red = dir.join("red.mp4");
         let status = std::process::Command::new("ffmpeg")
@@ -4428,7 +4445,10 @@ mod tests {
         style.shadow_alpha = 0.6;
         style.depth_layers = 3;
         clip.text_style = Some(style);
-        let tracks = vec![super::TrackControl::default(), super::TrackControl::default()];
+        let tracks = vec![
+            super::TrackControl::default(),
+            super::TrackControl::default(),
+        ];
         let out = dir.join("styled.mp4");
         let rendered = super::render_mp4(
             &[clip],
@@ -4462,7 +4482,10 @@ mod tests {
             }
         }
         assert!(yellow > 100, "yellow text pixels missing: {yellow}");
-        assert!(dark_red > 20, "shadow/depth shading pixels missing: {dark_red}");
+        assert!(
+            dark_red > 20,
+            "shadow/depth shading pixels missing: {dark_red}"
+        );
     }
 }
 
@@ -5442,7 +5465,14 @@ pub fn render_mp4(
                     temp_files.0.push(title_path.clone());
                     let path = escape_filter_path(&title_path.to_string_lossy());
                     let beats = clip_beats_local(clip, &asset.path);
-                    title_chain(&path, &title_font_prefix(), clip, height, clip.start - ext_start, &beats)
+                    title_chain(
+                        &path,
+                        &title_font_prefix(),
+                        clip,
+                        height,
+                        clip.start - ext_start,
+                        &beats,
+                    )
                 };
                 let opacity_filter = if clip.opacity < 0.999 {
                     format!(",colorchannelmixer=aa={:.4}", clip.opacity.clamp(0.0, 1.0))
