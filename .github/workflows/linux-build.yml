@@ -51,47 +51,29 @@ jobs:
       - name: TEMP — диагностика 9× (извлечь и удалить)
         if: always()
         run: |
-          cargo fmt --all 2>/dev/null || true
-          git diff -U2 > /tmp/fmtdiff.txt || true
+          rustup component add clippy rustfmt || true
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq pkg-config libx11-dev libxkbcommon-dev libxkbcommon-x11-0 \
+            libwayland-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev \
+            libxcb-xfixes0-dev libgl1-mesa-dev libegl1-mesa-dev libasound2-dev ffmpeg
+          mkdir -p diag
+          cargo fmt --all 2> diag/fmt-stderr.txt || true
+          git diff -U2 > diag/fmt.diff || true
+          cargo clippy --all-targets > diag/clippy-raw.txt 2>&1 || true
           python3 - <<'EOF'
-          import urllib.parse
-          lines = open('/tmp/fmtdiff.txt', encoding='utf-8', errors='replace').read().splitlines()
-          chunk, idx = [], 0
-          def flush():
-              global idx
-              if chunk:
-                  q = urllib.parse.quote("\n".join(chunk))
-                  print(f"::error title=TEMPFMT{idx}::{q}")
-                  idx += 1
-                  chunk.clear()
-          for ln in lines:
-              if len("\n".join(chunk)) + len(ln) > 3500:
-                  flush()
-              chunk.append(ln)
-          flush()
-          print(f"::error title=TEMPFMTCOUNT::{idx}")
-          EOF
-          cargo clippy --all-targets 2> /tmp/clippy.txt || true
-          python3 - <<'EOF'
-          import re, urllib.parse
-          raw = open('/tmp/clippy.txt', encoding='utf-8', errors='replace').read()
+          import re
+          raw = open('diag/clippy-raw.txt', encoding='utf-8', errors='replace').read()
           raw = re.sub(r'\x1B\[[0-9;]*[mK]', '', raw)
-          lines = raw.splitlines()
-          blocks, cur = [], None
-          for ln in lines:
-              if ln.startswith('error'):
-                  if cur: blocks.append(cur)
-                  cur = [ln]
-              elif cur is not None:
-                  cur.append(ln)
-                  if len(cur) >= 14:
-                      blocks.append(cur); cur = None
-          if cur: blocks.append(cur)
-          for i, b in enumerate(blocks[:12]):
-              q = urllib.parse.quote("\n".join(b))
-              print(f"::error title=TEMPCLIP{i}::{q}")
-          print(f"::error title=TEMPCLIPCOUNT::{len(blocks)}")
+          open('diag/clippy.txt', 'w', encoding='utf-8').write(raw)
           EOF
+          wc -c diag/fmt.diff diag/clippy.txt || true
+      - name: TEMP — загрузить диагностику
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: diag-9x
+          path: diag/
+          retention-days: 3
       - name: Install clippy
         run: rustup component add clippy
       - name: Run clippy
