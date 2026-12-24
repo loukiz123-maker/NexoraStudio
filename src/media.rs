@@ -2240,9 +2240,8 @@ pub fn compose_preview_frame(
         let scaled_width = ((canvas_w as f64 * scale / 2.0).round() as usize * 2).max(2);
         let scaled_height = ((canvas_h as f64 * scale / 2.0).round() as usize * 2).max(2);
         let (effective_x, effective_y) = transform_position_at(&layer.clip, layer.elapsed);
-        let has_transform = effective_rotation.abs() > 0.01
-            || effective_x.abs() > 0.01
-            || effective_y.abs() > 0.01;
+        let has_transform =
+            effective_rotation.abs() > 0.01 || effective_x.abs() > 0.01 || effective_y.abs() > 0.01;
         let framing = if has_transform {
             let mode = if scale > 1.0 { "increase" } else { "decrease" };
             format!("scale={scaled_width}:{scaled_height}:force_original_aspect_ratio={mode}")

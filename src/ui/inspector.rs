@@ -710,8 +710,7 @@ impl KadrixApp {
                 .clicked()
             {
                 self.remember_edit();
-                let (key_x, key_y) =
-                    media::transform_position_at(&self.clips[index], local_time);
+                let (key_x, key_y) = media::transform_position_at(&self.clips[index], local_time);
                 let existing = self.clips[index]
                     .transform_keys
                     .iter()
@@ -796,12 +795,23 @@ impl KadrixApp {
             }
         });
         if has_keys {
-            let keys_snapshot: Vec<(usize, f64, f64, f64, Option<f64>, Option<f64>, Option<f64>)> = self.clips[index]
-                .transform_keys
-                .iter()
-                .enumerate()
-                .map(|(i, key)| (i, key.time, key.x, key.y, key.opacity, key.scale, key.rotation))
-                .collect();
+            let keys_snapshot: Vec<(usize, f64, f64, f64, Option<f64>, Option<f64>, Option<f64>)> =
+                self.clips[index]
+                    .transform_keys
+                    .iter()
+                    .enumerate()
+                    .map(|(i, key)| {
+                        (
+                            i,
+                            key.time,
+                            key.x,
+                            key.y,
+                            key.opacity,
+                            key.scale,
+                            key.rotation,
+                        )
+                    })
+                    .collect();
             for (key_index, key_time, key_x, key_y, key_opacity, key_scale, key_rotation) in
                 keys_snapshot
             {
@@ -879,8 +889,7 @@ impl KadrixApp {
                 .clicked()
             {
                 self.remember_edit();
-                let (key_x, key_y) =
-                    media::transform_position_at(&self.clips[index], local_time);
+                let (key_x, key_y) = media::transform_position_at(&self.clips[index], local_time);
                 let existing = self.clips[index]
                     .transform_keys
                     .iter()
