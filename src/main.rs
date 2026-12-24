@@ -8025,6 +8025,8 @@ fn hue_color(hue: f32) -> Color32 {
 /// (парад режет колонки на три группы по 64).
 const WAVEFORM_COLS: usize = 192;
 const WAVEFORM_ROWS: usize = 128;
+/// Сторона сетки вектороскопа (бинов по каждой оси Cb/Cr).
+const VECTOR_BINS: usize = 128;
 
 /// Бины waveform-скопа по кадру RGBA: сетка cols×rows, индекс
 /// `col * rows + level`, level 0 — чёрный (0), rows−1 — белый (255).
@@ -8083,8 +8085,37 @@ fn frame_histograms(rgba: &[u8]) -> ([u32; 256], [u32; 256], [u32; 256], [u32; 2
     (luma, red, green, blue)
 }
 
+/// Смещение цветности от серой точки: (Cb−128, Cr−128) по BT.601,
+/// целочисленно (коэффициенты в тысячных, деление с округлением к нулю).
+fn rgb_to_cbcr_offsets(r: u32, g: u32, b: u32) -> (i32, i32) {
+    let cb = (-169 * r as i32 - 331 * g as i32 + 500 * b as i32) / 1000;
+    let cr = (500 * r as i32 - 419 * g as i32 - 81 * b as i32) / 1000;
+    (cb.clamp(-128, 127), cr.clamp(-128, 127))
+}
+
+/// Бины вектороскопа: сетка size×size по смещениям Cb/Cr (−128..127),
+/// индекс `row_cr * size + col_cb`; строка 0 — Cr=−128 (низ).
+/// Прозрачные пиксели (alpha < 16) пропускаются, как в остальных скопах.
+fn vectorscope_bins(rgba: &[u8], size: usize) -> Vec<u32> {
+    let mut bins = vec![0u32; size.saturating_mul(size)];
+    if size == 0 {
+        return bins;
+    }
+    for pixel in rgba.chunks_exact(4) {
+        if pixel[3] < 16 {
+            continue;
+        }
+        let (cb, cr) = rgb_to_cbcr_offsets(pixel[0] as u32, pixel[1] as u32, pixel[2] as u32);
+        let ix = ((cb + 128) as usize * size / 256).min(size - 1);
+        let iy = ((cr + 128) as usize * size / 256).min(size - 1);
+        bins[iy * size + ix] += 1;
+    }
+    bins
+}
+
 /// Скопы Color по текущему кадру Program: гистограмма яркости и
-/// RGB-парад, ниже — waveform (яркость или RGB-парад по режиму).
+/// RGB-парад, ниже — waveform (яркость или RGB-парад по режиму)
+/// и вектроскоп цветности.
 fn draw_frame_scopes(ui: &mut egui::Ui, rgba: Option<&[u8]>, waveform_parade: &mut bool) {
     ui.label(egui::RichText::new("Гистограмма программы").strong());
     let (rect, _) =
@@ -8108,6 +8139,19 @@ fn draw_frame_scopes(ui: &mut egui::Ui, rgba: Option<&[u8]>, waveform_parade: &m
         painter.rect_filled(wave_rect, 3.0, theme::BG_APP);
         painter.text(
             wave_rect.center(),
+            Align2::CENTER_CENTER,
+            "Нет кадра программы — подвигайте курсор по таймлайну.",
+            FontId::proportional(12.0),
+            theme::TEXT_SECONDARY,
+        );
+        ui.add_space(4.0);
+        ui.label(egui::RichText::new("Вектороскоп (vectorscope)").strong());
+        let (vec_rect, _) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), 170.0), egui::Sense::hover());
+        let painter = ui.painter();
+        painter.rect_filled(vec_rect, 3.0, theme::BG_APP);
+        painter.text(
+            vec_rect.center(),
             Align2::CENTER_CENTER,
             "Нет кадра программы — подвигайте курсор по таймлайну.",
             FontId::proportional(12.0),
@@ -8271,6 +8315,105 @@ fn draw_frame_scopes(ui: &mut egui::Ui, rgba: Option<&[u8]>, waveform_parade: &m
     ui.label(
         egui::RichText::new(
             "Горизонталь — позиция в кадре, вертикаль — яркость (0–100 IRE). Режим «RGB-парад» показывает волну каждого канала отдельно.",
+        )
+        .size(12.0)
+        .color(theme::TEXT_SECONDARY),
+    );
+    ui.add_space(4.0);
+    ui.label(egui::RichText::new("Вектороскоп (vectorscope)").strong());
+    let (vec_rect, _) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 170.0), egui::Sense::hover());
+    // Свежий painter: прежний заимствовал ui до виджетных вызовов выше.
+    let painter = ui.painter();
+    painter.rect_filled(vec_rect, 3.0, theme::BG_APP);
+    let side = vec_rect.width().min(vec_rect.height());
+    let plot = Rect::from_center_size(vec_rect.center(), Vec2::new(side, side));
+    let center = plot.center();
+    let half = side / 2.0;
+    // Линия телесного тона: от центра к ~127° (Cr вверх, Cb вправо).
+    let skin_angle = 127.0f32.to_radians();
+    let skin_dir = Vec2::new(skin_angle.cos(), -skin_angle.sin());
+    painter.line_segment(
+        [center - skin_dir * half, center + skin_dir * half],
+        Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 180, 120, 70)),
+    );
+    // Оси и окружности 50% / 100% насыщенности.
+    let grid = Stroke::new(1.0, Color32::from_white_alpha(36));
+    painter.line_segment(
+        [
+            Pos2::new(plot.left(), center.y),
+            Pos2::new(plot.right(), center.y),
+        ],
+        grid,
+    );
+    painter.line_segment(
+        [
+            Pos2::new(center.x, plot.top()),
+            Pos2::new(center.x, plot.bottom()),
+        ],
+        grid,
+    );
+    painter.circle_stroke(center, half * 0.5, grid);
+    painter.circle_stroke(
+        center,
+        half,
+        Stroke::new(1.0, Color32::from_white_alpha(52)),
+    );
+    // Плотность цветности: бины сетки, яркость — корень нормировки.
+    let bins = vectorscope_bins(rgba, VECTOR_BINS);
+    let peak = bins.iter().copied().max().unwrap_or(1).max(1) as f32;
+    let cell = side / VECTOR_BINS as f32;
+    for (index, count) in bins.iter().enumerate() {
+        if *count == 0 {
+            continue;
+        }
+        let ix = index % VECTOR_BINS;
+        let iy = index / VECTOR_BINS;
+        let alpha = (30.0 + 225.0 * (*count as f32 / peak).sqrt()) as u8;
+        painter.rect_filled(
+            Rect::from_min_size(
+                Pos2::new(
+                    plot.left() + ix as f32 * cell,
+                    plot.top() + (VECTOR_BINS - 1 - iy) as f32 * cell,
+                ),
+                Vec2::new(cell.max(1.0), cell.max(1.0)),
+            ),
+            0.0,
+            Color32::from_rgba_unmultiplied(170, 240, 200, alpha),
+        );
+    }
+    // Цели R/G/B/C/M/Y на 75%: точки по той же конверсии, что и данные.
+    for (label, color) in [
+        ("R", (255u8, 0u8, 0u8)),
+        ("G", (0u8, 255u8, 0u8)),
+        ("B", (0u8, 0u8, 255u8)),
+        ("C", (0u8, 255u8, 255u8)),
+        ("M", (255u8, 0u8, 255u8)),
+        ("Y", (255u8, 255u8, 0u8)),
+    ] {
+        let scaled = |v: u8| 128 + (v as i32 - 128) * 3 / 4;
+        let (cb, cr) = rgb_to_cbcr_offsets(
+            scaled(color.0) as u32,
+            scaled(color.1) as u32,
+            scaled(color.2) as u32,
+        );
+        let pos = Pos2::new(
+            center.x + cb as f32 / 128.0 * half,
+            center.y - cr as f32 / 128.0 * half,
+        );
+        let tint = Color32::from_rgba_unmultiplied(color.0, color.1, color.2, 220);
+        painter.circle_filled(pos, 2.0, tint);
+        painter.text(
+            Pos2::new(pos.x + 3.0, pos.y - 2.0),
+            Align2::LEFT_BOTTOM,
+            label,
+            FontId::proportional(9.0),
+            tint,
+        );
+    }
+    ui.label(
+        egui::RichText::new(
+            "Вектороскоп: цветность кадра — Cb по горизонтали, Cr по вертикали; центр — серый, окружности 50% и 100%, тёплая линия — телесный тон.",
         )
         .size(12.0)
         .color(theme::TEXT_SECONDARY),
@@ -9320,7 +9463,8 @@ mod project_tests {
         slip_clip_by, source_start_trim, split_clip_at, split_clip_with_linked,
         timeline_lane_heights, timeline_lane_tops, timeline_thumbnail_bucket,
         timeline_thumbnail_index, timeline_time_at_x, timeline_track_at_offset, timeline_x_at_time,
-        trimmed_start_at, v1_clip_conflicts, waveform_bins, waveform_clip_uv, Clip, DragMode,
+        rgb_to_cbcr_offsets, trimmed_start_at, v1_clip_conflicts, vectorscope_bins, waveform_bins,
+        waveform_clip_uv, Clip, DragMode,
         DragSnapshot, EditMode, KadrixApp, Media, MediaBin, PartnerLookup, ProjectDocument,
         TimelineMarker, TrackControl, TrimTool, Workspace,
     };
@@ -11930,6 +12074,31 @@ mod project_tests {
             .all(|&v| v == 0));
         assert!(waveform_bins(&rgba, 0, 0, 4, 4, 0).iter().all(|&v| v == 0));
         assert_eq!(waveform_bins(&rgba, 2, 2, 0, 0, 0).len(), 0);
+    }
+
+    #[test]
+    fn vectorscope_bins_center_and_color_targets() {
+        // Серый — центр (0,0); красный Cb −43 / Cr 127; синий Cb 127 / Cr −20;
+        // зелёный Cb −84 / Cr −106 (целочисленная BT.601).
+        assert_eq!(rgb_to_cbcr_offsets(128, 128, 128), (0, 0));
+        assert_eq!(rgb_to_cbcr_offsets(255, 0, 0), (-43, 127));
+        assert_eq!(rgb_to_cbcr_offsets(0, 0, 255), (127, -20));
+        assert_eq!(rgb_to_cbcr_offsets(0, 255, 0), (-84, -106));
+        let rgba: Vec<u8> = vec![
+            128, 128, 128, 255, // серый → центр (64,64)
+            255, 0, 0, 255,     // красный → колонка 42, строка 127
+            0, 0, 255, 255,     // синий → колонка 127, строка 54
+            255, 255, 255, 0,   // прозрачный — игнор
+        ];
+        let size = 128usize;
+        let bins = vectorscope_bins(&rgba, size);
+        assert_eq!(bins.len(), size * size);
+        assert_eq!(bins[64 * size + 64], 1);
+        assert_eq!(bins[127 * size + 42], 1);
+        assert_eq!(bins[54 * size + 127], 1);
+        assert_eq!(bins.iter().sum::<u32>(), 3);
+        assert!(vectorscope_bins(&[], 8).iter().all(|&v| v == 0));
+        assert_eq!(vectorscope_bins(&rgba, 0).len(), 0);
     }
 
     fn orphan_video_clip() -> Clip {
