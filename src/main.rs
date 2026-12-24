@@ -2306,6 +2306,7 @@ struct KadrixApp {
     dock_state: Option<DockState<EditorDockTab>>,
     settings_window_open: bool,
     show_command_palette: bool,
+    show_history_panel: bool,
     command_palette_query: String,
     command_palette_index: usize,
     command_palette_focus: bool,
@@ -2668,6 +2669,7 @@ impl Default for KadrixApp {
             dock_state: Some(dock_state),
             settings_window_open: false,
             show_command_palette: false,
+            show_history_panel: false,
             command_palette_query: String::new(),
             command_palette_index: 0,
             command_palette_focus: false,
@@ -2876,6 +2878,7 @@ impl eframe::App for KadrixApp {
         }
         self.handle_shortcuts(ctx);
         self.draw_command_palette(ctx);
+        self.draw_history_panel(ctx);
         self.draw_pending_media_removal(ctx);
         if self.shuttle_rate != 0.0 {
             self.advance_shuttle();
@@ -3001,6 +3004,11 @@ fn command_catalog() -> Vec<(&'static str, &'static str, &'static str)> {
         ),
         ("Отменить", "undo ctrl z назад", "undo"),
         ("Вернуть", "redo ctrl y вперёд", "redo"),
+        (
+            "Панель истории правок",
+            "history история undo правки",
+            "history_panel",
+        ),
         ("Разрезать клип под курсором", "split s разрезать", "split"),
         (
             "Удалить выбранное",
@@ -6879,6 +6887,7 @@ impl KadrixApp {
             "import_folder" => self.choose_media_folder(),
             "undo" => self.undo(),
             "redo" => self.redo(),
+            "history_panel" => self.show_history_panel = !self.show_history_panel,
             "split" => self.split_selected(),
             "delete" => {
                 if !self.delete_selected_transition() {
@@ -7527,6 +7536,125 @@ impl KadrixApp {
             "Маркер M{number} добавлен на {:.2} сек.",
             self.playhead.max(0.0)
         );
+    }
+
+    /// Прыжок по истории назад на N шагов существующим undo()
+    /// (каждый шаг двигает снимки между стеками как Ctrl+Z).
+    fn history_jump_back(&mut self, steps: usize) {
+        for _ in 0..steps {
+            if self.undo_stack.is_empty() {
+                break;
+            }
+            self.undo();
+        }
+    }
+
+    /// Прыжок по истории вперёд на N шагов существующим redo().
+    fn history_jump_forward(&mut self, steps: usize) {
+        for _ in 0..steps {
+            if self.redo_stack.is_empty() {
+                break;
+            }
+            self.redo();
+        }
+    }
+
+    /// Панель истории правок: список снимков undo-стека (сверху старые),
+    /// текущее состояние и будущие состояния redo-стека. Клик по строке —
+    /// прыжок к этому состоянию серией undo/redo; снимки остаются
+    /// доступными для обычных Ctrl+Z/Ctrl+Y после прыжка.
+    fn draw_history_panel(&mut self, ctx: &egui::Context) {
+        if !self.show_history_panel {
+            return;
+        }
+        let mut open = self.show_history_panel;
+        let mut jump_back: Option<usize> = None;
+        let mut jump_forward: Option<usize> = None;
+        egui::Window::new("История правок")
+            .open(&mut open)
+            .anchor(egui::Align2::RIGHT_CENTER, Vec2::new(-12.0, 0.0))
+            .default_width(300.0)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(
+                            !self.undo_stack.is_empty(),
+                            egui::Button::new("Отменить"),
+                        )
+                        .clicked()
+                    {
+                        self.undo();
+                    }
+                    if ui
+                        .add_enabled(
+                            !self.redo_stack.is_empty(),
+                            egui::Button::new("Вернуть"),
+                        )
+                        .clicked()
+                    {
+                        self.redo();
+                    }
+                });
+                ui.add_space(4.0);
+                egui::ScrollArea::vertical()
+                    .max_height(420.0)
+                    .show(ui, |ui| {
+                        let undo_len = self.undo_stack.len();
+                        if undo_len == 0 && self.redo_stack.is_empty() {
+                            ui.label(
+                                "История пуста: правки появятся после первого изменения проекта.",
+                            );
+                        }
+                        for (index, snapshot) in self.undo_stack.iter().enumerate() {
+                            let label = format!(
+                                "№{} · клипов: {} · маркеров: {}",
+                                index + 1,
+                                snapshot.0.len(),
+                                snapshot.1.len()
+                            );
+                            if ui.selectable_label(false, label).clicked() {
+                                jump_back = Some(undo_len - index);
+                            }
+                        }
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Сейчас · клипов: {} · маркеров: {}",
+                                self.clips.len(),
+                                self.markers.len()
+                            ))
+                            .strong(),
+                        );
+                        let redo_len = self.redo_stack.len();
+                        for position in 0..redo_len {
+                            let snapshot = &self.redo_stack[redo_len - 1 - position];
+                            let label = format!(
+                                "№{} · клипов: {} · маркеров: {}",
+                                undo_len + 2 + position,
+                                snapshot.0.len(),
+                                snapshot.1.len()
+                            );
+                            let text = egui::RichText::new(label).color(theme::TEXT_SECONDARY);
+                            if ui.selectable_label(false, text).clicked() {
+                                jump_forward = Some(position + 1);
+                            }
+                        }
+                    });
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(
+                        "Клик по состоянию прыгает к нему. После прыжка Ctrl+Z/Ctrl+Y продолжают с новой точки.",
+                    )
+                    .size(12.0)
+                    .color(theme::TEXT_SECONDARY),
+                );
+            });
+        self.show_history_panel = open;
+        if let Some(steps) = jump_back {
+            self.history_jump_back(steps);
+        }
+        if let Some(steps) = jump_forward {
+            self.history_jump_forward(steps);
+        }
     }
 
     fn undo(&mut self) {
@@ -10994,6 +11122,28 @@ mod project_tests {
         app.next_id = 12;
         app.selected_clip = Some(10);
         app
+    }
+
+    #[test]
+    fn history_jump_back_and_forward_restore_states() {
+        let mut app = linked_pair_app();
+        let initial_ids: Vec<u64> = app.clips.iter().map(|clip| clip.id).collect();
+        // Три правки: remember_edit до изменения, как в UI.
+        for _ in 0..3 {
+            app.remember_edit();
+            app.clips.pop();
+        }
+        assert_eq!(app.undo_stack.len(), 3);
+        // Прыжок к самому старому состоянию.
+        app.history_jump_back(3);
+        let restored: Vec<u64> = app.clips.iter().map(|clip| clip.id).collect();
+        assert_eq!(restored, initial_ids);
+        assert_eq!(app.redo_stack.len(), 3);
+        // Прыжок вперёд на два шага: две правки применены снова.
+        app.history_jump_forward(2);
+        assert_eq!(app.clips.len(), initial_ids.len() - 2);
+        assert_eq!(app.undo_stack.len(), 2);
+        assert_eq!(app.redo_stack.len(), 1);
     }
 
     #[test]
