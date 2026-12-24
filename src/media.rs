@@ -1582,10 +1582,13 @@ pub fn remove_transform_key(keys: &mut Vec<TransformKey>, index: usize) {
 }
 
 /// Разрезать клип с ключами позиции на подклипы по границам ключей: каждый
-/// подклип получает статичную позицию из середины своего интервала
-/// (экспортные графы оперируют статичными смещениями). Без ключей —
-/// исходный клип как есть. У подклипов после первого transition_in снят,
-/// чтобы фейд на стыке не повторялся на каждой границе ключа.
+/// подклип получает статичную позицию и прозрачность из середины своего
+/// интервала (экспортные графы оперируют статичными значениями). Длинные
+/// интервалы между ключами прозрачности дополнительно дробятся на
+/// подсегменты ≤0.5 с (не более 32 на интервал), чтобы линейный фейд не
+/// превращался в константу по середине. Без ключей — исходный клип как
+/// есть. У подклипов после первого transition_in снят, чтобы фейд на стыке
+/// не повторялся на каждой границе ключа.
 fn expand_transform_keyframe_clips(clip: &Clip) -> Vec<Clip> {
     if clip.transform_keys.is_empty() {
         return vec![clip.clone()];
@@ -1597,6 +1600,25 @@ fn expand_transform_keyframe_clips(clip: &Clip) -> Vec<Clip> {
         }
     }
     bounds.push(clip.duration);
+    // Дробление длинных интервалов между ключами прозрачности (см. выше).
+    let mut opacity_times: Vec<f64> = clip
+        .transform_keys
+        .iter()
+        .filter(|key| key.opacity.is_some())
+        .map(|key| key.time)
+        .collect();
+    opacity_times.sort_by(|a, b| a.total_cmp(b));
+    for pair in opacity_times.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        let span = b - a;
+        if span <= 0.5 {
+            continue;
+        }
+        let pieces = ((span / 0.5).ceil() as usize).min(32);
+        for i in 1..pieces {
+            bounds.push(a + span * i as f64 / pieces as f64);
+        }
+    }
     bounds.sort_by(|a, b| a.total_cmp(b));
     bounds.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
     let mut out: Vec<Clip> = Vec::new();
@@ -4667,6 +4689,15 @@ mod tests {
         let legacy: super::TransformKey =
             serde_json::from_str(r#"{"time":0.5,"x":1.0,"y":2.0}"#).unwrap();
         assert_eq!(legacy.opacity, None);
+        // Экспортное дробление: интервал ключей 0.5→1.5 (1.0 с) делится на
+        // подсегменты ≤0.5 с; статичные прозрачности — по серединам
+        // интервалов (удержание краёв до/после ключей).
+        let subs = super::expand_transform_keyframe_clips(&clip);
+        assert_eq!(subs.len(), 4);
+        let expected = [1.0, 0.75, 0.25, 0.0];
+        for (sub, want) in subs.iter().zip(expected.iter()) {
+            assert!((sub.opacity - want).abs() < 1e-9);
+        }
     }
 
     #[test]
