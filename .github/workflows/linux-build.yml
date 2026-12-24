@@ -82,7 +82,7 @@ jobs:
               print(f"::error title={title}::{enc}")
           emit('DIAGFMTLEN', f"fmt_len={len(fmt)} clip_blocks={len(blocks)}")
           emit('DIAGFMT', fmt)
-            emit('DIAGCLIP', clip)
+          emit('DIAGCLIP', clip)
           clip2 = "\n---\n".join("\n".join(b) for b in blocks[6:14])
           emit('DIAGCLIP2', clip2)
           EOF
