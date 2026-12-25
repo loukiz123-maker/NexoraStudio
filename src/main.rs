@@ -2619,9 +2619,11 @@ impl Default for KadrixApp {
                 Ok(settings) => (settings, None),
                 Err(error) => (user_settings::EditorSettings::default(), Some(error)),
             };
-        let default_project_name =
-            i18n::tr(i18n::Lang::from_code(&editor_settings.language), "proj.default_name")
-                .to_owned();
+        let default_project_name = i18n::tr(
+            i18n::Lang::from_code(&editor_settings.language),
+            "proj.default_name",
+        )
+        .to_owned();
         let initial_workspace = Workspace::from_settings_key(&editor_settings.active_workspace);
         let mut dock_state = editor_settings
             .dock_layout_json
@@ -3147,14 +3149,26 @@ fn reset_clip_grade(clip: &mut Clip) {
 /// см. `run_command`; фейковых пунктов здесь нет.
 fn command_catalog(lang: i18n::Lang) -> Vec<(&'static str, &'static str, &'static str)> {
     vec![
-        (i18n::tr(lang, "pal.cmd_play_pause"), "play pause пробел space", "play_pause"),
+        (
+            i18n::tr(lang, "pal.cmd_play_pause"),
+            "play pause пробел space",
+            "play_pause",
+        ),
         (
             i18n::tr(lang, "pal.cmd_shuttle_stop"),
             "stop стоп шаттл shuttle",
             "shuttle_stop",
         ),
-        (i18n::tr(lang, "pal.cmd_save_project"), "save ctrl s сохранить", "save_project"),
-        (i18n::tr(lang, "pal.cmd_open_project"), "open открыть проект", "open_project"),
+        (
+            i18n::tr(lang, "pal.cmd_save_project"),
+            "save ctrl s сохранить",
+            "save_project",
+        ),
+        (
+            i18n::tr(lang, "pal.cmd_open_project"),
+            "open открыть проект",
+            "open_project",
+        ),
         (
             i18n::tr(lang, "pal.cmd_import_media"),
             "import media файлы добавить",
@@ -3172,7 +3186,11 @@ fn command_catalog(lang: i18n::Lang) -> Vec<(&'static str, &'static str, &'stati
             "history история undo правки",
             "history_panel",
         ),
-        (i18n::tr(lang, "pal.cmd_split"), "split s разрезать", "split"),
+        (
+            i18n::tr(lang, "pal.cmd_split"),
+            "split s разрезать",
+            "split",
+        ),
         (
             i18n::tr(lang, "pal.cmd_delete"),
             "delete del backspace удалить",
@@ -3188,7 +3206,11 @@ fn command_catalog(lang: i18n::Lang) -> Vec<(&'static str, &'static str, &'stati
             "duplicate copy дублировать",
             "duplicate",
         ),
-        (i18n::tr(lang, "pal.cmd_marker"), "marker m маркер", "marker"),
+        (
+            i18n::tr(lang, "pal.cmd_marker"),
+            "marker m маркер",
+            "marker",
+        ),
         (
             i18n::tr(lang, "pal.cmd_timeline_start"),
             "home начало старт timeline",
@@ -3199,8 +3221,16 @@ fn command_catalog(lang: i18n::Lang) -> Vec<(&'static str, &'static str, &'stati
             "end конец timeline",
             "timeline_end",
         ),
-        (i18n::tr(lang, "pal.cmd_frame_back"), "frame назад влево", "frame_back"),
-        (i18n::tr(lang, "pal.cmd_frame_forward"), "frame вперёд вправо", "frame_forward"),
+        (
+            i18n::tr(lang, "pal.cmd_frame_back"),
+            "frame назад влево",
+            "frame_back",
+        ),
+        (
+            i18n::tr(lang, "pal.cmd_frame_forward"),
+            "frame вперёд вправо",
+            "frame_forward",
+        ),
         (
             i18n::tr(lang, "pal.cmd_zoom_in"),
             "zoom масштаб плюс приблизить",
@@ -3266,11 +3296,31 @@ fn command_catalog(lang: i18n::Lang) -> Vec<(&'static str, &'static str, &'stati
             "tool selection выбор v",
             "tool_selection",
         ),
-        (i18n::tr(lang, "pal.cmd_tool_roll"), "tool roll ролл n", "tool_roll"),
-        (i18n::tr(lang, "pal.cmd_tool_slip"), "tool slip слип y", "tool_slip"),
-        (i18n::tr(lang, "pal.cmd_tool_slide"), "tool slide слайд u", "tool_slide"),
-        (i18n::tr(lang, "pal.cmd_tool_hand"), "tool hand рука h", "tool_hand"),
-        (i18n::tr(lang, "pal.cmd_tool_zoom"), "tool zoom лупа z", "tool_zoom"),
+        (
+            i18n::tr(lang, "pal.cmd_tool_roll"),
+            "tool roll ролл n",
+            "tool_roll",
+        ),
+        (
+            i18n::tr(lang, "pal.cmd_tool_slip"),
+            "tool slip слип y",
+            "tool_slip",
+        ),
+        (
+            i18n::tr(lang, "pal.cmd_tool_slide"),
+            "tool slide слайд u",
+            "tool_slide",
+        ),
+        (
+            i18n::tr(lang, "pal.cmd_tool_hand"),
+            "tool hand рука h",
+            "tool_hand",
+        ),
+        (
+            i18n::tr(lang, "pal.cmd_tool_zoom"),
+            "tool zoom лупа z",
+            "tool_zoom",
+        ),
         (
             i18n::tr(lang, "pal.cmd_edit_insert"),
             "edit insert режим вставка",
@@ -4594,25 +4644,54 @@ impl KadrixApp {
         let lang = self.lang();
         let mut open = self.settings_window_open;
         egui::Window::new(i18n::tr(lang, "set.title"))
-            .open(&mut open).default_width(610.0).resizable(true).vscroll(true).show(ctx, |ui| {
+            .open(&mut open)
+            .default_width(610.0)
+            .resizable(true)
+            .vscroll(true)
+            .show(ctx, |ui| {
                 ui.heading(i18n::tr(lang, "set.heading_interface"));
                 let mut changed = false;
-                let mut media_visible = self.dock_state.as_ref().is_some_and(|state| state.find_tab(&EditorDockTab::Media).is_some());
-                if ui.checkbox(&mut media_visible, i18n::tr(lang, "top.media_pool")).changed() {
-                    let state = self.dock_state.get_or_insert_with(|| default_editor_dock_state(&self.editor_settings, ctx.screen_rect().size()));
+                let mut media_visible = self
+                    .dock_state
+                    .as_ref()
+                    .is_some_and(|state| state.find_tab(&EditorDockTab::Media).is_some());
+                if ui
+                    .checkbox(&mut media_visible, i18n::tr(lang, "top.media_pool"))
+                    .changed()
+                {
+                    let state = self.dock_state.get_or_insert_with(|| {
+                        default_editor_dock_state(&self.editor_settings, ctx.screen_rect().size())
+                    });
                     set_dock_tab_visible(state, EditorDockTab::Media, media_visible);
                     self.editor_settings.show_media_panel = media_visible;
                     changed = true;
                 }
-                let mut inspector_visible = self.dock_state.as_ref().is_some_and(|state| state.find_tab(&EditorDockTab::Inspector).is_some());
-                if ui.checkbox(&mut inspector_visible, i18n::tr(lang, "insp.ws_inspector")).changed() {
-                    let state = self.dock_state.get_or_insert_with(|| default_editor_dock_state(&self.editor_settings, ctx.screen_rect().size()));
+                let mut inspector_visible = self
+                    .dock_state
+                    .as_ref()
+                    .is_some_and(|state| state.find_tab(&EditorDockTab::Inspector).is_some());
+                if ui
+                    .checkbox(&mut inspector_visible, i18n::tr(lang, "insp.ws_inspector"))
+                    .changed()
+                {
+                    let state = self.dock_state.get_or_insert_with(|| {
+                        default_editor_dock_state(&self.editor_settings, ctx.screen_rect().size())
+                    });
                     set_dock_tab_visible(state, EditorDockTab::Inspector, inspector_visible);
                     self.editor_settings.show_inspector = inspector_visible;
                     changed = true;
                 }
-                changed |= ui.checkbox(&mut self.editor_settings.single_viewer, i18n::tr(lang, "set.single_viewer")).changed();
-                ui.label(egui::RichText::new(i18n::tr(lang, "set.dock_hint")).small().color(Color32::GRAY));
+                changed |= ui
+                    .checkbox(
+                        &mut self.editor_settings.single_viewer,
+                        i18n::tr(lang, "set.single_viewer"),
+                    )
+                    .changed();
+                ui.label(
+                    egui::RichText::new(i18n::tr(lang, "set.dock_hint"))
+                        .small()
+                        .color(Color32::GRAY),
+                );
                 ui.horizontal(|ui| {
                     ui.label(self.t("settings.language"));
                     for (code, label) in [("ru", "Русский"), ("en", "English")] {
@@ -4625,9 +4704,18 @@ impl KadrixApp {
                 });
                 ui.horizontal(|ui| {
                     ui.label(i18n::tr(lang, "set.ui_scale"));
-                    changed |= ui.add(egui::Slider::new(&mut self.editor_settings.ui_scale, 0.8..=2.0).show_value(true)).changed();
+                    changed |= ui
+                        .add(
+                            egui::Slider::new(&mut self.editor_settings.ui_scale, 0.8..=2.0)
+                                .show_value(true),
+                        )
+                        .changed();
                 });
-                if ui.button(i18n::tr(lang, "set.reset_layout")).on_hover_text(i18n::tr(lang, "set.reset_layout_hover")).clicked() {
+                if ui
+                    .button(i18n::tr(lang, "set.reset_layout"))
+                    .on_hover_text(i18n::tr(lang, "set.reset_layout_hover"))
+                    .clicked()
+                {
                     self.reset_editor_layout(ui.ctx().screen_rect().size());
                     changed = true;
                 }
@@ -4644,31 +4732,71 @@ impl KadrixApp {
                     egui::ComboBox::from_id_salt("settings-preview-quality")
                         .selected_text(quality_label)
                         .show_ui(ui, |ui| {
-                            for (value, label) in [("auto", i18n::tr(lang, "set.quality_auto")), ("full", i18n::tr(lang, "vw.quality_full")), ("half", "1/2"), ("quarter", "1/4")] {
-                                if ui.selectable_label(self.editor_settings.preview_quality == value, label).clicked() {
+                            for (value, label) in [
+                                ("auto", i18n::tr(lang, "set.quality_auto")),
+                                ("full", i18n::tr(lang, "vw.quality_full")),
+                                ("half", "1/2"),
+                                ("quarter", "1/4"),
+                            ] {
+                                if ui
+                                    .selectable_label(
+                                        self.editor_settings.preview_quality == value,
+                                        label,
+                                    )
+                                    .clicked()
+                                {
                                     self.editor_settings.preview_quality = value.to_owned();
                                     changed = true;
                                 }
                             }
                         });
                 });
-                ui.label(egui::RichText::new(i18n::tr(lang, "set.quality_hint")).small().color(Color32::GRAY));
-                changed |= ui.checkbox(&mut self.editor_settings.show_safe_zones, i18n::tr(lang, "set.safe_zones_default")).changed();
+                ui.label(
+                    egui::RichText::new(i18n::tr(lang, "set.quality_hint"))
+                        .small()
+                        .color(Color32::GRAY),
+                );
+                changed |= ui
+                    .checkbox(
+                        &mut self.editor_settings.show_safe_zones,
+                        i18n::tr(lang, "set.safe_zones_default"),
+                    )
+                    .changed();
                 ui.horizontal(|ui| {
                     ui.label(i18n::tr(lang, "set.video_track_height"));
-                    changed |= ui.add(egui::Slider::new(&mut self.editor_settings.video_track_height, 24.0..=120.0)).changed();
+                    changed |= ui
+                        .add(egui::Slider::new(
+                            &mut self.editor_settings.video_track_height,
+                            24.0..=120.0,
+                        ))
+                        .changed();
                 });
                 ui.horizontal(|ui| {
                     ui.label(i18n::tr(lang, "set.audio_track_height"));
-                    changed |= ui.add(egui::Slider::new(&mut self.editor_settings.audio_track_height, 24.0..=120.0)).changed();
+                    changed |= ui
+                        .add(egui::Slider::new(
+                            &mut self.editor_settings.audio_track_height,
+                            24.0..=120.0,
+                        ))
+                        .changed();
                 });
                 let mut swap = self.editor_settings.swap_side_panels;
-                if ui.checkbox(&mut swap, i18n::tr(lang, "set.swap_panels")).changed() {
+                if ui
+                    .checkbox(&mut swap, i18n::tr(lang, "set.swap_panels"))
+                    .changed()
+                {
                     self.editor_settings.swap_side_panels = swap;
-                    self.dock_state = Some(default_editor_dock_state(&self.editor_settings, ctx.screen_rect().size()));
+                    self.dock_state = Some(default_editor_dock_state(
+                        &self.editor_settings,
+                        ctx.screen_rect().size(),
+                    ));
                     changed = true;
                 }
-                ui.label(egui::RichText::new(i18n::tr(lang, "set.swap_hint")).small().color(Color32::GRAY));
+                ui.label(
+                    egui::RichText::new(i18n::tr(lang, "set.swap_hint"))
+                        .small()
+                        .color(Color32::GRAY),
+                );
                 ui.separator();
                 ui.heading(i18n::tr(lang, "set.heading_shortcuts"));
                 ui.label(i18n::tr(lang, "set.shortcuts_note1"));
@@ -4680,7 +4808,8 @@ impl KadrixApp {
                         changed = true;
                     }
                     if ui.button("DaVinci-inspired").clicked() {
-                        self.editor_settings.shortcuts = user_settings::davinci_inspired_shortcuts();
+                        self.editor_settings.shortcuts =
+                            user_settings::davinci_inspired_shortcuts();
                         self.editor_settings.active_shortcut_preset = "DaVinci-inspired".into();
                         changed = true;
                     }
@@ -4692,11 +4821,23 @@ impl KadrixApp {
                     ui.text_edit_singleline(&mut self.shortcut_preset_name);
                     if ui.button(i18n::tr(lang, "set.save_preset")).clicked() {
                         let name = self.shortcut_preset_name.trim();
-                        if name.is_empty() { self.shortcut_message = i18n::tr(lang, "set.enter_preset_name").into(); }
-                        else {
-                            let preset = user_settings::NamedShortcutPreset { name: name.into(), bindings: self.editor_settings.shortcuts.clone() };
-                            if let Some(existing) = self.editor_settings.custom_shortcut_presets.iter_mut().find(|p| p.name == name) { *existing = preset; }
-                            else { self.editor_settings.custom_shortcut_presets.push(preset); }
+                        if name.is_empty() {
+                            self.shortcut_message = i18n::tr(lang, "set.enter_preset_name").into();
+                        } else {
+                            let preset = user_settings::NamedShortcutPreset {
+                                name: name.into(),
+                                bindings: self.editor_settings.shortcuts.clone(),
+                            };
+                            if let Some(existing) = self
+                                .editor_settings
+                                .custom_shortcut_presets
+                                .iter_mut()
+                                .find(|p| p.name == name)
+                            {
+                                *existing = preset;
+                            } else {
+                                self.editor_settings.custom_shortcut_presets.push(preset);
+                            }
                             self.editor_settings.active_shortcut_preset = name.into();
                             changed = true;
                         }
@@ -4707,8 +4848,15 @@ impl KadrixApp {
                     ui.horizontal(|ui| {
                         ui.label(&preset.name);
                         if ui.small_button(i18n::tr(lang, "set.apply")).clicked() {
-                            let has_conflicts = preset.bindings.iter().enumerate().any(|(index, binding)|
-                                !user_settings::find_conflicts(&preset.bindings, binding, Some(index)).is_empty());
+                            let has_conflicts =
+                                preset.bindings.iter().enumerate().any(|(index, binding)| {
+                                    !user_settings::find_conflicts(
+                                        &preset.bindings,
+                                        binding,
+                                        Some(index),
+                                    )
+                                    .is_empty()
+                                });
                             if has_conflicts {
                                 self.shortcut_message = i18n::tr(lang, "set.apply_conflict").into();
                             } else {
@@ -4720,48 +4868,94 @@ impl KadrixApp {
                     });
                 }
                 ui.separator();
-                egui::ScrollArea::vertical().max_height(330.0).show(ui, |ui| {
-                    for command in user_settings::SHORTCUT_COMMANDS {
-                        let shortcut_query = self.shortcut_query.trim().to_lowercase();
-                        let cmd_label = command.label_for(lang);
-                        let cmd_category = command.category_for(lang);
-                        if !shortcut_query.is_empty()
-                            && !cmd_label.to_lowercase().contains(&shortcut_query)
-                            && !command.label.to_lowercase().contains(&shortcut_query)
-                            && !cmd_category.to_lowercase().contains(&shortcut_query)
-                            && !command.category.to_lowercase().contains(&shortcut_query)
-                        {
-                            continue;
-                        }
-                        let binding = self.editor_settings.shortcuts.iter().enumerate().find(|(_, b)| b.command == command.id).map(|(index, binding)| (index, binding.label()));
-                        ui.horizontal(|ui| {
-                            let cmd_context = command.context_for(lang);
-                            ui.label(format!("{} · {} · {}", cmd_category, cmd_label, cmd_context));
-                            if let Some((index, binding_label)) = binding {
-                                ui.label(egui::RichText::new(binding_label).monospace());
-                                if ui.small_button(i18n::tr(lang, "set.edit_binding")).clicked() { self.shortcut_capture = Some((command.id.into(), Some(index))); self.shortcut_message = i18n::tr(lang, "set.press_keys_hint").into(); }
-                                if ui.small_button(i18n::tr(lang, "col.reset")).clicked() {
-                                    let defaults = user_settings::nexora_shortcuts();
-                                    if let Some(default) = defaults.iter().find(|b| b.command == command.id) {
-                                        if user_settings::find_conflicts(&self.editor_settings.shortcuts, default, Some(index)).is_empty() {
-                                            self.editor_settings.shortcuts[index] = default.clone();
-                                            self.shortcut_message = i18n::tr(lang, "set.binding_reset_done").into();
-                                            changed = true;
-                                        } else {
-                                            self.shortcut_message = i18n::tr(lang, "set.binding_reset_conflict").into();
+                egui::ScrollArea::vertical()
+                    .max_height(330.0)
+                    .show(ui, |ui| {
+                        for command in user_settings::SHORTCUT_COMMANDS {
+                            let shortcut_query = self.shortcut_query.trim().to_lowercase();
+                            let cmd_label = command.label_for(lang);
+                            let cmd_category = command.category_for(lang);
+                            if !shortcut_query.is_empty()
+                                && !cmd_label.to_lowercase().contains(&shortcut_query)
+                                && !command.label.to_lowercase().contains(&shortcut_query)
+                                && !cmd_category.to_lowercase().contains(&shortcut_query)
+                                && !command.category.to_lowercase().contains(&shortcut_query)
+                            {
+                                continue;
+                            }
+                            let binding = self
+                                .editor_settings
+                                .shortcuts
+                                .iter()
+                                .enumerate()
+                                .find(|(_, b)| b.command == command.id)
+                                .map(|(index, binding)| (index, binding.label()));
+                            ui.horizontal(|ui| {
+                                let cmd_context = command.context_for(lang);
+                                ui.label(format!(
+                                    "{} · {} · {}",
+                                    cmd_category, cmd_label, cmd_context
+                                ));
+                                if let Some((index, binding_label)) = binding {
+                                    ui.label(egui::RichText::new(binding_label).monospace());
+                                    if ui
+                                        .small_button(i18n::tr(lang, "set.edit_binding"))
+                                        .clicked()
+                                    {
+                                        self.shortcut_capture =
+                                            Some((command.id.into(), Some(index)));
+                                        self.shortcut_message =
+                                            i18n::tr(lang, "set.press_keys_hint").into();
+                                    }
+                                    if ui.small_button(i18n::tr(lang, "col.reset")).clicked() {
+                                        let defaults = user_settings::nexora_shortcuts();
+                                        if let Some(default) =
+                                            defaults.iter().find(|b| b.command == command.id)
+                                        {
+                                            if user_settings::find_conflicts(
+                                                &self.editor_settings.shortcuts,
+                                                default,
+                                                Some(index),
+                                            )
+                                            .is_empty()
+                                            {
+                                                self.editor_settings.shortcuts[index] =
+                                                    default.clone();
+                                                self.shortcut_message =
+                                                    i18n::tr(lang, "set.binding_reset_done").into();
+                                                changed = true;
+                                            } else {
+                                                self.shortcut_message =
+                                                    i18n::tr(lang, "set.binding_reset_conflict")
+                                                        .into();
+                                            }
                                         }
                                     }
+                                    if ui
+                                        .small_button(i18n::tr(lang, "set.remove_binding"))
+                                        .on_hover_text(i18n::tr(lang, "set.remove_binding_hover"))
+                                        .clicked()
+                                    {
+                                        self.editor_settings.shortcuts.remove(index);
+                                        changed = true;
+                                    }
+                                } else if ui
+                                    .small_button(i18n::tr(lang, "set.assign_binding"))
+                                    .clicked()
+                                {
+                                    self.shortcut_capture = Some((command.id.into(), None));
+                                    self.shortcut_message =
+                                        i18n::tr(lang, "set.press_keys_hint").into();
                                 }
-                                if ui.small_button(i18n::tr(lang, "set.remove_binding")).on_hover_text(i18n::tr(lang, "set.remove_binding_hover")).clicked() {
-                                    self.editor_settings.shortcuts.remove(index);
-                                    changed = true;
-                                }
-                            } else if ui.small_button(i18n::tr(lang, "set.assign_binding")).clicked() { self.shortcut_capture = Some((command.id.into(), None)); self.shortcut_message = i18n::tr(lang, "set.press_keys_hint").into(); }
-                        });
-                    }
-                });
-                if !self.shortcut_message.is_empty() { ui.label(&self.shortcut_message); }
-                if changed { self.mark_editor_settings_changed(); }
+                            });
+                        }
+                    });
+                if !self.shortcut_message.is_empty() {
+                    ui.label(&self.shortcut_message);
+                }
+                if changed {
+                    self.mark_editor_settings_changed();
+                }
             });
         self.settings_window_open = open;
         if !open && self.shortcut_capture.is_some() {
@@ -7925,8 +8119,8 @@ impl KadrixApp {
                 ui.add_space(4.0);
                 ui.label(
                     egui::RichText::new(i18n::tr(lang, "hist.footer_hint"))
-                    .size(12.0)
-                    .color(theme::TEXT_SECONDARY),
+                        .size(12.0)
+                        .color(theme::TEXT_SECONDARY),
                 );
             });
         self.show_history_panel = open;
@@ -13159,11 +13353,9 @@ mod project_tests {
     fn command_catalog_ids_unique_and_titled() {
         let catalog = command_catalog(crate::i18n::Lang::Ru);
         let catalog_en = command_catalog(crate::i18n::Lang::En);
-        assert!(
-            catalog_en
-                .iter()
-                .all(|command| !command.0.trim().is_empty() && !command.0.starts_with("pal."))
-        );
+        assert!(catalog_en
+            .iter()
+            .all(|command| !command.0.trim().is_empty() && !command.0.starts_with("pal.")));
         assert!(!catalog.is_empty());
         let mut ids: Vec<&str> = catalog.iter().map(|command| command.2).collect();
         let total = ids.len();
