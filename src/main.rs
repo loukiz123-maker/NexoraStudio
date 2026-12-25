@@ -9896,21 +9896,36 @@ fn collect_media_files(root: &Path, limit: usize) -> Vec<PathBuf> {
 /// Подсказка для пустого списка браузера: различает отсутствующую папку,
 /// не-папку, нечитаемую папку и пустую (или без медиа) — вместо молча
 /// пустой области. Путь всегда виден в интерфейсе над списком.
-fn browser_empty_hint(path: &Path, entry_count: usize, scan_in_flight: bool) -> Option<String> {
+fn browser_empty_hint(
+    path: &Path,
+    entry_count: usize,
+    scan_in_flight: bool,
+    lang: i18n::Lang,
+) -> Option<String> {
     if entry_count > 0 || scan_in_flight {
         return None;
     }
     if !path.exists() {
-        Some(format!("Папка не существует: {}\nВ тестовом/изолированном окружении HOME и XDG могут указывать на временный каталог — это ожидаемо, личные файлы не затрагиваются. Выберите папку кнопкой «Открыть папку».", path.display()))
+        Some(format!(
+            "{} {}{}",
+            i18n::tr(lang, "media.browser_missing_1"),
+            path.display(),
+            i18n::tr(lang, "media.browser_missing_2")
+        ))
     } else if !path.is_dir() {
-        Some(format!("Это не папка: {}", path.display()))
+        Some(format!(
+            "{} {}",
+            i18n::tr(lang, "media.browser_not_folder"),
+            path.display()
+        ))
     } else if std::fs::read_dir(path).is_err() {
         Some(format!(
-            "Не удалось прочитать папку (нет доступа): {}",
+            "{} {}",
+            i18n::tr(lang, "media.browser_unreadable"),
             path.display()
         ))
     } else {
-        Some("В этой папке нет медиафайлов (показаны только папки и медиа). Выберите другую папку или перетащите в окно файлы для импорта.".into())
+        Some(i18n::tr(lang, "media.browser_empty").to_owned())
     }
 }
 
@@ -11826,17 +11841,17 @@ mod project_tests {
     fn browser_empty_hint_distinguishes_missing_file_and_empty_states() {
         let root = temp_project_path().with_extension("пустая папка");
         std::fs::create_dir_all(&root).unwrap();
-        let hint = browser_empty_hint(&root, 0, false).unwrap();
+        let hint = browser_empty_hint(&root, 0, false, i18n::Lang::Ru).unwrap();
         assert!(hint.contains("нет медиафайлов"));
-        assert!(browser_empty_hint(&root, 3, false).is_none());
-        assert!(browser_empty_hint(&root, 0, true).is_none());
+        assert!(browser_empty_hint(&root, 3, false, i18n::Lang::Ru).is_none());
+        assert!(browser_empty_hint(&root, 0, true, i18n::Lang::Ru).is_none());
         let missing = root.join("нет такой папки");
-        assert!(browser_empty_hint(&missing, 0, false)
+        assert!(browser_empty_hint(&missing, 0, false, i18n::Lang::Ru)
             .unwrap()
             .contains("не существует"));
         let file = root.join("файл.txt");
         std::fs::write(&file, b"x").unwrap();
-        assert!(browser_empty_hint(&file, 0, false)
+        assert!(browser_empty_hint(&file, 0, false, i18n::Lang::Ru)
             .unwrap()
             .contains("не папка"));
         let _ = std::fs::remove_dir_all(&root);

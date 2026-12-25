@@ -43,6 +43,27 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
     key
 }
 
+/// Множественное число: русская тройка форм по правилам языка,
+/// английская пара (one/many по count == 1).
+pub fn plural(
+    lang: Lang,
+    count: u64,
+    ru: (&'static str, &'static str, &'static str),
+    en_one: &'static str,
+    en_many: &'static str,
+) -> &'static str {
+    match lang {
+        Lang::Ru => crate::plural_ru(count, ru.0, ru.1, ru.2),
+        Lang::En => {
+            if count == 1 {
+                en_one
+            } else {
+                en_many
+            }
+        }
+    }
+}
+
 /// (ключ, русский, английский). Ключи уникальны, тексты непусты —
 /// проверяется тестом в этом модуле.
 static CATALOG: &[(&str, &str, &str)] = &[
@@ -269,6 +290,245 @@ static CATALOG: &[(&str, &str, &str)] = &[
         "Готового экспорта в этой сессии пока нет. Существующий файл на диске рендер не перезаписывает до успешного завершения.",
         "No finished export in this session yet. Rendering never overwrites an existing file on disk until it completes successfully.",
     ),
+    ("media.title", "Материалы", "Media"),
+    (
+        "media.import_folder_hover",
+        "Импортировать медиафайлы из папки (исходники на диске не изменяются)",
+        "Import media files from a folder (source files on disk are not modified)",
+    ),
+    (
+        "media.import_files_hover",
+        "Выбрать видео-, аудио- и графические файлы…",
+        "Choose video, audio and image files…",
+    ),
+    ("media.tab_library", "Библиотека", "Library"),
+    ("media.tab_explorer", "Проводник", "Explorer"),
+    ("media.tab_transitions", "Переходы", "Transitions"),
+    ("media.search_hint", "Поиск материалов по имени…", "Search media by name…"),
+    ("media.sort_label", "Сортировка:", "Sort:"),
+    ("media.sort_asc_hover", "Сортировка по возрастанию", "Sort ascending"),
+    ("media.sort_desc_hover", "Сортировка по убыванию", "Sort descending"),
+    ("media.view_label", "Вид:", "View:"),
+    ("media.cat_video", "Мои видео и изображения", "My videos and images"),
+    ("media.cat_audio", "Музыка и звуковые эффекты", "Music and sound effects"),
+    (
+        "media.cat_graphics",
+        "Графика, фоны и оверлеи",
+        "Graphics, backgrounds and overlays",
+    ),
+    ("media.cat_titles", "Титры и шрифты", "Titles and fonts"),
+    (
+        "media.cat_transitions",
+        "Переходы и эффекты",
+        "Transitions and effects",
+    ),
+    ("media.cat_lut", "Цветовые пресеты и LUT", "Color presets and LUT"),
+    ("media.cat_favorites", "Избранное", "Favorites"),
+    ("media.sort_name", "Имя", "Name"),
+    ("media.sort_date", "Дата изменения", "Modification date"),
+    ("media.sort_duration", "Длительность", "Duration"),
+    ("media.sort_size", "Размер", "Size"),
+    ("media.view_grid", "Сетка", "Grid"),
+    ("media.view_list", "Список", "List"),
+    ("media.view_compact", "Компакт", "Compact"),
+    ("media.all_materials", "Все материалы", "All media"),
+    (
+        "media.new_bin_from_filter",
+        "Новый бин из текущего фильтра",
+        "New bin from current filter",
+    ),
+    ("media.rename_bin_hover", "Переименовать бин", "Rename bin"),
+    (
+        "media.delete_bin_hover",
+        "Удалить бин (файлы не удаляются)",
+        "Delete bin (files are not deleted)",
+    ),
+    (
+        "media.bins_hint",
+        "Бины — сюда можно перетащить карточку материала",
+        "Bins — drag a media card here",
+    ),
+    ("media.save", "Сохранить", "Save"),
+    ("media.cancel", "Отмена", "Cancel"),
+    ("media.bin_name_empty", "Имя бина не может быть пустым.", "Bin name cannot be empty."),
+    ("media.delete_bin_label", "Удалить бин", "Delete bin"),
+    ("media.quote_open", "«", "\""),
+    (
+        "media.delete_bin_suffix",
+        "»? Файлы не пострадают.",
+        "\"? Files will not be affected.",
+    ),
+    ("media.delete", "Удалить", "Delete"),
+    ("media.home", "Домой", "Home"),
+    ("media.videos_dir", "Видео", "Videos"),
+    ("media.downloads", "Загрузки", "Downloads"),
+    ("media.music", "Музыка", "Music"),
+    ("media.images", "Изображения", "Images"),
+    ("media.projects_folder", "Папка проектов", "Projects folder"),
+    ("media.back", "Назад", "Back"),
+    (
+        "media.back_hover",
+        "Перейти в родительскую папку",
+        "Go to parent folder",
+    ),
+    ("media.refresh", "Обновить", "Refresh"),
+    ("media.open_folder", "Открыть папку", "Open folder"),
+    (
+        "media.import_to_project",
+        "Импортировать в проект",
+        "Import to project",
+    ),
+    ("media.browser_missing_1", "Папка не существует:", "Folder does not exist:"),
+    (
+        "media.browser_missing_2",
+        "\nВ тестовом/изолированном окружении HOME и XDG могут указывать на временный каталог — это ожидаемо, личные файлы не затрагиваются. Выберите папку кнопкой «Открыть папку».",
+        "\nIn a test/isolated environment HOME and XDG may point to a temp directory — this is expected, personal files are not affected. Choose a folder with the \"Open folder\" button.",
+    ),
+    ("media.browser_not_folder", "Это не папка:", "This is not a folder:"),
+    (
+        "media.browser_unreadable",
+        "Не удалось прочитать папку (нет доступа):",
+        "Could not read the folder (no access):",
+    ),
+    (
+        "media.browser_empty",
+        "В этой папке нет медиафайлов (показаны только папки и медиа). Выберите другую папку или перетащите в окно файлы для импорта.",
+        "This folder has no media files (only folders and media are shown). Choose another folder or drag files into the window to import.",
+    ),
+    (
+        "media.hint_video",
+        "Видео и изображения проекта. Двойной клик по карточке добавляет клип на таймлайн.",
+        "Project videos and images. Double-click a card to add a clip to the timeline.",
+    ),
+    (
+        "media.hint_audio",
+        "Аудиофайлы проекта: выбранный файл можно прослушать в мониторе источника.",
+        "Project audio files: preview the selected file in the source monitor.",
+    ),
+    (
+        "media.hint_graphics",
+        "Статичные изображения импортируются как обычный материал и показываются в категории «Мои видео и изображения».",
+        "Still images are imported as regular media and shown under \"My videos and images\".",
+    ),
+    (
+        "media.hint_titles",
+        "Текстовые титры создаются в инспекторе выбранного клипа (текст и размер).",
+        "Text titles are created in the selected clip's inspector (text and size).",
+    ),
+    (
+        "media.hint_color",
+        "Яркость, контраст, насыщенность и Lift/Gamma/Gain настраиваются на странице «Цвет».",
+        "Brightness, contrast, saturation and Lift/Gamma/Gain are adjusted on the Color page.",
+    ),
+    (
+        "media.hint_lut",
+        "LUT .cube подключаются на странице «Цвет» у выбранного клипа.",
+        "Connect .cube LUTs on the Color page for the selected clip.",
+    ),
+    ("media.in_project_label", "В проекте ·", "In project ·"),
+    (
+        "media.drop_import_hint",
+        "Отпустите, чтобы импортировать файлы",
+        "Release to import files",
+    ),
+    (
+        "media.empty_favorites",
+        "Избранных файлов пока нет — нажмите иконку звезды на карточке материала.",
+        "No favorites yet — click the star icon on a media card.",
+    ),
+    (
+        "media.empty_project",
+        "Выберите файлы или папку для фонового импорта. Исходники останутся на диске.",
+        "Choose files or a folder for background import. Sources stay on disk.",
+    ),
+    (
+        "media.empty_category",
+        "В этой категории нет подходящих материалов.",
+        "No matching media in this category.",
+    ),
+    ("media.audio_label", "Аудио", "Audio"),
+    ("media.video_label", "Видео", "Video"),
+    ("media.in_bins_label", "В бинах:", "In bins:"),
+    ("media.fav_add", "Добавить в избранное", "Add to favorites"),
+    ("media.fav_remove", "Убрать из избранного", "Remove from favorites"),
+    (
+        "media.open_source",
+        "Открыть в мониторе источника",
+        "Open in source monitor",
+    ),
+    ("media.add_v1a1", "Добавить на V1 / A1", "Add to V1 / A1"),
+    (
+        "media.create_track_add",
+        "Создать дорожку и добавить",
+        "Create track and add",
+    ),
+    (
+        "media.track_limit",
+        "Достигнут предел в три дорожки этого типа.",
+        "The limit of three tracks of this type has been reached.",
+    ),
+    ("media.create_proxy", "Создать прокси в кэш", "Create proxy in cache"),
+    ("media.bins_menu", "Бины", "Bins"),
+    ("media.no_bins", "Бинов пока нет", "No bins yet"),
+    ("media.bin_remove_suffix", "убрать из бина", "remove from bin"),
+    ("media.bin_add_suffix", "добавить в бин", "add to bin"),
+    (
+        "media.new_bin_with_media",
+        "Новый бин с этим материалом",
+        "New bin with this media",
+    ),
+    (
+        "media.show_in_folder",
+        "Показать файл в папке",
+        "Show file in folder",
+    ),
+    (
+        "media.remove_from_project",
+        "Удалить из проекта",
+        "Remove from project",
+    ),
+    ("media.clip_effects", "Эффекты клипа", "Clip effects"),
+    ("media.fx_none", "Без эффекта", "No effect"),
+    ("media.fx_mono", "Чёрно-белый", "Black & white"),
+    ("media.fx_warm", "Тёплая плёнка", "Warm film"),
+    ("media.fx_cool", "Холодный тон", "Cool tone"),
+    ("media.fx_vintage", "Винтаж", "Vintage"),
+    ("media.fx_vignette", "Виньетка", "Vignette"),
+    ("media.fx_sharpen", "Резкость", "Sharpen"),
+    ("media.fx_soft", "Мягкий фокус", "Soft focus"),
+    ("media.effect_strength", "Сила эффекта", "Effect strength"),
+    (
+        "media.select_video_clip_hint",
+        "Выберите видеоклип на таймлайне, чтобы применить эффект.",
+        "Select a video clip on the timeline to apply an effect.",
+    ),
+    (
+        "media.effects_note",
+        "Список содержит только реализованные эффекты; выбор сохраняется в проекте и учитывается при рендере.",
+        "Only implemented effects are listed; the choice is saved in the project and used at render.",
+    ),
+    (
+        "media.setup_transition_v1",
+        "Настроить переход на стыке V1…",
+        "Set up transition at V1 junction…",
+    ),
+    (
+        "media.transition_hint",
+        "Переход настраивается на стыке клипов: выберите стык на таймлайне или откройте вкладку «Переходы».",
+        "Transitions are set at clip junctions: select a junction on the timeline or open the Transitions tab.",
+    ),
+    (
+        "media.transitions_tab_hint",
+        "Перетащите переход на стык клипов на таймлайне или нажмите на плитку, чтобы применить к выбранному стыку.",
+        "Drag a transition onto a clip junction on the timeline, or click a tile to apply it to the selected junction.",
+    ),
+    ("media.tr_crossfade", "Смешивание", "Crossfade"),
+    ("media.tr_dip_black", "Через чёрный", "Dip to black"),
+    ("media.tr_dip_white", "Через белый", "Dip to white"),
+    ("media.tr_wipe_left", "Вытеснение влево", "Wipe left"),
+    ("media.tr_wipe_right", "Вытеснение вправо", "Wipe right"),
+    ("media.tr_slide_left", "Сдвиг влево", "Slide left"),
+    ("media.tr_slide_right", "Сдвиг вправо", "Slide right"),
 ];
 
 impl crate::KadrixApp {

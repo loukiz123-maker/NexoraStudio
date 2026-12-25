@@ -278,6 +278,23 @@ pub enum EffectPreset {
 }
 
 impl EffectPreset {
+    /// Подпись на языке интерфейса (ключи media.fx_* в каталоге i18n).
+    pub fn label_for(self, lang: crate::i18n::Lang) -> &'static str {
+        crate::i18n::tr(
+            lang,
+            match self {
+                Self::None => "media.fx_none",
+                Self::Monochrome => "media.fx_mono",
+                Self::WarmFilm => "media.fx_warm",
+                Self::CoolTone => "media.fx_cool",
+                Self::Vintage => "media.fx_vintage",
+                Self::Vignette => "media.fx_vignette",
+                Self::Sharpen => "media.fx_sharpen",
+                Self::SoftFocus => "media.fx_soft",
+            },
+        )
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::None => "Без эффекта",
@@ -377,6 +394,22 @@ impl TransitionKind {
             TransitionKind::SlideLeft => "slideleft",
             TransitionKind::SlideRight => "slideright",
         }
+    }
+
+    /// Подпись на языке интерфейса (ключи media.tr_* в каталоге i18n).
+    pub fn label_for(self, lang: crate::i18n::Lang) -> &'static str {
+        crate::i18n::tr(
+            lang,
+            match self {
+                TransitionKind::Crossfade => "media.tr_crossfade",
+                TransitionKind::DipBlack => "media.tr_dip_black",
+                TransitionKind::DipWhite => "media.tr_dip_white",
+                TransitionKind::WipeLeft => "media.tr_wipe_left",
+                TransitionKind::WipeRight => "media.tr_wipe_right",
+                TransitionKind::SlideLeft => "media.tr_slide_left",
+                TransitionKind::SlideRight => "media.tr_slide_right",
+            },
+        )
     }
 
     pub fn ru_name(&self) -> &'static str {

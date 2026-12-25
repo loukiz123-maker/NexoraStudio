@@ -5,16 +5,55 @@ use crate::*;
 use eframe::egui::{self, Align, Align2, Color32, FontId, Layout, Pos2, Rect, Sense, Stroke, Vec2};
 use egui_phosphor::regular as icons;
 
+fn category_text(lang: i18n::Lang, category: MaterialCategory) -> &'static str {
+    i18n::tr(
+        lang,
+        match category {
+            MaterialCategory::Video => "media.cat_video",
+            MaterialCategory::Audio => "media.cat_audio",
+            MaterialCategory::Graphics => "media.cat_graphics",
+            MaterialCategory::Titles => "media.cat_titles",
+            MaterialCategory::TransitionsEffects => "media.cat_transitions",
+            MaterialCategory::ColorLut => "media.cat_lut",
+            MaterialCategory::Favorites => "media.cat_favorites",
+        },
+    )
+}
+
+fn sort_text(lang: i18n::Lang, sort: MaterialSort) -> &'static str {
+    i18n::tr(
+        lang,
+        match sort {
+            MaterialSort::Name => "media.sort_name",
+            MaterialSort::Date => "media.sort_date",
+            MaterialSort::Duration => "media.sort_duration",
+            MaterialSort::Size => "media.sort_size",
+        },
+    )
+}
+
+fn view_text(lang: i18n::Lang, view: MediaView) -> &'static str {
+    i18n::tr(
+        lang,
+        match view {
+            MediaView::Grid => "media.view_grid",
+            MediaView::List => "media.view_list",
+            MediaView::Compact => "media.view_compact",
+        },
+    )
+}
+
 impl KadrixApp {
     pub(crate) fn draw_media_panel_ui(&mut self, ui: &mut egui::Ui) {
+        let lang = self.lang();
         ui.spacing_mut().item_spacing.x = 4.0;
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("Материалы").size(14.0).strong());
+            ui.label(egui::RichText::new(self.t("media.title")).size(14.0).strong());
             ui.label(
                 egui::RichText::new(format!(
                     "{} {}",
                     self.media.len(),
-                    plural_ru(self.media.len() as u64, "файл", "файла", "файлов")
+                    i18n::plural(lang, self.media.len() as u64, ("файл", "файла", "файлов"), "file", "files")
                 ))
                 .size(12.0)
                 .color(theme::TEXT_SECONDARY),
@@ -23,7 +62,7 @@ impl KadrixApp {
                 if ui
                     .add(egui::Button::new(icons::FOLDER_PLUS).min_size(Vec2::new(28.0, 28.0)))
                     .on_hover_text(
-                        "Импортировать медиафайлы из папки (исходники на диске не изменяются)",
+                        self.t("media.import_folder_hover"),
                     )
                     .clicked()
                 {
@@ -31,7 +70,7 @@ impl KadrixApp {
                 }
                 if ui
                     .add(egui::Button::new(icons::FOLDER_OPEN).min_size(Vec2::new(28.0, 28.0)))
-                    .on_hover_text("Выбрать видео-, аудио- и графические файлы…")
+                    .on_hover_text(self.t("media.import_files_hover"))
                     .clicked()
                 {
                     self.choose_media();
@@ -39,7 +78,7 @@ impl KadrixApp {
             });
         });
         ui.horizontal(|ui| {
-            let library = egui::Button::new("Библиотека")
+            let library = egui::Button::new(self.t("media.tab_library"))
                 .fill(if !self.browser_tab {
                     theme::ACCENT
                 } else {
@@ -50,7 +89,7 @@ impl KadrixApp {
                 self.browser_tab = false;
                 self.show_transitions_tab = false;
             }
-            let explorer = egui::Button::new(format!("{} Проводник", icons::FOLDER))
+            let explorer = egui::Button::new(format!("{} {}", icons::FOLDER, self.t("media.tab_explorer")))
                 .fill(if self.browser_tab {
                     theme::ACCENT
                 } else {
@@ -61,7 +100,7 @@ impl KadrixApp {
                 self.browser_tab = true;
                 self.show_transitions_tab = false;
             }
-            let transitions_btn = egui::Button::new("Переходы")
+            let transitions_btn = egui::Button::new(self.t("media.tab_transitions"))
                 .fill(if self.show_transitions_tab {
                     theme::ACCENT
                 } else {
@@ -78,29 +117,37 @@ impl KadrixApp {
         }
         if !self.browser_tab {
             egui::ComboBox::from_id_salt("material-category")
-                .selected_text(self.material_category.label())
+                .selected_text(category_text(lang, self.material_category))
                 .width(ui.available_width())
                 .show_ui(ui, |ui| {
-                    for (category, label) in MaterialCategory::ALL {
-                        ui.selectable_value(&mut self.material_category, category, label);
+                    for (category, _) in MaterialCategory::ALL {
+                        ui.selectable_value(
+                            &mut self.material_category,
+                            category,
+                            category_text(lang, category),
+                        );
                     }
                 });
             ui.add(
                 egui::TextEdit::singleline(&mut self.material_search)
-                    .hint_text("Поиск материалов по имени…")
+                    .hint_text(self.t("media.search_hint"))
                     .desired_width(f32::INFINITY),
             );
             ui.horizontal(|ui| {
                 ui.label(
-                    egui::RichText::new("Сортировка:")
+                    egui::RichText::new(self.t("media.sort_label"))
                         .size(12.0)
                         .color(theme::TEXT_SECONDARY),
                 );
                 egui::ComboBox::from_id_salt("material-sort")
-                    .selected_text(self.material_sort.label())
+                    .selected_text(sort_text(lang, self.material_sort))
                     .show_ui(ui, |ui| {
-                        for (sort, label) in MaterialSort::ALL {
-                            ui.selectable_value(&mut self.material_sort, sort, label);
+                        for (sort, _) in MaterialSort::ALL {
+                            ui.selectable_value(
+                                &mut self.material_sort,
+                                sort,
+                                sort_text(lang, sort),
+                            );
                         }
                     });
                 let direction_icon = if self.material_sort_asc {
@@ -111,9 +158,9 @@ impl KadrixApp {
                 if ui
                     .add(egui::Button::new(direction_icon).min_size(Vec2::new(28.0, 28.0)))
                     .on_hover_text(if self.material_sort_asc {
-                        "Сортировка по возрастанию"
+                        self.t("media.sort_asc_hover")
                     } else {
-                        "Сортировка по убыванию"
+                        self.t("media.sort_desc_hover")
                     })
                     .clicked()
                 {
@@ -122,12 +169,12 @@ impl KadrixApp {
             });
             ui.horizontal(|ui| {
                 ui.label(
-                    egui::RichText::new("Вид:")
+                    egui::RichText::new(self.t("media.view_label"))
                         .size(12.0)
                         .color(theme::TEXT_SECONDARY),
                 );
-                for (view, label) in MediaView::ALL {
-                    let button = egui::Button::new(label)
+                for (view, _) in MediaView::ALL {
+                    let button = egui::Button::new(view_text(lang, view))
                         .fill(if self.media_view == view {
                             theme::ACCENT
                         } else {
@@ -151,15 +198,15 @@ impl KadrixApp {
                         .iter()
                         .find(|(i, _, _)| *i == index)
                         .map(|(_, name, _)| name.clone())
-                        .unwrap_or_else(|| "Все материалы".to_owned()),
-                    None => "Все материалы".to_owned(),
+                        .unwrap_or_else(|| self.t("media.all_materials").to_owned()),
+                    None => self.t("media.all_materials").to_owned(),
                 };
                 egui::ComboBox::from_id_salt("material-bin")
                     .selected_text(bin_label)
                     .width((ui.available_width() - 58.0).max(60.0))
                     .show_ui(ui, |ui| {
                         if ui
-                            .selectable_label(self.active_bin.is_none(), "Все материалы")
+                            .selectable_label(self.active_bin.is_none(), self.t("media.all_materials"))
                             .clicked()
                         {
                             self.active_bin = None;
@@ -176,7 +223,7 @@ impl KadrixApp {
                             }
                         }
                         ui.separator();
-                        if ui.button("Новый бин из текущего фильтра").clicked()
+                        if ui.button(self.t("media.new_bin_from_filter")).clicked()
                         {
                             let query = self.material_search.trim().to_lowercase();
                             let category = self.material_category;
@@ -211,7 +258,7 @@ impl KadrixApp {
                         .add(
                             egui::Button::new(icons::PENCIL_SIMPLE).min_size(Vec2::new(28.0, 28.0)),
                         )
-                        .on_hover_text("Переименовать бин")
+                        .on_hover_text(self.t("media.rename_bin_hover"))
                         .clicked()
                     {
                         if let Some(index) = self.active_bin {
@@ -222,7 +269,7 @@ impl KadrixApp {
                     }
                     if ui
                         .add(egui::Button::new(icons::TRASH).min_size(Vec2::new(28.0, 28.0)))
-                        .on_hover_text("Удалить бин (файлы не удаляются)")
+                        .on_hover_text(self.t("media.delete_bin_hover"))
                         .clicked()
                     {
                         self.pending_delete_bin = true;
@@ -233,7 +280,7 @@ impl KadrixApp {
             self.bin_row_rects.clear();
             if !self.bins.is_empty() {
                 ui.label(
-                    egui::RichText::new("Бины — сюда можно перетащить карточку материала")
+                    egui::RichText::new(self.t("media.bins_hint"))
                         .size(12.0)
                         .color(theme::TEXT_SECONDARY),
                 );
@@ -280,10 +327,10 @@ impl KadrixApp {
                             egui::TextEdit::singleline(&mut self.rename_bin_text)
                                 .desired_width(ui.available_width() - 130.0),
                         );
-                        if ui.button("Сохранить").clicked() {
+                        if ui.button(self.t("media.save")).clicked() {
                             let name = self.rename_bin_text.trim().to_owned();
                             if name.is_empty() {
-                                self.status = "Имя бина не может быть пустым.".into();
+                                self.status = self.t("media.bin_name_empty").into();
                             } else if let Some(index) =
                                 self.active_bin.filter(|i| *i < self.bins.len())
                             {
@@ -293,7 +340,7 @@ impl KadrixApp {
                                 self.project_dirty = true;
                             }
                         }
-                        if ui.button("Отмена").clicked() {
+                        if ui.button(self.t("media.cancel")).clicked() {
                             self.renaming_bin = false;
                         }
                     });
@@ -304,8 +351,8 @@ impl KadrixApp {
                         .map(|bin| bin.name.clone())
                         .unwrap_or_default();
                     ui.horizontal(|ui| {
-                        ui.label(format!("Удалить бин «{name}»? Файлы не пострадают."));
-                        if ui.button("Удалить").clicked() {
+                        ui.label(format!("{}{}{}{}", self.t("media.delete_bin_label"), self.t("media.quote_open"), name, self.t("media.delete_bin_suffix")));
+                        if ui.button(self.t("media.delete")).clicked() {
                             if let Some(index) = self.active_bin.filter(|i| *i < self.bins.len()) {
                                 self.remember_edit();
                                 self.bins.remove(index);
@@ -314,7 +361,7 @@ impl KadrixApp {
                             self.pending_delete_bin = false;
                             self.project_dirty = true;
                         }
-                        if ui.button("Отмена").clicked() {
+                        if ui.button(self.t("media.cancel")).clicked() {
                             self.pending_delete_bin = false;
                         }
                     });
@@ -325,18 +372,18 @@ impl KadrixApp {
             ui.horizontal_wrapped(|ui| {
                 for (label, folder) in [
                     (
-                        format!("{} Домой", icons::HOUSE),
+                        format!("{} {}", icons::HOUSE, self.t("media.home")),
                         std::env::var_os("HOME").map(PathBuf::from),
                     ),
-                    (format!("{} Видео", icons::VIDEO_CAMERA), dirs_video()),
+                    (format!("{} {}", icons::VIDEO_CAMERA, self.t("media.videos_dir")), dirs_video()),
                     (
-                        format!("{} Загрузки", icons::DOWNLOAD_SIMPLE),
+                        format!("{} {}", icons::DOWNLOAD_SIMPLE, self.t("media.downloads")),
                         dirs_downloads(),
                     ),
-                    (format!("{} Музыка", icons::MUSIC_NOTES), dirs_music()),
-                    (format!("{} Изображения", icons::IMAGE), dirs_pictures()),
+                    (format!("{} {}", icons::MUSIC_NOTES, self.t("media.music")), dirs_music()),
+                    (format!("{} {}", icons::IMAGE, self.t("media.images")), dirs_pictures()),
                     (
-                        format!("{} Папка проектов", icons::FOLDER_OPEN),
+                        format!("{} {}", icons::FOLDER_OPEN, self.t("media.projects_folder")),
                         Some(projects_root()),
                     ),
                 ] {
@@ -349,15 +396,15 @@ impl KadrixApp {
             });
             ui.horizontal(|ui| {
                 if ui
-                    .button(format!("{} Назад", icons::ARROW_LEFT))
-                    .on_hover_text("Перейти в родительскую папку")
+                    .button(format!("{} {}", icons::ARROW_LEFT, self.t("media.back")))
+                    .on_hover_text(self.t("media.back_hover"))
                     .clicked()
                 {
                     if let Some(parent) = self.browser_path.parent() {
                         self.open_browser_folder(parent.to_path_buf());
                     }
                 }
-                if ui.button("Обновить").clicked() {
+                if ui.button(self.t("media.refresh")).clicked() {
                     self.request_browser_scan();
                 }
             });
@@ -432,12 +479,12 @@ impl KadrixApp {
                             }
                         }
                         response.context_menu(|ui| {
-                            if entry.is_dir && ui.button("Открыть папку").clicked() {
+                            if entry.is_dir && ui.button(self.t("media.open_folder")).clicked() {
                                 self.open_browser_folder(entry.path.clone());
                                 ui.close_menu();
                             }
                             if is_media_path(&entry.path)
-                                && ui.button("Импортировать в проект").clicked()
+                                && ui.button(self.t("media.import_to_project")).clicked()
                             {
                                 self.probe_paths(vec![entry.path.clone()]);
                                 ui.close_menu();
@@ -445,7 +492,7 @@ impl KadrixApp {
                         });
                     }
                     if let Some(hint) =
-                        browser_empty_hint(&self.browser_path, shown, self.browser_scan_in_flight)
+                        browser_empty_hint(&self.browser_path, shown, self.browser_scan_in_flight, lang)
                     {
                         ui.label(
                             egui::RichText::new(hint)
@@ -492,7 +539,7 @@ impl KadrixApp {
                         }
                     }
                     if let Some(hint) =
-                        browser_empty_hint(&self.browser_path, shown, self.browser_scan_in_flight)
+                        browser_empty_hint(&self.browser_path, shown, self.browser_scan_in_flight, lang)
                     {
                         ui.label(
                             egui::RichText::new(hint)
@@ -507,7 +554,7 @@ impl KadrixApp {
             MaterialCategory::Video => {
                 ui.label(
                     egui::RichText::new(
-                        "Видео и изображения проекта. Двойной клик по карточке добавляет клип на таймлайн.",
+                        self.t("media.hint_video"),
                     )
                     .size(12.0)
                     .color(theme::TEXT_SECONDARY),
@@ -516,7 +563,7 @@ impl KadrixApp {
             MaterialCategory::Audio => {
                 ui.label(
                     egui::RichText::new(
-                        "Аудиофайлы проекта: выбранный файл можно прослушать в мониторе источника.",
+                        self.t("media.hint_audio"),
                     )
                     .size(12.0)
                     .color(theme::TEXT_SECONDARY),
@@ -525,7 +572,7 @@ impl KadrixApp {
             MaterialCategory::Graphics => {
                 ui.label(
                     egui::RichText::new(
-                        "Статичные изображения импортируются как обычный материал и показываются в категории «Мои видео и изображения».",
+                        self.t("media.hint_graphics"),
                     )
                     .size(12.0)
                     .color(theme::TEXT_SECONDARY),
@@ -533,13 +580,13 @@ impl KadrixApp {
             }
             MaterialCategory::Titles => {
                 ui.label(
-                    "Текстовые титры создаются в инспекторе выбранного клипа (текст и размер).",
+                    self.t("media.hint_titles"),
                 );
             }
             MaterialCategory::TransitionsEffects => self.draw_material_effects(ui),
             MaterialCategory::ColorLut => {
-                ui.label("Яркость, контраст, насыщенность и Lift/Gamma/Gain настраиваются на странице «Цвет».");
-                ui.label("LUT .cube подключаются на странице «Цвет» у выбранного клипа.");
+                ui.label(self.t("media.hint_color"));
+                ui.label(self.t("media.hint_lut"));
             }
             _ => {}
         }
@@ -570,9 +617,16 @@ impl KadrixApp {
                 .count();
             ui.label(
                 egui::RichText::new(format!(
-                    "В проекте · {} {}",
+                    "{} {} {}",
+                    self.t("media.in_project_label"),
                     visible_count,
-                    plural_ru(visible_count as u64, "материал", "материала", "материалов")
+                    i18n::plural(
+                        lang,
+                        visible_count as u64,
+                        ("материал", "материала", "материалов"),
+                        "material",
+                        "materials"
+                    )
                 ))
                 .size(12.0)
                 .color(theme::TEXT_SECONDARY),
@@ -580,16 +634,16 @@ impl KadrixApp {
             if ui.ctx().input(|input| !input.raw.hovered_files.is_empty()) {
                 ui.colored_label(
                     Color32::from_rgb(97, 209, 231),
-                    "Отпустите, чтобы импортировать файлы",
+                    self.t("media.drop_import_hint"),
                 );
             }
             if visible_count == 0 {
                 ui.label(if category == MaterialCategory::Favorites {
-                    "Избранных файлов пока нет — нажмите иконку звезды на карточке материала."
+                    self.t("media.empty_favorites")
                 } else if self.media.is_empty() {
-                    "Выберите файлы или папку для фонового импорта. Исходники останутся на диске."
+                    self.t("media.empty_project")
                 } else {
-                    "В этой категории нет подходящих материалов."
+                    self.t("media.empty_category")
                 });
             }
             egui::ScrollArea::vertical()
@@ -781,7 +835,7 @@ impl KadrixApp {
                         format_duration(asset.duration)
                     )
                 } else {
-                    format!("Аудио  ·  {}", format_duration(asset.duration))
+                    format!("{}  ·  {}", self.t("media.audio_label"), format_duration(asset.duration))
                 };
                 ui.painter().text(
                     Pos2::new(info_x, name_y + 16.0),
@@ -828,7 +882,7 @@ impl KadrixApp {
                         format_duration(asset.duration)
                     )
                 } else {
-                    format!("Аудио  ·  {}", format_duration(asset.duration))
+                    format!("{}  ·  {}", self.t("media.audio_label"), format_duration(asset.duration))
                 };
                 ui.painter().text(
                     Pos2::new(info_x, card.top() + 39.0),
@@ -838,17 +892,19 @@ impl KadrixApp {
                     theme::TEXT_SECONDARY,
                 );
                 let tracks = format!(
-                    "{} Видео   {} Аудио",
+                    "{} {}   {} {}",
                     if asset.has_video {
                         icons::CHECK
                     } else {
                         icons::MINUS
                     },
+                    self.t("media.video_label"),
                     if asset.has_audio {
                         icons::CHECK
                     } else {
                         icons::MINUS
-                    }
+                    },
+                    self.t("media.audio_label")
                 );
                 ui.painter().text(
                     Pos2::new(info_x, card.top() + 60.0),
@@ -862,7 +918,7 @@ impl KadrixApp {
                     ui.painter().text(
                         Pos2::new(info_x, card.top() + 79.0),
                         Align2::LEFT_CENTER,
-                        format!("В бинах: {bin_count}"),
+                        format!("{} {bin_count}", self.t("media.in_bins_label")),
                         FontId::proportional(11.0),
                         theme::TEXT_SECONDARY,
                     );
@@ -923,9 +979,9 @@ impl KadrixApp {
         );
         if star
             .on_hover_text(if asset.favorite {
-                "Убрать из избранного"
+                self.t("media.fav_remove")
             } else {
-                "Добавить в избранное"
+                self.t("media.fav_add")
             })
             .clicked()
         {
@@ -987,15 +1043,15 @@ impl KadrixApp {
             }
         }
         response.context_menu(|ui| {
-            if ui.button("Открыть в мониторе источника").clicked() {
+            if ui.button(self.t("media.open_source")).clicked() {
                 self.select_source_media(id);
                 ui.close_menu();
             }
-            if ui.button("Добавить на V1 / A1").clicked() {
+            if ui.button(self.t("media.add_v1a1")).clicked() {
                 self.add_media_to_timeline(id, 0, self.playhead);
                 ui.close_menu();
             }
-            if ui.button("Создать дорожку и добавить").clicked() {
+            if ui.button(self.t("media.create_track_add")).clicked() {
                 if asset.has_video && self.video_tracks < 3 {
                     self.add_video_track();
                     self.add_media_to_timeline(id, self.video_tracks - 1, self.playhead);
@@ -1003,15 +1059,15 @@ impl KadrixApp {
                     self.add_audio_track();
                     self.add_media_to_timeline(id, self.audio_tracks - 1, self.playhead);
                 } else {
-                    self.status = "Достигнут предел в три дорожки этого типа.".into();
+                    self.status = self.t("media.track_limit").into();
                 }
                 ui.close_menu();
             }
-            if asset.has_video && ui.button("Создать прокси в кэш").clicked() {
+            if asset.has_video && ui.button(self.t("media.create_proxy")).clicked() {
                 self.start_proxy_generation(id, false);
                 ui.close_menu();
             }
-            ui.menu_button("Бины", |ui| {
+            ui.menu_button(self.t("media.bins_menu"), |ui| {
                 let bin_states: Vec<(usize, String, bool)> = self
                     .bins
                     .iter()
@@ -1019,13 +1075,13 @@ impl KadrixApp {
                     .map(|(index, bin)| (index, bin.name.clone(), bin.media_ids.contains(&id)))
                     .collect();
                 if bin_states.is_empty() {
-                    ui.label("Бинов пока нет");
+                    ui.label(self.t("media.no_bins"));
                 }
                 for (index, name, member) in bin_states {
                     let label = if member {
-                        format!("{} {} — убрать из бина", icons::CHECK, name)
+                        format!("{} {} — {}", icons::CHECK, name, self.t("media.bin_remove_suffix"))
                     } else {
-                        format!("{} — добавить в бин", name)
+                        format!("{} — {}", name, self.t("media.bin_add_suffix"))
                     };
                     if ui.button(label).clicked() {
                         self.remember_edit();
@@ -1035,7 +1091,7 @@ impl KadrixApp {
                     }
                 }
                 ui.separator();
-                if ui.button("Новый бин с этим материалом").clicked() {
+                if ui.button(self.t("media.new_bin_with_media")).clicked() {
                     self.remember_edit();
                     self.bins.push(MediaBin {
                         name: next_bin_name(&self.bins),
@@ -1045,11 +1101,11 @@ impl KadrixApp {
                     ui.close_menu();
                 }
             });
-            if ui.button("Показать файл в папке").clicked() {
+            if ui.button(self.t("media.show_in_folder")).clicked() {
                 reveal_in_file_manager(&asset.path);
                 ui.close_menu();
             }
-            if ui.button("Удалить из проекта").clicked() {
+            if ui.button(self.t("media.remove_from_project")).clicked() {
                 self.request_media_removal(id);
                 ui.close_menu();
             }
@@ -1059,6 +1115,7 @@ impl KadrixApp {
     }
 
     fn draw_material_effects(&mut self, ui: &mut egui::Ui) {
+        let lang = self.lang();
         let selected_video_clip = self.selected_clip.and_then(|id| {
             let index = self.clips.iter().position(|clip| clip.id == id)?;
             let has_video = self
@@ -1067,12 +1124,12 @@ impl KadrixApp {
                 .any(|asset| asset.id == self.clips[index].media_id && asset.has_video);
             has_video.then_some((id, index))
         });
-        ui.label(egui::RichText::new("Эффекты клипа").strong());
+        ui.label(egui::RichText::new(self.t("media.clip_effects")).strong());
         if let Some((clip_id, index)) = selected_video_clip {
             let original = self.clips[index].effect;
             let mut effect = original;
             egui::ComboBox::from_id_salt(("library-clip-effect", clip_id))
-                .selected_text(effect.label())
+                .selected_text(effect.label_for(lang))
                 .width(ui.available_width())
                 .show_ui(ui, |ui| {
                     for value in [
@@ -1085,7 +1142,7 @@ impl KadrixApp {
                         media::EffectPreset::Sharpen,
                         media::EffectPreset::SoftFocus,
                     ] {
-                        ui.selectable_value(&mut effect, value, value.label());
+                        ui.selectable_value(&mut effect, value, value.label_for(lang));
                     }
                 });
             if effect != original {
@@ -1097,7 +1154,7 @@ impl KadrixApp {
             if ui
                 .add_enabled(
                     effect != media::EffectPreset::None,
-                    egui::Slider::new(&mut intensity, 0.0..=1.0).text("Сила эффекта"),
+                    egui::Slider::new(&mut intensity, 0.0..=1.0).text(self.t("media.effect_strength")),
                 )
                 .changed()
             {
@@ -1106,11 +1163,11 @@ impl KadrixApp {
                 self.seek_timeline();
             }
         } else {
-            ui.label("Выберите видеоклип на таймлайне, чтобы применить эффект.");
+            ui.label(self.t("media.select_video_clip_hint"));
         }
-        ui.label(egui::RichText::new("Список содержит только реализованные эффекты; выбор сохраняется в проекте и учитывается при рендере.").size(12.0).color(theme::TEXT_SECONDARY));
+        ui.label(egui::RichText::new(self.t("media.effects_note")).size(12.0).color(theme::TEXT_SECONDARY));
         ui.separator();
-        ui.label(egui::RichText::new("Переходы").strong());
+        ui.label(egui::RichText::new(self.t("media.tab_transitions")).strong());
         let next_clip = self.selected_clip.and_then(|selected| {
             let previous = self
                 .clips
@@ -1122,23 +1179,24 @@ impl KadrixApp {
                 .map(|next| next.id)
         });
         if let Some(next_id) = next_clip {
-            if ui.button("Настроить переход на стыке V1…").clicked() {
+            if ui.button(self.t("media.setup_transition_v1")).clicked() {
                 self.selected_clip = Some(next_id);
                 self.selected_transition = Some(next_id);
             }
         } else {
-            ui.label("Переход настраивается на стыке клипов: выберите стык на таймлайне или откройте вкладку «Переходы».");
+            ui.label(self.t("media.transition_hint"));
         }
     }
 }
 
 impl KadrixApp {
     fn draw_transitions_tab(&mut self, ui: &mut egui::Ui) {
+        let lang = self.lang();
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(50));
         ui.label(
             egui::RichText::new(
-                "Перетащите переход на стык клипов на таймлайне или нажмите на плитку, чтобы применить к выбранному стыку.",
+                self.t("media.transitions_tab_hint"),
             )
             .size(12.0)
             .color(theme::TEXT_SECONDARY),
@@ -1171,7 +1229,7 @@ impl KadrixApp {
                     ui.painter().text(
                         Pos2::new(tile.center().x, tile.bottom() - 11.0),
                         Align2::CENTER_CENTER,
-                        kind.ru_name(),
+                        kind.label_for(lang),
                         FontId::proportional(12.0),
                         theme::TEXT_PRIMARY,
                     );
@@ -1195,7 +1253,7 @@ impl KadrixApp {
                             layer.text(
                                 ghost.center(),
                                 Align2::CENTER_CENTER,
-                                kind.ru_name(),
+                                kind.label_for(lang),
                                 FontId::proportional(12.0),
                                 Color32::WHITE,
                             );
