@@ -2153,13 +2153,21 @@ const PLATFORM_EXPORT_PRESETS: &[(&str, (u32, u32), media::RenderProfile)] = &[
         (1920, 1080),
         media::RenderProfile::Balanced,
     ),
-    ("export.plat_youtube_4k", (3840, 2160), media::RenderProfile::Balanced),
+    (
+        "export.plat_youtube_4k",
+        (3840, 2160),
+        media::RenderProfile::Balanced,
+    ),
     (
         "export.plat_vertical",
         (1080, 1920),
         media::RenderProfile::Fast,
     ),
-    ("export.plat_telegram", (1280, 720), media::RenderProfile::Fast),
+    (
+        "export.plat_telegram",
+        (1280, 720),
+        media::RenderProfile::Fast,
+    ),
     (
         "export.plat_square",
         (1080, 1080),
