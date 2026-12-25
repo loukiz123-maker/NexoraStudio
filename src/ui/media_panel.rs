@@ -594,18 +594,24 @@ impl KadrixApp {
             }
             egui::ScrollArea::vertical()
                 .id_salt("project_media")
-                    .show(ui, |ui| {
-                    let mut ids: Vec<u64> = self.media.iter().filter(|asset| {
-                        let matches_category = match category {
-                            MaterialCategory::Video => asset.has_video,
-                            MaterialCategory::Audio => asset.has_audio,
-                            MaterialCategory::Favorites => asset.favorite,
-                            _ => false,
-                        };
-                        matches_category
-                            && bin_ids.as_ref().map_or(true, |bin| bin.contains(&asset.id))
-                            && (query.is_empty() || asset.name().to_lowercase().contains(&query))
-                    }).map(|asset| asset.id).collect();
+                .show(ui, |ui| {
+                    let mut ids: Vec<u64> = self
+                        .media
+                        .iter()
+                        .filter(|asset| {
+                            let matches_category = match category {
+                                MaterialCategory::Video => asset.has_video,
+                                MaterialCategory::Audio => asset.has_audio,
+                                MaterialCategory::Favorites => asset.favorite,
+                                _ => false,
+                            };
+                            matches_category
+                                && bin_ids.as_ref().map_or(true, |bin| bin.contains(&asset.id))
+                                && (query.is_empty()
+                                    || asset.name().to_lowercase().contains(&query))
+                        })
+                        .map(|asset| asset.id)
+                        .collect();
                     self.sort_material_ids(&mut ids);
                     let view = self.media_view;
                     if view == MediaView::Grid {
@@ -630,7 +636,8 @@ impl KadrixApp {
                         }
                     } else {
                         for id in ids {
-                            let Some(asset) = self.media.iter().find(|asset| asset.id == id).cloned()
+                            let Some(asset) =
+                                self.media.iter().find(|asset| asset.id == id).cloned()
                             else {
                                 continue;
                             };
@@ -638,7 +645,7 @@ impl KadrixApp {
                             ui.add_space(4.0);
                         }
                     }
-        });
+                });
         }
     }
 
@@ -683,37 +690,56 @@ impl KadrixApp {
                 card.min + Vec2::new(6.0, 6.0),
                 Vec2::new(card.width() - 12.0, (card.width() - 12.0) * 9.0 / 16.0),
             ),
-            MediaView::List => Rect::from_min_size(
-                card.min + Vec2::new(6.0, 6.0),
-                Vec2::new(100.0, 56.0),
-            ),
-            MediaView::Compact => Rect::from_min_size(
-                card.min + Vec2::new(4.0, 4.5),
-                Vec2::new(48.0, 27.0),
-            ),
+            MediaView::List => {
+                Rect::from_min_size(card.min + Vec2::new(6.0, 6.0), Vec2::new(100.0, 56.0))
+            }
+            MediaView::Compact => {
+                Rect::from_min_size(card.min + Vec2::new(4.0, 4.5), Vec2::new(48.0, 27.0))
+            }
         };
         ui.painter().rect_filled(thumb, 2.0, theme::BG_APP);
         let hover_pos = ui.input(|input| input.pointer.hover_pos());
-        let hovered_bucket = if mode != MediaView::Compact
-            && asset.has_video
-            && asset.duration > 0.0
-        {
-            hover_pos.filter(|pos| thumb.contains(*pos)).map(|pos| {
-                hover_bucket((pos.x - thumb.min.x) / thumb.width(), asset.duration)
-            })
-        } else {
-            None
-        };
+        let hovered_bucket =
+            if mode != MediaView::Compact && asset.has_video && asset.duration > 0.0 {
+                hover_pos
+                    .filter(|pos| thumb.contains(*pos))
+                    .map(|pos| hover_bucket((pos.x - thumb.min.x) / thumb.width(), asset.duration))
+            } else {
+                None
+            };
         if let Some((_, at)) = hovered_bucket {
             self.request_timeline_thumbnail(id, asset.path.clone(), asset.duration, at);
         }
         let texture = hovered_bucket
             .and_then(|(bucket, _)| self.timeline_thumbnails.get(&(id, bucket)))
-            .or_else(|| self.media_thumbnails.get(&id).and_then(|frames| frames.first()));
+            .or_else(|| {
+                self.media_thumbnails
+                    .get(&id)
+                    .and_then(|frames| frames.first())
+            });
         if let Some(texture) = texture {
-            ui.painter().image(texture.id(), thumb, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+            ui.painter().image(
+                texture.id(),
+                thumb,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            );
         } else {
-            ui.painter().text(thumb.center(), Align2::CENTER_CENTER, if asset.has_video { icons::FILM_STRIP } else { icons::WAVEFORM }, FontId::proportional(if mode == MediaView::Compact { 12.0 } else { 22.0 }), Color32::from_gray(125));
+            ui.painter().text(
+                thumb.center(),
+                Align2::CENTER_CENTER,
+                if asset.has_video {
+                    icons::FILM_STRIP
+                } else {
+                    icons::WAVEFORM
+                },
+                FontId::proportional(if mode == MediaView::Compact {
+                    12.0
+                } else {
+                    22.0
+                }),
+                Color32::from_gray(125),
+            );
         }
         if let Some((bucket, _)) = hovered_bucket {
             let at = (bucket as f64 * TIMELINE_THUMBNAIL_INTERVAL_SECS
@@ -740,15 +766,38 @@ impl KadrixApp {
                 let info_x = card.left() + 6.0;
                 let name_y = thumb.bottom() + 15.0;
                 let name_max = ((card.width() - 12.0) / 6.5).max(4.0) as usize;
-                ui.painter().text(Pos2::new(info_x, name_y), Align2::LEFT_CENTER, truncate(&asset.name(), name_max), FontId::proportional(12.0), theme::TEXT_PRIMARY);
+                ui.painter().text(
+                    Pos2::new(info_x, name_y),
+                    Align2::LEFT_CENTER,
+                    truncate(&asset.name(), name_max),
+                    FontId::proportional(12.0),
+                    theme::TEXT_PRIMARY,
+                );
                 let meta = if asset.has_video {
-                    format!("{}×{}  ·  {}", asset.width, asset.height, format_duration(asset.duration))
+                    format!(
+                        "{}×{}  ·  {}",
+                        asset.width,
+                        asset.height,
+                        format_duration(asset.duration)
+                    )
                 } else {
                     format!("Аудио  ·  {}", format_duration(asset.duration))
                 };
-                ui.painter().text(Pos2::new(info_x, name_y + 16.0), Align2::LEFT_CENTER, meta, FontId::proportional(11.0), theme::TEXT_SECONDARY);
-                let fav = Rect::from_min_size(Pos2::new(card.right() - 30.0, card.top() + 4.0), Vec2::new(24.0, 24.0));
-                let add = Rect::from_min_size(Pos2::new(card.right() - 30.0, card.bottom() - 30.0), Vec2::new(24.0, 24.0));
+                ui.painter().text(
+                    Pos2::new(info_x, name_y + 16.0),
+                    Align2::LEFT_CENTER,
+                    meta,
+                    FontId::proportional(11.0),
+                    theme::TEXT_SECONDARY,
+                );
+                let fav = Rect::from_min_size(
+                    Pos2::new(card.right() - 30.0, card.top() + 4.0),
+                    Vec2::new(24.0, 24.0),
+                );
+                let add = Rect::from_min_size(
+                    Pos2::new(card.right() - 30.0, card.bottom() - 30.0),
+                    Vec2::new(24.0, 24.0),
+                );
                 (fav, add)
             }
             MediaView::List => {
@@ -764,110 +813,249 @@ impl KadrixApp {
                 } else {
                     raw_name
                 };
-                ui.painter().text(Pos2::new(info_x, card.top() + 17.0), Align2::LEFT_CENTER, display_name, FontId::proportional(13.0), theme::TEXT_PRIMARY);
-                let kind = if asset.has_video { format!("{}×{}  ·  {}", asset.width, asset.height, format_duration(asset.duration)) } else { format!("Аудио  ·  {}", format_duration(asset.duration)) };
-                ui.painter().text(Pos2::new(info_x, card.top() + 39.0), Align2::LEFT_CENTER, kind, FontId::proportional(12.0), theme::TEXT_SECONDARY);
-                let tracks = format!("{} Видео   {} Аудио", if asset.has_video { icons::CHECK } else { icons::MINUS }, if asset.has_audio { icons::CHECK } else { icons::MINUS });
-                ui.painter().text(Pos2::new(info_x, card.top() + 60.0), Align2::LEFT_CENTER, tracks, FontId::proportional(12.0), theme::TEXT_SECONDARY);
+                ui.painter().text(
+                    Pos2::new(info_x, card.top() + 17.0),
+                    Align2::LEFT_CENTER,
+                    display_name,
+                    FontId::proportional(13.0),
+                    theme::TEXT_PRIMARY,
+                );
+                let kind = if asset.has_video {
+                    format!(
+                        "{}×{}  ·  {}",
+                        asset.width,
+                        asset.height,
+                        format_duration(asset.duration)
+                    )
+                } else {
+                    format!("Аудио  ·  {}", format_duration(asset.duration))
+                };
+                ui.painter().text(
+                    Pos2::new(info_x, card.top() + 39.0),
+                    Align2::LEFT_CENTER,
+                    kind,
+                    FontId::proportional(12.0),
+                    theme::TEXT_SECONDARY,
+                );
+                let tracks = format!(
+                    "{} Видео   {} Аудио",
+                    if asset.has_video {
+                        icons::CHECK
+                    } else {
+                        icons::MINUS
+                    },
+                    if asset.has_audio {
+                        icons::CHECK
+                    } else {
+                        icons::MINUS
+                    }
+                );
+                ui.painter().text(
+                    Pos2::new(info_x, card.top() + 60.0),
+                    Align2::LEFT_CENTER,
+                    tracks,
+                    FontId::proportional(12.0),
+                    theme::TEXT_SECONDARY,
+                );
                 let bin_count = self.bin_membership_count(id);
                 if bin_count > 0 {
-                    ui.painter().text(Pos2::new(info_x, card.top() + 79.0), Align2::LEFT_CENTER, format!("В бинах: {bin_count}"), FontId::proportional(11.0), theme::TEXT_SECONDARY);
+                    ui.painter().text(
+                        Pos2::new(info_x, card.top() + 79.0),
+                        Align2::LEFT_CENTER,
+                        format!("В бинах: {bin_count}"),
+                        FontId::proportional(11.0),
+                        theme::TEXT_SECONDARY,
+                    );
                 }
-                let fav = Rect::from_min_size(Pos2::new(card.right() - 34.0, card.top() + 4.0), Vec2::new(28.0, 28.0));
-                let add = Rect::from_min_size(Pos2::new(card.right() - 34.0, card.bottom() - 33.0), Vec2::new(28.0, 28.0));
+                let fav = Rect::from_min_size(
+                    Pos2::new(card.right() - 34.0, card.top() + 4.0),
+                    Vec2::new(28.0, 28.0),
+                );
+                let add = Rect::from_min_size(
+                    Pos2::new(card.right() - 34.0, card.bottom() - 33.0),
+                    Vec2::new(28.0, 28.0),
+                );
                 (fav, add)
             }
             MediaView::Compact => {
                 let info_x = thumb.right() + 8.0;
                 let name_max = ((card.width() - 150.0 - info_x) / 6.5).max(4.0) as usize;
-                ui.painter().text(Pos2::new(info_x, card.center().y), Align2::LEFT_CENTER, truncate(&asset.name(), name_max), FontId::proportional(12.0), theme::TEXT_PRIMARY);
-                ui.painter().text(Pos2::new(card.right() - 64.0, card.center().y), Align2::RIGHT_CENTER, format_duration(asset.duration), FontId::proportional(11.0), theme::TEXT_SECONDARY);
-                let fav = Rect::from_min_size(Pos2::new(card.right() - 56.0, card.top() + 7.0), Vec2::new(22.0, 22.0));
-                let add = Rect::from_min_size(Pos2::new(card.right() - 28.0, card.top() + 7.0), Vec2::new(22.0, 22.0));
+                ui.painter().text(
+                    Pos2::new(info_x, card.center().y),
+                    Align2::LEFT_CENTER,
+                    truncate(&asset.name(), name_max),
+                    FontId::proportional(12.0),
+                    theme::TEXT_PRIMARY,
+                );
+                ui.painter().text(
+                    Pos2::new(card.right() - 64.0, card.center().y),
+                    Align2::RIGHT_CENTER,
+                    format_duration(asset.duration),
+                    FontId::proportional(11.0),
+                    theme::TEXT_SECONDARY,
+                );
+                let fav = Rect::from_min_size(
+                    Pos2::new(card.right() - 56.0, card.top() + 7.0),
+                    Vec2::new(22.0, 22.0),
+                );
+                let add = Rect::from_min_size(
+                    Pos2::new(card.right() - 28.0, card.top() + 7.0),
+                    Vec2::new(22.0, 22.0),
+                );
                 (fav, add)
             }
         };
-                let star = ui.interact(favorite_rect, ui.id().with(("fav-media", id)), Sense::click());
-                ui.painter().text(favorite_rect.center(), Align2::CENTER_CENTER, icons::STAR, FontId::proportional(16.0), if asset.favorite { Color32::from_rgb(245, 197, 66) } else { theme::TEXT_SECONDARY });
-                if star.on_hover_text(if asset.favorite { "Убрать из избранного" } else { "Добавить в избранное" }).clicked() {
-                    if let Some(item) = self.media.iter_mut().find(|item| item.id == id) { item.favorite = !item.favorite; }
-                    self.project_dirty = true;
+        let star = ui.interact(
+            favorite_rect,
+            ui.id().with(("fav-media", id)),
+            Sense::click(),
+        );
+        ui.painter().text(
+            favorite_rect.center(),
+            Align2::CENTER_CENTER,
+            icons::STAR,
+            FontId::proportional(16.0),
+            if asset.favorite {
+                Color32::from_rgb(245, 197, 66)
+            } else {
+                theme::TEXT_SECONDARY
+            },
+        );
+        if star
+            .on_hover_text(if asset.favorite {
+                "Убрать из избранного"
+            } else {
+                "Добавить в избранное"
+            })
+            .clicked()
+        {
+            if let Some(item) = self.media.iter_mut().find(|item| item.id == id) {
+                item.favorite = !item.favorite;
+            }
+            self.project_dirty = true;
+        }
+        let add_rect = Rect::from_min_size(
+            Pos2::new(card.right() - 34.0, card.bottom() - 33.0),
+            Vec2::new(28.0, 28.0),
+        );
+        let add = ui.interact(add_rect, ui.id().with(("add-media", id)), Sense::click());
+        ui.painter().rect_filled(
+            add_rect,
+            3.0,
+            if add.hovered() {
+                theme::ADD_CLIP_HOVER
+            } else {
+                theme::ADD_CLIP
+            },
+        );
+        ui.painter().text(
+            add_rect.center(),
+            Align2::CENTER_CENTER,
+            icons::PLUS,
+            FontId::proportional(16.0),
+            Color32::WHITE,
+        );
+        if add.clicked() {
+            self.add_media_to_timeline(id, 0, self.playhead);
+        }
+        if response.clicked() {
+            self.select_source_media(id);
+        }
+        if response.double_clicked() {
+            self.select_source_media(id);
+            self.add_media_to_timeline(id, 0, self.playhead);
+        }
+        if response.drag_started() {
+            self.media_drag = Some(id);
+        }
+        if response.dragged() {
+            if let Some(ptr) = response.interact_pointer_pos() {
+                let ghost =
+                    Rect::from_min_size(ptr - Vec2::new(60.0, 12.0), Vec2::new(200.0, 24.0));
+                let layer = ui.ctx().layer_painter(egui::LayerId::new(
+                    egui::Order::Foreground,
+                    ui.id().with(("media-drag-ghost", id)),
+                ));
+                layer.rect_filled(ghost, 4.0, Color32::from_black_alpha(165));
+                layer.text(
+                    ghost.center(),
+                    Align2::CENTER_CENTER,
+                    asset.name(),
+                    FontId::proportional(12.0),
+                    Color32::WHITE,
+                );
+            }
+        }
+        response.context_menu(|ui| {
+            if ui.button("Открыть в мониторе источника").clicked() {
+                self.select_source_media(id);
+                ui.close_menu();
+            }
+            if ui.button("Добавить на V1 / A1").clicked() {
+                self.add_media_to_timeline(id, 0, self.playhead);
+                ui.close_menu();
+            }
+            if ui.button("Создать дорожку и добавить").clicked() {
+                if asset.has_video && self.video_tracks < 3 {
+                    self.add_video_track();
+                    self.add_media_to_timeline(id, self.video_tracks - 1, self.playhead);
+                } else if !asset.has_video && self.audio_tracks < 3 {
+                    self.add_audio_track();
+                    self.add_media_to_timeline(id, self.audio_tracks - 1, self.playhead);
+                } else {
+                    self.status = "Достигнут предел в три дорожки этого типа.".into();
                 }
-                let add_rect = Rect::from_min_size(Pos2::new(card.right() - 34.0, card.bottom() - 33.0), Vec2::new(28.0, 28.0));
-                let add = ui.interact(add_rect, ui.id().with(("add-media", id)), Sense::click());
-                ui.painter().rect_filled(add_rect, 3.0, if add.hovered() { theme::ADD_CLIP_HOVER } else { theme::ADD_CLIP });
-                ui.painter().text(add_rect.center(), Align2::CENTER_CENTER, icons::PLUS, FontId::proportional(16.0), Color32::WHITE);
-                if add.clicked() { self.add_media_to_timeline(id, 0, self.playhead); }
-                if response.clicked() { self.select_source_media(id); }
-                if response.double_clicked() { self.select_source_media(id); self.add_media_to_timeline(id, 0, self.playhead); }
-                if response.drag_started() { self.media_drag = Some(id); }
-                if response.dragged() {
-                    if let Some(ptr) = response.interact_pointer_pos() {
-                        let ghost = Rect::from_min_size(
-                            ptr - Vec2::new(60.0, 12.0),
-                            Vec2::new(200.0, 24.0),
-                        );
-                        let layer = ui.ctx().layer_painter(egui::LayerId::new(
-                            egui::Order::Foreground,
-                            ui.id().with(("media-drag-ghost", id)),
-                        ));
-                        layer.rect_filled(ghost, 4.0, Color32::from_black_alpha(165));
-                        layer.text(ghost.center(), Align2::CENTER_CENTER, asset.name(), FontId::proportional(12.0), Color32::WHITE);
-                    }
+                ui.close_menu();
+            }
+            if asset.has_video && ui.button("Создать прокси в кэш").clicked() {
+                self.start_proxy_generation(id, false);
+                ui.close_menu();
+            }
+            ui.menu_button("Бины", |ui| {
+                let bin_states: Vec<(usize, String, bool)> = self
+                    .bins
+                    .iter()
+                    .enumerate()
+                    .map(|(index, bin)| (index, bin.name.clone(), bin.media_ids.contains(&id)))
+                    .collect();
+                if bin_states.is_empty() {
+                    ui.label("Бинов пока нет");
                 }
-                response.context_menu(|ui| {
-                    if ui.button("Открыть в мониторе источника").clicked() { self.select_source_media(id); ui.close_menu(); }
-                    if ui.button("Добавить на V1 / A1").clicked() { self.add_media_to_timeline(id, 0, self.playhead); ui.close_menu(); }
-                    if ui.button("Создать дорожку и добавить").clicked() {
-                        if asset.has_video && self.video_tracks < 3 { self.add_video_track(); self.add_media_to_timeline(id, self.video_tracks - 1, self.playhead); }
-                        else if !asset.has_video && self.audio_tracks < 3 { self.add_audio_track(); self.add_media_to_timeline(id, self.audio_tracks - 1, self.playhead); }
-                        else { self.status = "Достигнут предел в три дорожки этого типа.".into(); }
+                for (index, name, member) in bin_states {
+                    let label = if member {
+                        format!("{} {} — убрать из бина", icons::CHECK, name)
+                    } else {
+                        format!("{} — добавить в бин", name)
+                    };
+                    if ui.button(label).clicked() {
+                        self.remember_edit();
+                        bin_toggle_membership(&mut self.bins, index, id);
+                        self.project_dirty = true;
                         ui.close_menu();
                     }
-                    if asset.has_video && ui.button("Создать прокси в кэш").clicked() { self.start_proxy_generation(id, false); ui.close_menu(); }
-                    ui.menu_button("Бины", |ui| {
-                        let bin_states: Vec<(usize, String, bool)> = self
-                            .bins
-                            .iter()
-                            .enumerate()
-                            .map(|(index, bin)| {
-                                (index, bin.name.clone(), bin.media_ids.contains(&id))
-                            })
-                            .collect();
-                        if bin_states.is_empty() {
-                            ui.label("Бинов пока нет");
-                        }
-                        for (index, name, member) in bin_states {
-                            let label = if member {
-                                format!("{} {} — убрать из бина", icons::CHECK, name)
-                            } else {
-                                format!("{} — добавить в бин", name)
-                            };
-                            if ui.button(label).clicked() {
-                                self.remember_edit();
-                                bin_toggle_membership(&mut self.bins, index, id);
-                                self.project_dirty = true;
-                                ui.close_menu();
-                            }
-                        }
-                        ui.separator();
-                        if ui.button("Новый бин с этим материалом").clicked() {
-                            self.remember_edit();
-                            self.bins.push(MediaBin {
-                                name: next_bin_name(&self.bins),
-                                media_ids: vec![id],
-                            });
-                            self.project_dirty = true;
-                            ui.close_menu();
-                        }
+                }
+                ui.separator();
+                if ui.button("Новый бин с этим материалом").clicked() {
+                    self.remember_edit();
+                    self.bins.push(MediaBin {
+                        name: next_bin_name(&self.bins),
+                        media_ids: vec![id],
                     });
-                    if ui.button("Показать файл в папке").clicked() { reveal_in_file_manager(&asset.path); ui.close_menu(); }
-                    if ui.button("Удалить из проекта").clicked() {
-                        self.request_media_removal(id);
-                        ui.close_menu();
-                    }
-                });
-                if response.drag_stopped() && self.media_drag == Some(id) { /* таймлайн обработает отпускание */ }
+                    self.project_dirty = true;
+                    ui.close_menu();
+                }
+            });
+            if ui.button("Показать файл в папке").clicked() {
+                reveal_in_file_manager(&asset.path);
+                ui.close_menu();
+            }
+            if ui.button("Удалить из проекта").clicked() {
+                self.request_media_removal(id);
+                ui.close_menu();
+            }
+        });
+        if response.drag_stopped() && self.media_drag == Some(id) { /* таймлайн обработает отпускание */
+        }
     }
 
     fn draw_material_effects(&mut self, ui: &mut egui::Ui) {
