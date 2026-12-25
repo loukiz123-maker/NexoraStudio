@@ -2619,6 +2619,9 @@ impl Default for KadrixApp {
                 Ok(settings) => (settings, None),
                 Err(error) => (user_settings::EditorSettings::default(), Some(error)),
             };
+        let default_project_name =
+            i18n::tr(i18n::Lang::from_code(&editor_settings.language), "proj.default_name")
+                .to_owned();
         let initial_workspace = Workspace::from_settings_key(&editor_settings.active_workspace);
         let mut dock_state = editor_settings
             .dock_layout_json
@@ -2794,7 +2797,7 @@ impl Default for KadrixApp {
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             last_coalesced_edit: None,
-            project_name: "Новый проект".into(),
+            project_name: default_project_name.clone(),
             screen: AppScreen::Projects,
             active_project_path: None,
             last_autosave: Instant::now(),
@@ -2813,7 +2816,7 @@ impl Default for KadrixApp {
             project_search: String::new(),
             project_sort: ProjectSort::Date,
             create_project_open: false,
-            create_project_name: "Новый проект".into(),
+            create_project_name: default_project_name,
             create_preset: 0,
             create_width: 1920,
             create_height: 1080,
@@ -3142,139 +3145,139 @@ fn reset_clip_grade(clip: &mut Clip) {
 /// Каталог команд палитры (Ctrl+K): (заголовок, ключевые слова поиска,
 /// id действия). Каждое действие выполняется существующим методом —
 /// см. `run_command`; фейковых пунктов здесь нет.
-fn command_catalog() -> Vec<(&'static str, &'static str, &'static str)> {
+fn command_catalog(lang: i18n::Lang) -> Vec<(&'static str, &'static str, &'static str)> {
     vec![
-        ("Играть / пауза", "play pause пробел space", "play_pause"),
+        (i18n::tr(lang, "pal.cmd_play_pause"), "play pause пробел space", "play_pause"),
         (
-            "Остановить шаттл",
+            i18n::tr(lang, "pal.cmd_shuttle_stop"),
             "stop стоп шаттл shuttle",
             "shuttle_stop",
         ),
-        ("Сохранить проект", "save ctrl s сохранить", "save_project"),
-        ("Открыть проект…", "open открыть проект", "open_project"),
+        (i18n::tr(lang, "pal.cmd_save_project"), "save ctrl s сохранить", "save_project"),
+        (i18n::tr(lang, "pal.cmd_open_project"), "open открыть проект", "open_project"),
         (
-            "Импортировать медиафайлы…",
+            i18n::tr(lang, "pal.cmd_import_media"),
             "import media файлы добавить",
             "import_media",
         ),
         (
-            "Импортировать папку медиа…",
+            i18n::tr(lang, "pal.cmd_import_folder"),
             "import folder папка",
             "import_folder",
         ),
-        ("Отменить", "undo ctrl z назад", "undo"),
-        ("Вернуть", "redo ctrl y вперёд", "redo"),
+        (i18n::tr(lang, "pal.cmd_undo"), "undo ctrl z назад", "undo"),
+        (i18n::tr(lang, "pal.cmd_redo"), "redo ctrl y вперёд", "redo"),
         (
-            "Панель истории правок",
+            i18n::tr(lang, "pal.cmd_history_panel"),
             "history история undo правки",
             "history_panel",
         ),
-        ("Разрезать клип под курсором", "split s разрезать", "split"),
+        (i18n::tr(lang, "pal.cmd_split"), "split s разрезать", "split"),
         (
-            "Удалить выбранное",
+            i18n::tr(lang, "pal.cmd_delete"),
             "delete del backspace удалить",
             "delete",
         ),
         (
-            "Удалить с Ripple (со сдвигом)",
+            i18n::tr(lang, "pal.cmd_ripple_delete"),
             "ripple сдвиг удалить",
             "ripple_delete",
         ),
         (
-            "Дублировать клип",
+            i18n::tr(lang, "pal.cmd_duplicate"),
             "duplicate copy дублировать",
             "duplicate",
         ),
-        ("Добавить маркер", "marker m маркер", "marker"),
+        (i18n::tr(lang, "pal.cmd_marker"), "marker m маркер", "marker"),
         (
-            "Курсор в начало таймлайна",
+            i18n::tr(lang, "pal.cmd_timeline_start"),
             "home начало старт timeline",
             "timeline_start",
         ),
         (
-            "Курсор в конец таймлайна",
+            i18n::tr(lang, "pal.cmd_timeline_end"),
             "end конец timeline",
             "timeline_end",
         ),
-        ("Кадр назад", "frame назад влево", "frame_back"),
-        ("Кадр вперёд", "frame вперёд вправо", "frame_forward"),
+        (i18n::tr(lang, "pal.cmd_frame_back"), "frame назад влево", "frame_back"),
+        (i18n::tr(lang, "pal.cmd_frame_forward"), "frame вперёд вправо", "frame_forward"),
         (
-            "Увеличить масштаб таймлайна",
+            i18n::tr(lang, "pal.cmd_zoom_in"),
             "zoom масштаб плюс приблизить",
             "zoom_in",
         ),
         (
-            "Уменьшить масштаб таймлайна",
+            i18n::tr(lang, "pal.cmd_zoom_out"),
             "zoom масштаб минус отдалить",
             "zoom_out",
         ),
         (
-            "Вписать таймлайн в окно",
+            i18n::tr(lang, "pal.cmd_fit_timeline"),
             "fit вписать масштаб",
             "fit_timeline",
         ),
         (
-            "Переключить прилипание (snap)",
+            i18n::tr(lang, "pal.cmd_snap"),
             "snap прилипание магнит",
             "snap",
         ),
         (
-            "Переключить безопасные зоны",
+            i18n::tr(lang, "pal.cmd_safe_zones"),
             "safe зоны кадра",
             "safe_zones",
         ),
         (
-            "Страница «Монтаж»",
+            i18n::tr(lang, "pal.cmd_ws_montage"),
             "workspace монтаж edit страница",
             "ws_montage",
         ),
         (
-            "Страница «Цвет»",
+            i18n::tr(lang, "pal.cmd_ws_color"),
             "workspace color цвет страница",
             "ws_color",
         ),
         (
-            "Страница «Звук»",
+            i18n::tr(lang, "pal.cmd_ws_sound"),
             "workspace sound звук страница",
             "ws_sound",
         ),
         (
-            "Страница «Экспорт»",
+            i18n::tr(lang, "pal.cmd_ws_export"),
             "workspace export экспорт страница",
             "ws_export",
         ),
         (
-            "Добавить в очередь экспорта…",
+            i18n::tr(lang, "pal.cmd_export_queue"),
             "export очередь рендер mp4",
             "export_queue",
         ),
         (
-            "Точка входа источника (in)",
+            i18n::tr(lang, "pal.cmd_mark_in"),
             "mark in источник вход",
             "mark_in",
         ),
         (
-            "Точка выхода источника (out)",
+            i18n::tr(lang, "pal.cmd_mark_out"),
             "mark out источник выход",
             "mark_out",
         ),
         (
-            "Инструмент «Выбор»",
+            i18n::tr(lang, "pal.cmd_tool_selection"),
             "tool selection выбор v",
             "tool_selection",
         ),
-        ("Инструмент «Ролл»", "tool roll ролл n", "tool_roll"),
-        ("Инструмент «Слип»", "tool slip слип y", "tool_slip"),
-        ("Инструмент «Слайд»", "tool slide слайд u", "tool_slide"),
-        ("Инструмент «Рука»", "tool hand рука h", "tool_hand"),
-        ("Инструмент «Лупа»", "tool zoom лупа z", "tool_zoom"),
+        (i18n::tr(lang, "pal.cmd_tool_roll"), "tool roll ролл n", "tool_roll"),
+        (i18n::tr(lang, "pal.cmd_tool_slip"), "tool slip слип y", "tool_slip"),
+        (i18n::tr(lang, "pal.cmd_tool_slide"), "tool slide слайд u", "tool_slide"),
+        (i18n::tr(lang, "pal.cmd_tool_hand"), "tool hand рука h", "tool_hand"),
+        (i18n::tr(lang, "pal.cmd_tool_zoom"), "tool zoom лупа z", "tool_zoom"),
         (
-            "Режим размещения Insert",
+            i18n::tr(lang, "pal.cmd_edit_insert"),
             "edit insert режим вставка",
             "edit_insert",
         ),
         (
-            "Режим размещения Overwrite",
+            i18n::tr(lang, "pal.cmd_edit_overwrite"),
             "edit overwrite режим перезапись",
             "edit_overwrite",
         ),
@@ -4422,7 +4425,7 @@ impl KadrixApp {
         };
         let new_name = format!("{} {}", document.name, self.t("proj.copy_suffix"));
         document.name = new_name.clone();
-        let destination = unique_project_path(&new_name);
+        let destination = unique_project_path(&new_name, self.lang());
         let thumbnail = project_thumbnail_path(path)
             .and_then(|thumb| open_bounded_project_thumbnail(&thumb))
             .map(|image| {
@@ -4455,7 +4458,7 @@ impl KadrixApp {
             self.status = self.t("proj.status_read_failed").into();
             return;
         };
-        let destination = unique_project_path(name);
+        let destination = unique_project_path(name, self.lang());
         if destination == old {
             self.status = self.t("proj.status_name_taken").into();
             return;
@@ -4588,27 +4591,28 @@ impl KadrixApp {
         if !self.settings_window_open {
             return;
         }
+        let lang = self.lang();
         let mut open = self.settings_window_open;
-        egui::Window::new("Рабочее пространство и горячие клавиши")
+        egui::Window::new(i18n::tr(lang, "set.title"))
             .open(&mut open).default_width(610.0).resizable(true).vscroll(true).show(ctx, |ui| {
-                ui.heading("Интерфейс");
+                ui.heading(i18n::tr(lang, "set.heading_interface"));
                 let mut changed = false;
                 let mut media_visible = self.dock_state.as_ref().is_some_and(|state| state.find_tab(&EditorDockTab::Media).is_some());
-                if ui.checkbox(&mut media_visible, "Медиатека").changed() {
+                if ui.checkbox(&mut media_visible, i18n::tr(lang, "top.media_pool")).changed() {
                     let state = self.dock_state.get_or_insert_with(|| default_editor_dock_state(&self.editor_settings, ctx.screen_rect().size()));
                     set_dock_tab_visible(state, EditorDockTab::Media, media_visible);
                     self.editor_settings.show_media_panel = media_visible;
                     changed = true;
                 }
                 let mut inspector_visible = self.dock_state.as_ref().is_some_and(|state| state.find_tab(&EditorDockTab::Inspector).is_some());
-                if ui.checkbox(&mut inspector_visible, "Инспектор").changed() {
+                if ui.checkbox(&mut inspector_visible, i18n::tr(lang, "insp.ws_inspector")).changed() {
                     let state = self.dock_state.get_or_insert_with(|| default_editor_dock_state(&self.editor_settings, ctx.screen_rect().size()));
                     set_dock_tab_visible(state, EditorDockTab::Inspector, inspector_visible);
                     self.editor_settings.show_inspector = inspector_visible;
                     changed = true;
                 }
-                changed |= ui.checkbox(&mut self.editor_settings.single_viewer, "Один viewer: переключать «Источник» / «Монтаж»").changed();
-                ui.label(egui::RichText::new("Перетаскивайте вкладки, чтобы стыковать панели; вынесите вкладку за область редактора, чтобы сделать её плавающей. Компоновка сохраняется.").small().color(Color32::GRAY));
+                changed |= ui.checkbox(&mut self.editor_settings.single_viewer, i18n::tr(lang, "set.single_viewer")).changed();
+                ui.label(egui::RichText::new(i18n::tr(lang, "set.dock_hint")).small().color(Color32::GRAY));
                 ui.horizontal(|ui| {
                     ui.label(self.t("settings.language"));
                     for (code, label) in [("ru", "Русский"), ("en", "English")] {
@@ -4620,27 +4624,27 @@ impl KadrixApp {
                     }
                 });
                 ui.horizontal(|ui| {
-                    ui.label("Масштаб интерфейса");
+                    ui.label(i18n::tr(lang, "set.ui_scale"));
                     changed |= ui.add(egui::Slider::new(&mut self.editor_settings.ui_scale, 0.8..=2.0).show_value(true)).changed();
                 });
-                if ui.button("Сбросить компоновку").on_hover_text("Вернуть исходное расположение и размеры док-панелей").clicked() {
+                if ui.button(i18n::tr(lang, "set.reset_layout")).on_hover_text(i18n::tr(lang, "set.reset_layout_hover")).clicked() {
                     self.reset_editor_layout(ui.ctx().screen_rect().size());
                     changed = true;
                 }
                 ui.separator();
-                ui.heading("Превью и таймлайн");
+                ui.heading(i18n::tr(lang, "set.heading_preview"));
                 ui.horizontal(|ui| {
-                    ui.label("Качество превью по умолчанию");
+                    ui.label(i18n::tr(lang, "set.preview_quality_default"));
                     let quality_label = match self.editor_settings.preview_quality.as_str() {
-                        "full" => "Полное",
+                        "full" => i18n::tr(lang, "vw.quality_full"),
                         "half" => "1/2",
                         "quarter" => "1/4",
-                        _ => "Авто",
+                        _ => i18n::tr(lang, "set.quality_auto"),
                     };
                     egui::ComboBox::from_id_salt("settings-preview-quality")
                         .selected_text(quality_label)
                         .show_ui(ui, |ui| {
-                            for (value, label) in [("auto", "Авто"), ("full", "Полное"), ("half", "1/2"), ("quarter", "1/4")] {
+                            for (value, label) in [("auto", i18n::tr(lang, "set.quality_auto")), ("full", i18n::tr(lang, "vw.quality_full")), ("half", "1/2"), ("quarter", "1/4")] {
                                 if ui.selectable_label(self.editor_settings.preview_quality == value, label).clicked() {
                                     self.editor_settings.preview_quality = value.to_owned();
                                     changed = true;
@@ -4648,27 +4652,27 @@ impl KadrixApp {
                             }
                         });
                 });
-                ui.label(egui::RichText::new("То же значение можно менять в шапке вьювера; «Авто» — полный кадр на паузе и 1/2 в игре.").small().color(Color32::GRAY));
-                changed |= ui.checkbox(&mut self.editor_settings.show_safe_zones, "Безопасные зоны на вьюверах по умолчанию").changed();
+                ui.label(egui::RichText::new(i18n::tr(lang, "set.quality_hint")).small().color(Color32::GRAY));
+                changed |= ui.checkbox(&mut self.editor_settings.show_safe_zones, i18n::tr(lang, "set.safe_zones_default")).changed();
                 ui.horizontal(|ui| {
-                    ui.label("Высота видеодорожек, px");
+                    ui.label(i18n::tr(lang, "set.video_track_height"));
                     changed |= ui.add(egui::Slider::new(&mut self.editor_settings.video_track_height, 24.0..=120.0)).changed();
                 });
                 ui.horizontal(|ui| {
-                    ui.label("Высота аудиодорожек, px");
+                    ui.label(i18n::tr(lang, "set.audio_track_height"));
                     changed |= ui.add(egui::Slider::new(&mut self.editor_settings.audio_track_height, 24.0..=120.0)).changed();
                 });
                 let mut swap = self.editor_settings.swap_side_panels;
-                if ui.checkbox(&mut swap, "Медиатека и инспектор поменять сторонами").changed() {
+                if ui.checkbox(&mut swap, i18n::tr(lang, "set.swap_panels")).changed() {
                     self.editor_settings.swap_side_panels = swap;
                     self.dock_state = Some(default_editor_dock_state(&self.editor_settings, ctx.screen_rect().size()));
                     changed = true;
                 }
-                ui.label(egui::RichText::new("Смена сторон перестраивает раскладку по умолчанию; перетаскивание вкладок работает как раньше.").small().color(Color32::GRAY));
+                ui.label(egui::RichText::new(i18n::tr(lang, "set.swap_hint")).small().color(Color32::GRAY));
                 ui.separator();
-                ui.heading("Горячие клавиши");
-                ui.label("DaVinci-inspired — только отдельные привязки к командам NexoraStudio; это не профиль совместимости с Resolve.");
-                ui.label("В этом наборе B сразу разрезает выбранный клип в позиции курсора; это не режим инструмента «лезвие».");
+                ui.heading(i18n::tr(lang, "set.heading_shortcuts"));
+                ui.label(i18n::tr(lang, "set.shortcuts_note1"));
+                ui.label(i18n::tr(lang, "set.shortcuts_note2"));
                 ui.horizontal(|ui| {
                     if ui.button("NexoraStudio").clicked() {
                         self.editor_settings.shortcuts = user_settings::nexora_shortcuts();
@@ -4682,13 +4686,13 @@ impl KadrixApp {
                     }
                 });
                 ui.horizontal(|ui| {
-                    ui.label("Поиск");
+                    ui.label(i18n::tr(lang, "set.search"));
                     ui.text_edit_singleline(&mut self.shortcut_query);
-                    ui.label("Свой набор");
+                    ui.label(i18n::tr(lang, "set.custom_preset"));
                     ui.text_edit_singleline(&mut self.shortcut_preset_name);
-                    if ui.button("Сохранить набор").clicked() {
+                    if ui.button(i18n::tr(lang, "set.save_preset")).clicked() {
                         let name = self.shortcut_preset_name.trim();
-                        if name.is_empty() { self.shortcut_message = "Введите название набора.".into(); }
+                        if name.is_empty() { self.shortcut_message = i18n::tr(lang, "set.enter_preset_name").into(); }
                         else {
                             let preset = user_settings::NamedShortcutPreset { name: name.into(), bindings: self.editor_settings.shortcuts.clone() };
                             if let Some(existing) = self.editor_settings.custom_shortcut_presets.iter_mut().find(|p| p.name == name) { *existing = preset; }
@@ -4702,11 +4706,11 @@ impl KadrixApp {
                 for preset in custom {
                     ui.horizontal(|ui| {
                         ui.label(&preset.name);
-                        if ui.small_button("Применить").clicked() {
+                        if ui.small_button(i18n::tr(lang, "set.apply")).clicked() {
                             let has_conflicts = preset.bindings.iter().enumerate().any(|(index, binding)|
                                 !user_settings::find_conflicts(&preset.bindings, binding, Some(index)).is_empty());
                             if has_conflicts {
-                                self.shortcut_message = "В этом наборе есть конфликтующие привязки; набор не применён.".into();
+                                self.shortcut_message = i18n::tr(lang, "set.apply_conflict").into();
                             } else {
                                 self.editor_settings.shortcuts = preset.bindings;
                                 self.editor_settings.active_shortcut_preset = preset.name;
@@ -4718,30 +4722,41 @@ impl KadrixApp {
                 ui.separator();
                 egui::ScrollArea::vertical().max_height(330.0).show(ui, |ui| {
                     for command in user_settings::SHORTCUT_COMMANDS {
-                        if !self.shortcut_query.trim().is_empty() && !command.label.to_lowercase().contains(&self.shortcut_query.to_lowercase()) && !command.category.to_lowercase().contains(&self.shortcut_query.to_lowercase()) { continue; }
+                        let shortcut_query = self.shortcut_query.trim().to_lowercase();
+                        let cmd_label = command.label_for(lang);
+                        let cmd_category = command.category_for(lang);
+                        if !shortcut_query.is_empty()
+                            && !cmd_label.to_lowercase().contains(&shortcut_query)
+                            && !command.label.to_lowercase().contains(&shortcut_query)
+                            && !cmd_category.to_lowercase().contains(&shortcut_query)
+                            && !command.category.to_lowercase().contains(&shortcut_query)
+                        {
+                            continue;
+                        }
                         let binding = self.editor_settings.shortcuts.iter().enumerate().find(|(_, b)| b.command == command.id).map(|(index, binding)| (index, binding.label()));
                         ui.horizontal(|ui| {
-                            ui.label(format!("{} · {} · {}", command.category, command.label, command.context));
+                            let cmd_context = command.context_for(lang);
+                            ui.label(format!("{} · {} · {}", cmd_category, cmd_label, cmd_context));
                             if let Some((index, binding_label)) = binding {
                                 ui.label(egui::RichText::new(binding_label).monospace());
-                                if ui.small_button("Изменить").clicked() { self.shortcut_capture = Some((command.id.into(), Some(index))); self.shortcut_message = "Нажмите комбинацию клавиш; Esc отменяет.".into(); }
-                                if ui.small_button("Сбросить").clicked() {
+                                if ui.small_button(i18n::tr(lang, "set.edit_binding")).clicked() { self.shortcut_capture = Some((command.id.into(), Some(index))); self.shortcut_message = i18n::tr(lang, "set.press_keys_hint").into(); }
+                                if ui.small_button(i18n::tr(lang, "col.reset")).clicked() {
                                     let defaults = user_settings::nexora_shortcuts();
                                     if let Some(default) = defaults.iter().find(|b| b.command == command.id) {
                                         if user_settings::find_conflicts(&self.editor_settings.shortcuts, default, Some(index)).is_empty() {
                                             self.editor_settings.shortcuts[index] = default.clone();
-                                            self.shortcut_message = "Привязка сброшена к NexoraStudio default.".into();
+                                            self.shortcut_message = i18n::tr(lang, "set.binding_reset_done").into();
                                             changed = true;
                                         } else {
-                                            self.shortcut_message = "Сброс создаст конфликт с другой командой; сначала измените её привязку.".into();
+                                            self.shortcut_message = i18n::tr(lang, "set.binding_reset_conflict").into();
                                         }
                                     }
                                 }
-                                if ui.small_button("Убрать").on_hover_text("Удалить это сочетание; команда останется доступна через интерфейс").clicked() {
+                                if ui.small_button(i18n::tr(lang, "set.remove_binding")).on_hover_text(i18n::tr(lang, "set.remove_binding_hover")).clicked() {
                                     self.editor_settings.shortcuts.remove(index);
                                     changed = true;
                                 }
-                            } else if ui.small_button("Назначить").clicked() { self.shortcut_capture = Some((command.id.into(), None)); self.shortcut_message = "Нажмите комбинацию клавиш; Esc отменяет.".into(); }
+                            } else if ui.small_button(i18n::tr(lang, "set.assign_binding")).clicked() { self.shortcut_capture = Some((command.id.into(), None)); self.shortcut_message = i18n::tr(lang, "set.press_keys_hint").into(); }
                         });
                     }
                 });
@@ -4751,7 +4766,7 @@ impl KadrixApp {
         self.settings_window_open = open;
         if !open && self.shortcut_capture.is_some() {
             self.shortcut_capture = None;
-            self.shortcut_message = "Назначение отменено: окно настроек закрыто.".into();
+            self.shortcut_message = i18n::tr(lang, "set.capture_cancelled_closed").into();
         }
     }
 
@@ -6552,7 +6567,7 @@ impl KadrixApp {
         let path = self
             .active_project_path
             .clone()
-            .unwrap_or_else(|| project_path_for_name(&self.project_name));
+            .unwrap_or_else(|| project_path_for_name(&self.project_name, self.lang()));
         self.active_project_path = Some(path.clone());
         let document = self.project_document();
         let thumbnail = Some(self.timeline_rgba.clone().unwrap_or_default());
@@ -6584,7 +6599,7 @@ impl KadrixApp {
         let path = self
             .active_project_path
             .clone()
-            .unwrap_or_else(|| project_path_for_name(&self.project_name));
+            .unwrap_or_else(|| project_path_for_name(&self.project_name, self.lang()));
         self.active_project_path = Some(path.clone());
         self.last_autosave = Instant::now();
         self.saving_project = true;
@@ -6690,8 +6705,10 @@ impl KadrixApp {
 
     fn begin_quick_project(&mut self) {
         self.missing_media.clear();
-        self.project_name = "Новый проект".into();
-        self.active_project_path = Some(unique_project_path(&self.project_name));
+        let default_name = self.t("proj.default_name");
+        self.project_name = default_name.to_owned();
+        let lang = self.lang();
+        self.active_project_path = Some(unique_project_path(&self.project_name, lang));
         self.media.clear();
         self.bins.clear();
         self.active_bin = None;
@@ -6779,7 +6796,8 @@ impl KadrixApp {
         self.undo_stack.clear();
         self.redo_stack.clear();
         self.last_coalesced_edit = None;
-        self.active_project_path = Some(unique_project_path(&self.project_name));
+        let lang = self.lang();
+        self.active_project_path = Some(unique_project_path(&self.project_name, lang));
         self.screen = AppScreen::Editor;
         self.create_project_open = false;
         self.last_autosave = Instant::now();
@@ -7051,7 +7069,8 @@ impl KadrixApp {
         if !self.show_command_palette {
             return;
         }
-        let catalog = command_catalog();
+        let lang = self.lang();
+        let catalog = command_catalog(lang);
         let filtered = filter_command_indices(&catalog, &self.command_palette_query);
         if !filtered.is_empty() && self.command_palette_index >= filtered.len() {
             self.command_palette_index = filtered.len() - 1;
@@ -7082,7 +7101,7 @@ impl KadrixApp {
         }
         let mut open = self.show_command_palette;
         let mut chosen: Option<&'static str> = None;
-        egui::Window::new("Команды")
+        egui::Window::new(i18n::tr(lang, "pal.title"))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -7091,7 +7110,7 @@ impl KadrixApp {
             .show(ctx, |ui| {
                 let response = ui.add(
                     egui::TextEdit::singleline(&mut self.command_palette_query)
-                        .hint_text("Поиск команды…"),
+                        .hint_text(i18n::tr(lang, "pal.search_hint")),
                 );
                 if self.command_palette_focus {
                     response.request_focus();
@@ -7105,7 +7124,7 @@ impl KadrixApp {
                     .max_height(250.0)
                     .show(ui, |ui| {
                         if filtered.is_empty() {
-                            ui.label("Ничего не найдено. Попробуйте другое слово.");
+                            ui.label(i18n::tr(lang, "pal.empty"));
                         }
                         for (position, &catalog_index) in filtered.iter().enumerate() {
                             let (title, _keywords, id) = catalog[catalog_index];
@@ -7121,7 +7140,7 @@ impl KadrixApp {
                     });
                 ui.add_space(4.0);
                 ui.label(
-                    egui::RichText::new("↑↓ — выбор, Enter — выполнить, Esc — закрыть (Ctrl+K).")
+                    egui::RichText::new(i18n::tr(lang, "pal.footer_hint"))
                         .size(12.0)
                         .color(theme::TEXT_SECONDARY),
                 );
@@ -7157,7 +7176,8 @@ impl KadrixApp {
                 if let Some(clip_id) = self.selected_clip {
                     self.duplicate_clip(clip_id);
                 } else {
-                    self.status = "Сначала выберите клип для дублирования.".into();
+                    let msg = self.t("pal.select_clip_first");
+                    self.status = msg.into();
                 }
             }
             "marker" => self.add_marker(),
@@ -7204,9 +7224,8 @@ impl KadrixApp {
             "ws_export" => self.set_workspace(Workspace::Export),
             "export_queue" => {
                 if self.export_choosing || self.pending_export_path.is_some() {
-                    self.status =
-                        "Выбор файла экспорта уже идёт — завершите текущий диалог или экспорт."
-                            .into();
+                    let msg = self.t("pal.export_busy");
+                    self.status = msg.into();
                 } else {
                     self.export_choose_for_queue = true;
                     self.choose_export();
@@ -7825,10 +7844,11 @@ impl KadrixApp {
         if !self.show_history_panel {
             return;
         }
+        let lang = self.lang();
         let mut open = self.show_history_panel;
         let mut jump_back: Option<usize> = None;
         let mut jump_forward: Option<usize> = None;
-        egui::Window::new("История правок")
+        egui::Window::new(i18n::tr(lang, "hist.title"))
             .open(&mut open)
             .anchor(egui::Align2::RIGHT_CENTER, Vec2::new(-12.0, 0.0))
             .default_width(300.0)
@@ -7837,7 +7857,7 @@ impl KadrixApp {
                     if ui
                         .add_enabled(
                             !self.undo_stack.is_empty(),
-                            egui::Button::new("Отменить"),
+                            egui::Button::new(i18n::tr(lang, "hist.undo")),
                         )
                         .clicked()
                     {
@@ -7846,7 +7866,7 @@ impl KadrixApp {
                     if ui
                         .add_enabled(
                             !self.redo_stack.is_empty(),
-                            egui::Button::new("Вернуть"),
+                            egui::Button::new(i18n::tr(lang, "hist.redo")),
                         )
                         .clicked()
                     {
@@ -7859,15 +7879,15 @@ impl KadrixApp {
                     .show(ui, |ui| {
                         let undo_len = self.undo_stack.len();
                         if undo_len == 0 && self.redo_stack.is_empty() {
-                            ui.label(
-                                "История пуста: правки появятся после первого изменения проекта.",
-                            );
+                            ui.label(i18n::tr(lang, "hist.empty"));
                         }
                         for (index, snapshot) in self.undo_stack.iter().enumerate() {
                             let label = format!(
-                                "№{} · клипов: {} · маркеров: {}",
+                                "№{} · {}: {} · {}: {}",
                                 index + 1,
+                                i18n::tr(lang, "hist.clips_word"),
                                 snapshot.0.len(),
+                                i18n::tr(lang, "hist.markers_word"),
                                 snapshot.1.len()
                             );
                             if ui.selectable_label(false, label).clicked() {
@@ -7876,8 +7896,11 @@ impl KadrixApp {
                         }
                         ui.label(
                             egui::RichText::new(format!(
-                                "Сейчас · клипов: {} · маркеров: {}",
+                                "{} · {}: {} · {}: {}",
+                                i18n::tr(lang, "hist.now"),
+                                i18n::tr(lang, "hist.clips_word"),
                                 self.clips.len(),
+                                i18n::tr(lang, "hist.markers_word"),
                                 self.markers.len()
                             ))
                             .strong(),
@@ -7886,9 +7909,11 @@ impl KadrixApp {
                         for position in 0..redo_len {
                             let snapshot = &self.redo_stack[redo_len - 1 - position];
                             let label = format!(
-                                "№{} · клипов: {} · маркеров: {}",
+                                "№{} · {}: {} · {}: {}",
                                 undo_len + 2 + position,
+                                i18n::tr(lang, "hist.clips_word"),
                                 snapshot.0.len(),
+                                i18n::tr(lang, "hist.markers_word"),
                                 snapshot.1.len()
                             );
                             let text = egui::RichText::new(label).color(theme::TEXT_SECONDARY);
@@ -7899,9 +7924,7 @@ impl KadrixApp {
                     });
                 ui.add_space(4.0);
                 ui.label(
-                    egui::RichText::new(
-                        "Клик по состоянию прыгает к нему. После прыжка Ctrl+Z/Ctrl+Y продолжают с новой точки.",
-                    )
+                    egui::RichText::new(i18n::tr(lang, "hist.footer_hint"))
                     .size(12.0)
                     .color(theme::TEXT_SECONDARY),
                 );
@@ -9330,11 +9353,11 @@ fn projects_directory() -> PathBuf {
         .join("KadrixProjects")
 }
 
-fn project_path_for_name(name: &str) -> PathBuf {
-    unique_project_path(name)
+fn project_path_for_name(name: &str, lang: i18n::Lang) -> PathBuf {
+    unique_project_path(name, lang)
 }
 
-fn unique_project_path(name: &str) -> PathBuf {
+fn unique_project_path(name: &str, lang: i18n::Lang) -> PathBuf {
     let root = projects_directory();
     let clean: String = name
         .trim()
@@ -9349,7 +9372,7 @@ fn unique_project_path(name: &str) -> PathBuf {
         .collect();
     let clean = clean.trim_matches(|ch| ch == ' ' || ch == '.').to_owned();
     let base = if clean.is_empty() {
-        "Новый проект"
+        i18n::tr(lang, "proj.default_name")
     } else {
         &clean
     };
@@ -13134,7 +13157,13 @@ mod project_tests {
 
     #[test]
     fn command_catalog_ids_unique_and_titled() {
-        let catalog = command_catalog();
+        let catalog = command_catalog(crate::i18n::Lang::Ru);
+        let catalog_en = command_catalog(crate::i18n::Lang::En);
+        assert!(
+            catalog_en
+                .iter()
+                .all(|command| !command.0.trim().is_empty() && !command.0.starts_with("pal."))
+        );
         assert!(!catalog.is_empty());
         let mut ids: Vec<&str> = catalog.iter().map(|command| command.2).collect();
         let total = ids.len();

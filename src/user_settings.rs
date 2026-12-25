@@ -371,6 +371,79 @@ pub const SHORTCUT_COMMANDS: &[ShortcutCommand] = &[
         context: "Источник",
     },
 ];
+impl ShortcutCommand {
+    /// Локализованная подпись команды (ключ каталога `sc.<id>`;
+    /// прежнее русское поле `label` — запасной вариант и текст
+    /// для поиска на обоих языках).
+    pub fn label_for(&self, lang: crate::i18n::Lang) -> &'static str {
+        match self.id {
+            "save_project" => crate::i18n::tr(lang, "sc.save_project"),
+            "import_media" => crate::i18n::tr(lang, "sc.import_media"),
+            "play_pause" => crate::i18n::tr(lang, "sc.play_pause"),
+            "frame_back" => crate::i18n::tr(lang, "sc.frame_back"),
+            "frame_forward" => crate::i18n::tr(lang, "sc.frame_forward"),
+            "shuttle_reverse" => crate::i18n::tr(lang, "sc.shuttle_reverse"),
+            "shuttle_stop" => crate::i18n::tr(lang, "sc.shuttle_stop"),
+            "shuttle_forward" => crate::i18n::tr(lang, "sc.shuttle_forward"),
+            "toggle_safe_zones" => crate::i18n::tr(lang, "sc.toggle_safe_zones"),
+            "timeline_start" => crate::i18n::tr(lang, "sc.timeline_start"),
+            "timeline_end" => crate::i18n::tr(lang, "sc.timeline_end"),
+            "split_clip" => crate::i18n::tr(lang, "sc.split_clip"),
+            "delete_clip" => crate::i18n::tr(lang, "sc.delete_clip"),
+            "ripple_delete" => crate::i18n::tr(lang, "sc.ripple_delete"),
+            "undo" => crate::i18n::tr(lang, "sc.undo"),
+            "redo" => crate::i18n::tr(lang, "sc.redo"),
+            "toggle_snap" => crate::i18n::tr(lang, "sc.toggle_snap"),
+            "add_marker" => crate::i18n::tr(lang, "sc.add_marker"),
+            "trim_start" => crate::i18n::tr(lang, "sc.trim_start"),
+            "trim_end" => crate::i18n::tr(lang, "sc.trim_end"),
+            "zoom_in" => crate::i18n::tr(lang, "sc.zoom_in"),
+            "zoom_out" => crate::i18n::tr(lang, "sc.zoom_out"),
+            "fit_timeline" => crate::i18n::tr(lang, "sc.fit_timeline"),
+            "edit_mode_insert" => crate::i18n::tr(lang, "sc.edit_mode_insert"),
+            "edit_mode_overwrite" => crate::i18n::tr(lang, "sc.edit_mode_overwrite"),
+            "tool_selection" => crate::i18n::tr(lang, "sc.tool_selection"),
+            "tool_roll" => crate::i18n::tr(lang, "sc.tool_roll"),
+            "tool_slip" => crate::i18n::tr(lang, "sc.tool_slip"),
+            "tool_slide" => crate::i18n::tr(lang, "sc.tool_slide"),
+            "tool_hand" => crate::i18n::tr(lang, "sc.tool_hand"),
+            "tool_zoom" => crate::i18n::tr(lang, "sc.tool_zoom"),
+            "roll_prev" => crate::i18n::tr(lang, "sc.roll_prev"),
+            "roll_next" => crate::i18n::tr(lang, "sc.roll_next"),
+            "slip_prev" => crate::i18n::tr(lang, "sc.slip_prev"),
+            "slip_next" => crate::i18n::tr(lang, "sc.slip_next"),
+            "slide_prev" => crate::i18n::tr(lang, "sc.slide_prev"),
+            "slide_next" => crate::i18n::tr(lang, "sc.slide_next"),
+            "mark_in" => crate::i18n::tr(lang, "sc.mark_in"),
+            "mark_out" => crate::i18n::tr(lang, "sc.mark_out"),
+            _ => self.label,
+        }
+    }
+
+    /// Локализованная категория команды (ключи `sc.cat_*`).
+    pub fn category_for(&self, lang: crate::i18n::Lang) -> &'static str {
+        match self.category {
+            "Проект" => crate::i18n::tr(lang, "sc.cat_project"),
+            "Медиа" => crate::i18n::tr(lang, "sc.cat_media"),
+            "Воспроизведение" => crate::i18n::tr(lang, "sc.cat_playback"),
+            "Таймлайн" => crate::i18n::tr(lang, "sc.cat_timeline"),
+            "Правка" => crate::i18n::tr(lang, "sc.cat_edit"),
+            "Вид" => crate::i18n::tr(lang, "sc.cat_view"),
+            other => other,
+        }
+    }
+
+    /// Локализованный контекст команды (ключи `sc.ctx_*`).
+    pub fn context_for(&self, lang: crate::i18n::Lang) -> &'static str {
+        match self.context {
+            "Общее" => crate::i18n::tr(lang, "sc.ctx_general"),
+            "Таймлайн" => crate::i18n::tr(lang, "sc.ctx_timeline"),
+            "Источник" => crate::i18n::tr(lang, "sc.ctx_source"),
+            other => other,
+        }
+    }
+}
+
 
 pub fn command(id: &str) -> Option<&'static ShortcutCommand> {
     SHORTCUT_COMMANDS.iter().find(|command| command.id == id)
