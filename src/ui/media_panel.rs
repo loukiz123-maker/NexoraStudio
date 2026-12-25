@@ -592,49 +592,52 @@ impl KadrixApp {
                     "В этой категории нет подходящих материалов."
                 });
             }
-            egui::ScrollArea::vertical().id_salt("project_media").show(ui, |ui| {
-            let mut ids: Vec<u64> = self.media.iter().filter(|asset| {
-                let matches_category = match category {
-                    MaterialCategory::Video => asset.has_video,
-                    MaterialCategory::Audio => asset.has_audio,
-                    MaterialCategory::Favorites => asset.favorite,
-                    _ => false,
-                };
-                matches_category
-                    && bin_ids.as_ref().map_or(true, |bin| bin.contains(&asset.id))
-                    && (query.is_empty() || asset.name().to_lowercase().contains(&query))
-            }).map(|asset| asset.id).collect();
-            self.sort_material_ids(&mut ids);
-            let view = self.media_view;
-            if view == MediaView::Grid {
-                let cols = media_grid_columns(ui.available_width());
-                let gap = 6.0;
-                let card_w =
-                    ((ui.available_width() - gap * (cols as f32 - 1.0)) / cols as f32).max(80.0);
-                for chunk in ids.chunks(cols) {
-                    ui.horizontal(|ui| {
-                        for id in chunk {
-                            let Some(asset) =
-                                self.media.iter().find(|asset| asset.id == *id).cloned()
+            egui::ScrollArea::vertical()
+                .id_salt("project_media")
+                    .show(ui, |ui| {
+                    let mut ids: Vec<u64> = self.media.iter().filter(|asset| {
+                        let matches_category = match category {
+                            MaterialCategory::Video => asset.has_video,
+                            MaterialCategory::Audio => asset.has_audio,
+                            MaterialCategory::Favorites => asset.favorite,
+                            _ => false,
+                        };
+                        matches_category
+                            && bin_ids.as_ref().map_or(true, |bin| bin.contains(&asset.id))
+                            && (query.is_empty() || asset.name().to_lowercase().contains(&query))
+                    }).map(|asset| asset.id).collect();
+                    self.sort_material_ids(&mut ids);
+                    let view = self.media_view;
+                    if view == MediaView::Grid {
+                        let cols = media_grid_columns(ui.available_width());
+                        let gap = 6.0;
+                        let card_w = ((ui.available_width() - gap * (cols as f32 - 1.0))
+                            / cols as f32)
+                            .max(80.0);
+                        for chunk in ids.chunks(cols) {
+                            ui.horizontal(|ui| {
+                                for id in chunk {
+                                    let Some(asset) =
+                                        self.media.iter().find(|asset| asset.id == *id).cloned()
+                                    else {
+                                        continue;
+                                    };
+                                    self.draw_media_item(ui, *id, asset, view, card_w);
+                                    ui.add_space(gap);
+                                }
+                            });
+                            ui.add_space(4.0);
+                        }
+                    } else {
+                        for id in ids {
+                            let Some(asset) = self.media.iter().find(|asset| asset.id == id).cloned()
                             else {
                                 continue;
                             };
-                            self.draw_media_item(ui, *id, asset, view, card_w);
-                            ui.add_space(gap);
+                            self.draw_media_item(ui, id, asset, view, 0.0);
+                            ui.add_space(4.0);
                         }
-                    });
-                    ui.add_space(4.0);
-                }
-            } else {
-                for id in ids {
-                    let Some(asset) = self.media.iter().find(|asset| asset.id == id).cloned()
-                    else {
-                        continue;
-                    };
-                    self.draw_media_item(ui, id, asset, view, 0.0);
-                    ui.add_space(4.0);
-                }
-            }
+                    }
         });
         }
     }
