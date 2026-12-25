@@ -290,7 +290,6 @@ impl KadrixApp {
                                 ui.close_menu();
                             }
                             if ui.button(self.t("top.reset_layout_nx")).clicked() {
-                            {
                                 self.reset_editor_layout(ui.ctx().screen_rect().size());
                                 ui.close_menu();
                             }
