@@ -2425,6 +2425,8 @@ struct KadrixApp {
     create_project_open: bool,
     create_project_name: String,
     create_preset: usize,
+    create_width: u32,
+    create_height: u32,
     /// Переопределение частоты экспорта (None — как в проекте).
     export_fps_override: Option<f64>,
     /// Кэш найденных системных шрифтов для выбора шрифта титра.
@@ -2793,6 +2795,8 @@ impl Default for KadrixApp {
             create_project_open: false,
             create_project_name: "Новый проект".into(),
             create_preset: 0,
+            create_width: 1920,
+            create_height: 1080,
             create_fps: 24.0,
             export_fps_override: None,
             title_fonts_cache: None,
@@ -4223,20 +4227,41 @@ impl KadrixApp {
                     );
                     ui.add_space(8.0);
                     egui::ComboBox::from_label("Соотношение сторон и разрешение")
-                        .selected_text(project_preset_label(self.create_preset))
+                        .selected_text(create_resolution_label(self.create_width, self.create_height))
                         .show_ui(ui, |ui| {
-                            for (index, label) in [
-                                "16:9 YouTube · 1920×1080",
-                                "16:9 4K UHD · 3840×2160",
-                                "9:16 Shorts / Reels / TikTok · 1080×1920",
-                                "1:1 Квадрат · 1080×1080",
+                            for (index, (label, dims)) in [
+                                ("16:9 YouTube · 1920×1080", (1920, 1080)),
+                                ("16:9 4K UHD · 3840×2160", (3840, 2160)),
+                                ("9:16 Shorts / Reels / TikTok · 1080×1920", (1080, 1920)),
+                                ("1:1 Квадрат · 1080×1080", (1080, 1080)),
                             ]
                             .iter()
                             .enumerate()
                             {
-                                ui.selectable_value(&mut self.create_preset, index, *label);
+                                if ui
+                                    .selectable_label(self.create_preset == index, *label)
+                                    .clicked()
+                                {
+                                    self.create_preset = index;
+                                    self.create_width = dims.0;
+                                    self.create_height = dims.1;
+                                }
                             }
                         });
+                    ui.horizontal(|ui| {
+                        ui.label("Ширина:");
+                        ui.add(
+                            egui::DragValue::new(&mut self.create_width)
+                                .range(16..=7680)
+                                .speed(1.0),
+                        );
+                        ui.label("Высота:");
+                        ui.add(
+                            egui::DragValue::new(&mut self.create_height)
+                                .range(16..=7680)
+                                .speed(1.0),
+                        );
+                    });
                     egui::ComboBox::from_label("Частота кадров")
                         .selected_text(format!("{} FPS", format_fps_rate(self.create_fps)))
                         .show_ui(ui, |ui| {
@@ -6643,8 +6668,7 @@ impl KadrixApp {
 
     fn create_configured_project(&mut self) {
         self.missing_media.clear();
-        let presets = [(1920, 1080), (3840, 2160), (1080, 1920), (1080, 1080)];
-        let (width, height) = presets[self.create_preset.min(presets.len() - 1)];
+        let (width, height) = sanitize_resolution(self.create_width, self.create_height);
         let name = self.create_project_name.trim();
         self.project_name = if name.is_empty() {
             "Новый проект".into()
@@ -9593,6 +9617,31 @@ fn scan_project_cards() -> Vec<ProjectScanCard> {
     cards
 }
 
+/// Приведение разрешения проекта: кламп 16..=7680 и чётность
+/// (требуется yuv420p; нечётное округляется вниз).
+fn sanitize_resolution(width: u32, height: u32) -> (u32, u32) {
+    let even = |value: u32| {
+        let value = value.clamp(16, 7680);
+        if value % 2 == 1 {
+            value - 1
+        } else {
+            value
+        }
+    };
+    (even(width), even(height))
+}
+
+/// Подпись разрешения в диалоге создания: пресет при совпадении,
+/// иначе «Своё разрешение · W×H».
+fn create_resolution_label(width: u32, height: u32) -> String {
+    let presets = [(1920, 1080), (3840, 2160), (1080, 1920), (1080, 1080)];
+    if let Some(position) = presets.iter().position(|preset| *preset == (width, height)) {
+        project_preset_label(position).to_owned()
+    } else {
+        format!("Своё разрешение · {width}×{height}")
+    }
+}
+
 fn project_preset_label(index: usize) -> &'static str {
     [
         "16:9 YouTube · 1920×1080",
@@ -10369,6 +10418,28 @@ mod project_tests {
                 kind: super::media::TransitionKind::DipBlack,
                 duration: 0.75,
             })
+        );
+    }
+
+    #[test]
+    fn custom_resolution_sanitizes_and_labels() {
+        use super::{create_resolution_label, sanitize_resolution};
+        assert_eq!(sanitize_resolution(1920, 1080), (1920, 1080));
+        assert_eq!(sanitize_resolution(0, 0), (16, 16));
+        assert_eq!(sanitize_resolution(1919, 1079), (1918, 1078));
+        assert_eq!(sanitize_resolution(8000, 9000), (7680, 7680));
+        assert_eq!(sanitize_resolution(17, 15), (16, 16));
+        assert_eq!(
+            create_resolution_label(1920, 1080),
+            "16:9 YouTube · 1920×1080"
+        );
+        assert_eq!(
+            create_resolution_label(1080, 1080),
+            "1:1 Квадрат · 1080×1080"
+        );
+        assert_eq!(
+            create_resolution_label(1440, 720),
+            "Своё разрешение · 1440×720"
         );
     }
 
