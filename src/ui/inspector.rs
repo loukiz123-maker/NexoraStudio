@@ -870,7 +870,7 @@ impl KadrixApp {
         if ui
             .add_enabled(
                 !clip_locked,
-                egui::Slider::new(&mut scale, 0.5..=2.0).text("Масштаб"),
+                egui::Slider::new(&mut scale, 0.5..=2.0).text(self.t("insp.scale")),
             )
             .changed()
         {
@@ -888,13 +888,13 @@ impl KadrixApp {
             {
                 let effective = media::scale_at(&self.clips[index], local_time);
                 ui.label(
-                    egui::RichText::new(format!("Сейчас по ключам: ×{effective:.2}"))
+                    egui::RichText::new(format!("{} ×{effective:.2}", self.t("insp.keys_now_label")))
                         .size(12.0)
                         .color(theme::TEXT_SECONDARY),
                 );
             }
             if ui
-                .add_enabled(!clip_locked, egui::Button::new("Ключевой кадр масштаба"))
+                .add_enabled(!clip_locked, egui::Button::new(self.t("insp.key_scale")))
                 .clicked()
             {
                 self.remember_edit();
@@ -922,7 +922,7 @@ impl KadrixApp {
         if ui
             .add_enabled(
                 !clip_locked,
-                egui::Slider::new(&mut transform_x, -100.0..=100.0).text("Смещение X (px)"),
+                egui::Slider::new(&mut transform_x, -100.0..=100.0).text(self.t("insp.offset_x")),
             )
             .changed()
         {
@@ -934,7 +934,7 @@ impl KadrixApp {
         if ui
             .add_enabled(
                 !clip_locked,
-                egui::Slider::new(&mut transform_y, -100.0..=100.0).text("Смещение Y (px)"),
+                egui::Slider::new(&mut transform_y, -100.0..=100.0).text(self.t("insp.offset_y")),
             )
             .changed()
         {
@@ -952,7 +952,7 @@ impl KadrixApp {
             if ui
                 .add_enabled(
                     !clip_locked,
-                    egui::Button::new("Ключевой кадр позиции").min_size(Vec2::new(0.0, 28.0)),
+                    egui::Button::new(self.t("insp.key_position")).min_size(Vec2::new(0.0, 28.0)),
                 )
                 .clicked()
             {
@@ -979,7 +979,7 @@ impl KadrixApp {
             if has_keys {
                 let (now_x, now_y) =
                     media::transform_position_at(&self.clips[index], clip_local_time);
-                ui.label(format!("сейчас: X {now_x:.0} · Y {now_y:.0}"));
+                ui.label(format!("{} X {now_x:.0} · Y {now_y:.0}", self.t("insp.now_position_label")));
             }
         });
         if has_keys {
@@ -1007,18 +1007,21 @@ impl KadrixApp {
                     let mut suffix = String::new();
                     if let Some(value) = key_opacity {
                         suffix.push_str(&format!(
-                            " · непрозр. {}%",
+                            " · {} {}%",
+                            self.t("insp.key_opacity_suffix"),
                             (value.clamp(0.0, 1.0) * 100.0).round() as i64
                         ));
                     }
                     if let Some(value) = key_scale {
-                        suffix.push_str(&format!(" · масштаб ×{value:.2}"));
+                        suffix.push_str(&format!(" · {} ×{value:.2}", self.t("insp.key_scale_suffix")));
                     }
                     if let Some(value) = key_rotation {
-                        suffix.push_str(&format!(" · поворот {value:.0}°"));
+                        suffix.push_str(&format!(" · {} {value:.0}°", self.t("insp.key_rotation_suffix")));
                     }
                     ui.label(format!(
-                        "ключ {key_time:.2}с: X {key_x:.0} · Y {key_y:.0}{suffix}"
+                        "{} {key_time:.2}{}: X {key_x:.0} · Y {key_y:.0}{suffix}",
+                        self.t("insp.key_label"),
+                        self.t("tl.seconds_short")
                     ));
                     if ui
                         .add_enabled(
@@ -1039,7 +1042,7 @@ impl KadrixApp {
             }
             ui.label(
                 egui::RichText::new(
-                    "Позиция, прозрачность, масштаб и поворот анимируются линейно между ключами в превью и экспорте (подсегментами по границам ключей); при живом воспроизведении берётся значение на момент старта декодера.",
+                    self.t("insp.keys_hint"),
                 )
                 .size(12.0)
                 .color(theme::TEXT_SECONDARY),
@@ -1049,7 +1052,7 @@ impl KadrixApp {
         if ui
             .add_enabled(
                 !clip_locked,
-                egui::Slider::new(&mut rotation, -180.0..=180.0).text("Поворот"),
+                egui::Slider::new(&mut rotation, -180.0..=180.0).text(self.t("insp.rotation")),
             )
             .changed()
         {
@@ -1067,13 +1070,13 @@ impl KadrixApp {
             {
                 let effective = media::rotation_at(&self.clips[index], local_time);
                 ui.label(
-                    egui::RichText::new(format!("Сейчас по ключам: {effective:.0}°"))
+                    egui::RichText::new(format!("{} {effective:.0}°", self.t("insp.keys_now_label")))
                         .size(12.0)
                         .color(theme::TEXT_SECONDARY),
                 );
             }
             if ui
-                .add_enabled(!clip_locked, egui::Button::new("Ключевой кадр поворота"))
+                .add_enabled(!clip_locked, egui::Button::new(self.t("insp.key_rotation")))
                 .clicked()
             {
                 self.remember_edit();
@@ -1172,7 +1175,7 @@ impl KadrixApp {
             (
                 asset
                     .map(|asset| asset.name())
-                    .unwrap_or_else(|| "исходник не найден".to_string()),
+                    .unwrap_or_else(|| self.t("insp.source_not_found").to_string()),
                 clip.track,
                 asset.is_some_and(|asset| asset.has_video),
             )
@@ -1186,19 +1189,19 @@ impl KadrixApp {
             .strong(),
         );
         ui.label(
-            egui::RichText::new("Слои V1–V3 компонуются в предпросмотре и экспорте.")
+            egui::RichText::new(self.t("insp.layers_note"))
                 .size(12.0)
                 .color(theme::TEXT_SECONDARY),
         );
         ui.add_space(6.0);
-        egui::CollapsingHeader::new(egui::RichText::new("Прозрачность слоя").strong())
+        egui::CollapsingHeader::new(egui::RichText::new(self.t("insp.layer_opacity")).strong())
             .default_open(true)
             .show(ui, |ui| {
                 let mut opacity = self.clips[index].opacity as f32;
                 if ui
                     .add_enabled(
                         has_video && !clip_locked,
-                        egui::Slider::new(&mut opacity, 0.0..=1.0).text("Непрозрачность"),
+                        egui::Slider::new(&mut opacity, 0.0..=1.0).text(self.t("insp.opacity")),
                     )
                     .changed()
                 {
@@ -1217,7 +1220,8 @@ impl KadrixApp {
                         let effective = media::opacity_at(&self.clips[index], local_time);
                         ui.label(
                             egui::RichText::new(format!(
-                                "Сейчас по ключам: {}%",
+                                "{} {}%",
+                                self.t("insp.keys_now_label"),
                                 (effective * 100.0).round() as u32
                             ))
                             .size(12.0)
@@ -1227,7 +1231,7 @@ impl KadrixApp {
                     if ui
                         .add_enabled(
                             !clip_locked,
-                            egui::Button::new("Ключевой кадр прозрачности"),
+                            egui::Button::new(self.t("insp.key_opacity")),
                         )
                         .clicked()
                     {
@@ -1254,7 +1258,8 @@ impl KadrixApp {
                     }
                     ui.label(
                         egui::RichText::new(format!(
-                            "Сейчас: {}%",
+                            "{} {}%",
+                            self.t("insp.now_label"),
                             (self.clips[index].opacity * 100.0).round() as u32
                         ))
                         .size(12.0)
@@ -1262,7 +1267,7 @@ impl KadrixApp {
                     );
                     if self.clips[index].opacity < 0.999
                         && ui
-                            .add_enabled(!clip_locked, egui::Button::new("Непрозрачность 100%"))
+                            .add_enabled(!clip_locked, egui::Button::new(self.t("insp.opacity_100")))
                             .clicked()
                     {
                         self.remember_edit();
@@ -1271,7 +1276,7 @@ impl KadrixApp {
                     }
                 } else {
                     ui.label(
-                        egui::RichText::new("Непрозрачность действует только для видеоклипов.")
+                        egui::RichText::new(self.t("insp.opacity_video_only"))
                             .size(12.0)
                             .color(theme::TEXT_SECONDARY),
                     );
