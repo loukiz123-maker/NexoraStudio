@@ -151,7 +151,7 @@ impl KadrixApp {
                     let slot = self.vaapi_probe.clone();
                     let repaint = self.repaint_context.clone();
                     thread::spawn(move || {
-                        let available = media::vaapi_encode_available();
+                        let available = media::vaapi_usable();
                         if let Ok(mut value) = slot.lock() {
                             *value = Some(available);
                         }
@@ -167,14 +167,14 @@ impl KadrixApp {
                     vaapi_state == Some(true),
                     egui::Checkbox::new(
                         &mut self.use_vaapi,
-                        "Аппаратное кодирование VA-API (h264_vaapi)",
+                        "Аппаратное ускорение VA-API (декод и кодирование)",
                     ),
                 );
                 match vaapi_state {
                     Some(true) => {
                         ui.label(
                             egui::RichText::new(
-                                "Доступно: найден рендер-узел /dev/dri и энкодер h264_vaapi в FFmpeg. Вместо CRF используется постоянный QP по профилю кодирования.",
+                                "Доступно: рендер-узел /dev/dri найден, а пробные декодирование и кодирование VA-API прошли успешно. Вместо CRF используется постоянный QP по профилю кодирования.",
                             )
                             .size(12.0)
                             .color(theme::TEXT_SECONDARY),
@@ -183,7 +183,7 @@ impl KadrixApp {
                     Some(false) => {
                         ui.label(
                             egui::RichText::new(
-                                "Недоступно: нет доступного рендер-узла /dev/dri или энкодера h264_vaapi в системном FFmpeg — экспорт останется программным.",
+                                "Недоступно: нет рендер-узла /dev/dri, энкодера h264_vaapi или пробное декодирование/кодирование не прошло — всё останется программным.",
                             )
                             .size(12.0)
                             .color(theme::TEXT_SECONDARY),

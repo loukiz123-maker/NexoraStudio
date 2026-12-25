@@ -5957,6 +5957,7 @@ impl KadrixApp {
                 canvas_w,
                 canvas_h,
                 None,
+                self.use_vaapi && media::vaapi_usable(),
             ) {
                 self.status = format!("Не удалось запустить предпросмотр источника: {error}");
                 self.stop_source_playback();
@@ -6023,6 +6024,7 @@ impl KadrixApp {
             layers: Vec::new(),
             width,
             height,
+            use_vaapi: self.use_vaapi && media::vaapi_usable(),
         });
     }
 
@@ -6039,6 +6041,7 @@ impl KadrixApp {
             layers,
             width,
             height,
+            use_vaapi: self.use_vaapi && media::vaapi_usable(),
         });
     }
 
@@ -6825,7 +6828,7 @@ impl KadrixApp {
             tracks: self.tracks.clone(),
             master_volume: self.master_volume,
             profile: self.render_profile,
-            use_vaapi: self.use_vaapi,
+            use_vaapi: self.use_vaapi && media::vaapi_usable(),
         };
         let label = format!("{width}×{height} · {}", self.render_profile.label());
         let file_name = path
@@ -8349,6 +8352,7 @@ impl KadrixApp {
                     canvas_w,
                     canvas_h,
                     None,
+                    self.use_vaapi && media::vaapi_usable(),
                 ) {
                     self.status = format!("Не удалось запустить предпросмотр: {error}");
                 }
@@ -8432,6 +8436,7 @@ impl KadrixApp {
             canvas_w,
             canvas_h,
             Some(hold.clone()),
+            self.use_vaapi && media::vaapi_usable(),
         )
         .is_ok()
         {

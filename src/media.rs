@@ -1721,6 +1721,7 @@ pub struct FrameRequest {
     pub layers: Vec<PreviewLayer>,
     pub width: u32,
     pub height: u32,
+    pub use_vaapi: bool,
 }
 
 struct FrameRequestState {
@@ -2276,7 +2277,12 @@ pub fn start_frame_worker(
                             rgba
                         })
                 } else {
-                    compose_preview_frame(&request.layers, request.width, request.height)
+                    compose_preview_frame(
+                        &request.layers,
+                        request.width,
+                        request.height,
+                        request.use_vaapi,
+                    )
                 };
                 let latest_generation = match request.target {
                     PreviewTarget::Source => source_generation.load(Ordering::Acquire),
@@ -2583,6 +2589,7 @@ pub fn compose_preview_frame(
     layers: &[PreviewLayer],
     canvas_w: u32,
     canvas_h: u32,
+    use_vaapi: bool,
 ) -> Result<Vec<u8>, String> {
     if layers.is_empty() {
         let mut black = vec![0; canvas_w as usize * canvas_h as usize * 4];
@@ -2597,6 +2604,19 @@ pub fn compose_preview_frame(
         "error".into(),
         "-y".into(),
     ];
+    let vaapi_device = if use_vaapi {
+        first_vaapi_render_node()
+    } else {
+        None
+    };
+    if let Some(device) = &vaapi_device {
+        args.push("-hwaccel".into());
+        args.push("vaapi".into());
+        args.push("-hwaccel_device".into());
+        args.push(device.to_string_lossy().into_owned());
+        args.push("-hwaccel_output_format".into());
+        args.push("vaapi".into());
+    }
     let mut graph =
         format!("color=c=black:s={canvas_w}x{canvas_h}:r=24:d=1,format=rgba[preview_base0];");
     let mut output_label = "preview_base0".to_owned();
@@ -2755,10 +2775,15 @@ pub fn compose_preview_frame(
                 &layer.text_beats,
             )
         };
+        let download = if vaapi_device.is_some() && !path_looks_like_image(&layer.path) {
+            "hwdownload,format=nv12,"
+        } else {
+            ""
+        };
         let layer_label = format!("preview_layer{index}");
         let composite_label = format!("preview_composite{index}");
         graph.push_str(&format!(
-            "[{input_id}:v:0]scale={canvas_w}:{canvas_h}:force_original_aspect_ratio=decrease,pad={canvas_w}:{canvas_h}:(ow-iw)/2:(oh-ih)/2,{framing}{rotation},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{curves}{lut}{effect_filter}{title_filter}{blend_filter},format=rgba{transition_filter},format=rgba[{layer_label}];[{output_label}][{layer_label}]overlay=x={overlay_x}:y=0:eof_action=pass:shortest=1:repeatlast=0,format=rgba[{composite_label}];",
+            "[{input_id}:v:0]{download}scale={canvas_w}:{canvas_h}:force_original_aspect_ratio=decrease,pad={canvas_w}:{canvas_h}:(ow-iw)/2:(oh-ih)/2,{framing}{rotation},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{curves}{lut}{effect_filter}{title_filter}{blend_filter},format=rgba{transition_filter},format=rgba[{layer_label}];[{output_label}][{layer_label}]overlay=x={overlay_x}:y=0:eof_action=pass:shortest=1:repeatlast=0,format=rgba[{composite_label}];",
             layer.clip.brightness, layer.clip.contrast, layer.clip.saturation
         ));
         output_label = composite_label;
@@ -2829,6 +2854,7 @@ pub fn start_playback_decoder(
     canvas_w: u32,
     canvas_h: u32,
     hold: Option<Arc<AtomicBool>>,
+    use_vaapi: bool,
 ) -> Result<(), String> {
     thread::Builder::new().name("kadrix-video-playback".into()).spawn(move || {
         let duration = duration.max(0.05);
@@ -2838,6 +2864,19 @@ pub fn start_playback_decoder(
             24.0
         };
         let mut args = vec!["-hide_banner".to_owned(), "-loglevel".into(), "error".into()];
+        let vaapi_device = if use_vaapi {
+            first_vaapi_render_node()
+        } else {
+            None
+        };
+        if let Some(device) = &vaapi_device {
+            args.push("-hwaccel".into());
+            args.push("vaapi".into());
+            args.push("-hwaccel_device".into());
+            args.push(device.to_string_lossy().into_owned());
+            args.push("-hwaccel_output_format".into());
+            args.push("vaapi".into());
+        }
         let mut graph = format!("color=c=black:s={canvas_w}x{canvas_h}:r={fps:.3}:d={duration:.4},format=rgba[playback_base0];");
         let mut output_label = "playback_base0".to_owned();
         let mut prev_layer_label = String::new();
@@ -2895,6 +2934,11 @@ pub fn start_playback_decoder(
                 &format!("pb{index}l"),
                 &format!("pb{index}m"),
             );
+            let download = if vaapi_device.is_some() && !path_looks_like_image(&layer.path) {
+                "hwdownload,format=nv12,"
+            } else {
+                ""
+            };
             let paired_xfade = match (layer.blend_in, prev_blend_out) {
                 (Some(blend_in), Some(blend_out)) => {
                     blend_in.kind == blend_out.kind
@@ -2957,7 +3001,7 @@ pub fn start_playback_decoder(
             let layer_label = format!("playback_layer{index}");
             let composite_label = format!("playback_composite{index}");
             graph.push_str(&format!(
-                "[{}:v:0]setpts=(PTS-STARTPTS)/{speed:.4},fps={fps:.3},scale={canvas_w}:{canvas_h}:force_original_aspect_ratio=decrease,pad={canvas_w}:{canvas_h}:(ow-iw)/2:(oh-ih)/2,{framing}{rotation},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{curves}{lut}{effect_filter}{title_filter},format=rgba{opacity_filter}{transition_filter},format=rgba[{layer_label}];",
+                "[{}:v:0]{download}setpts=(PTS-STARTPTS)/{speed:.4},fps={fps:.3},scale={canvas_w}:{canvas_h}:force_original_aspect_ratio=decrease,pad={canvas_w}:{canvas_h}:(ow-iw)/2:(oh-ih)/2,{framing}{rotation},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{curves}{lut}{effect_filter}{title_filter},format=rgba{opacity_filter}{transition_filter},format=rgba[{layer_label}];",
                 index, layer.clip.brightness, layer.clip.contrast, layer.clip.saturation
             ));
             if paired_xfade {
@@ -3149,6 +3193,7 @@ mod tests {
             layers: Vec::new(),
             width: FRAME_WIDTH as u32,
             height: FRAME_HEIGHT as u32,
+            use_vaapi: false,
         };
         queue.push(request(PreviewTarget::Source, 1.0));
         queue.push(request(PreviewTarget::Source, 2.0));
@@ -3251,6 +3296,21 @@ mod tests {
     fn loudness_measurement_without_audio_is_an_error() {
         let error = super::measure_timeline_loudness(&[], &[], 1, 1, &[], 1.0).unwrap_err();
         assert!(error.contains("нет"), "{error}");
+    }
+
+    #[test]
+    #[test]
+    fn vaapi_probes_reject_bogus_device_and_usability_is_consistent() {
+        let bogus = std::path::Path::new("/nonexistent/renderD9");
+        assert!(!super::probe_vaapi_encode(bogus));
+        assert!(!super::probe_vaapi_decode(bogus));
+        // Без рендер-узла VA-API недоступен; с узлом — результат
+        // пробы кешируется и стабилен в пределах сессии.
+        if super::first_vaapi_render_node().is_none() {
+            assert!(!super::vaapi_usable());
+        }
+        assert_eq!(super::vaapi_usable(), super::vaapi_usable());
+        assert_eq!(super::vaapi_encode_available(), super::vaapi_usable());
     }
 
     #[test]
@@ -3622,7 +3682,8 @@ mod tests {
     #[test]
     fn empty_preview_composition_is_an_opaque_black_frame() {
         let rgba =
-            super::compose_preview_frame(&[], FRAME_WIDTH as u32, FRAME_HEIGHT as u32).unwrap();
+            super::compose_preview_frame(&[], FRAME_WIDTH as u32, FRAME_HEIGHT as u32, false)
+                .unwrap();
         assert_eq!(rgba.len(), FRAME_WIDTH * FRAME_HEIGHT * 4);
         assert!(rgba.chunks_exact(4).all(|pixel| pixel == [0, 0, 0, 255]));
     }
@@ -4026,7 +4087,7 @@ mod tests {
             duration: 1.0,
         });
         let frame =
-            super::compose_preview_frame(&[make_layer(&red, &clip_a, 1.0), layer_b], 640, 360)
+            super::compose_preview_frame(&[make_layer(&red, &clip_a, 1.0), layer_b], 640, 360, false)
                 .unwrap();
         let (r, g, b, _) = pixel(&frame, 320, 180);
         assert!(
@@ -4042,7 +4103,7 @@ mod tests {
             duration: 1.0,
         });
         let frame =
-            super::compose_preview_frame(&[make_layer(&red, &clip_a, 1.0), layer_b], 640, 360)
+            super::compose_preview_frame(&[make_layer(&red, &clip_a, 1.0), layer_b], 640, 360, false)
                 .unwrap();
         let (lr, lg, lb, _) = pixel(&frame, 100, 180);
         let (rr, rg, rb, _) = pixel(&frame, 540, 180);
@@ -4069,7 +4130,7 @@ mod tests {
             offset: 0.0,
             duration: 1.0,
         });
-        let frame = super::compose_preview_frame(&[layer_a, layer_b], 640, 360).unwrap();
+        let frame = super::compose_preview_frame(&[layer_a, layer_b], 640, 360, false).unwrap();
         let (r, g, b, _) = pixel(&frame, 320, 180);
         assert!(
             r > 60 && r < 185 && g < 70 && b < 70,
@@ -4274,6 +4335,7 @@ mod tests {
             &[layer(make_clip(-50.0, 1.25))],
             FRAME_WIDTH as u32,
             FRAME_HEIGHT as u32,
+            false,
         )
         .unwrap();
         assert_eq!(frame.len(), FRAME_WIDTH * FRAME_HEIGHT * 4);
@@ -4286,6 +4348,7 @@ mod tests {
             &[layer(make_clip(-640.0, 1.25))],
             FRAME_WIDTH as u32,
             FRAME_HEIGHT as u32,
+            false,
         )
         .unwrap();
         let (r, g, b, _) = pixel(&shifted, 637, 180);
@@ -4422,6 +4485,7 @@ mod tests {
             }],
             FRAME_WIDTH as u32,
             FRAME_HEIGHT as u32,
+            false,
         )
         .unwrap();
         let exported = super::decode_frame(&destination, 0.5).unwrap();
@@ -6200,10 +6264,108 @@ fn ffmpeg_supports_h264_vaapi() -> bool {
     encoders_output_mentions_h264_vaapi(&String::from_utf8_lossy(&output.stdout))
 }
 
-/// Доступен ли аппаратный энкодер h264_vaapi: нужны рендер-узел DRM
-/// и поддержка энкодера в системном FFmpeg.
+/// Доступен ли аппаратный путь VA-API (декод+энкод) — см. `vaapi_usable`.
 pub fn vaapi_encode_available() -> bool {
-    first_vaapi_render_node().is_some() && ffmpeg_supports_h264_vaapi()
+    vaapi_usable()
+}
+
+/// Полная пригодность VA-API: рендер-узел DRM, энкодер в FFmpeg и
+/// успешные пробные кодирование и декодирование одного кадра.
+/// Результат кешируется на сессию: пробы запускают FFmpeg.
+pub fn vaapi_usable() -> bool {
+    static CACHE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *CACHE.get_or_init(|| {
+        let Some(device) = first_vaapi_render_node() else {
+            return false;
+        };
+        ffmpeg_supports_h264_vaapi()
+            && probe_vaapi_encode(&device)
+            && probe_vaapi_decode(&device)
+    })
+}
+
+fn probe_vaapi_encode(device: &Path) -> bool {
+    let dev = device.to_string_lossy().into_owned();
+    let output = Command::new("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=64x64:r=1:d=0.1",
+            "-vaapi_device",
+            dev.as_str(),
+            "-vf",
+            "format=nv12,hwupload",
+            "-c:v",
+            "h264_vaapi",
+            "-frames:v",
+            "1",
+            "-f",
+            "null",
+            "-",
+        ])
+        .output();
+    matches!(output, Ok(out) if out.status.success())
+}
+
+fn probe_vaapi_decode(device: &Path) -> bool {
+    let dir = std::env::temp_dir().join(format!("nexora-vaapi-probe-{}", std::process::id()));
+    if std::fs::create_dir_all(&dir).is_err() {
+        return false;
+    }
+    let file = dir.join("probe.mp4");
+    let file_arg = file.to_string_lossy().into_owned();
+    let generated = Command::new("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=64x64:r=25:d=0.2",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            file_arg.as_str(),
+        ])
+        .status();
+    if !matches!(generated, Ok(status) if status.success()) {
+        return false;
+    }
+    let dev = device.to_string_lossy().into_owned();
+    let decoded = Command::new("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-hwaccel",
+            "vaapi",
+            "-hwaccel_device",
+            dev.as_str(),
+            "-hwaccel_output_format",
+            "vaapi",
+            "-i",
+            file_arg.as_str(),
+            "-vf",
+            "hwdownload,format=nv12",
+            "-frames:v",
+            "1",
+            "-f",
+            "null",
+            "-",
+        ])
+        .output();
+    matches!(decoded, Ok(out) if out.status.success())
 }
 
 /// Результат офлайн-замера громкости таймлайна (ffmpeg loudnorm).
@@ -6676,6 +6838,12 @@ pub fn render_mp4(
     if let Some(device) = &vaapi_device {
         args.push("-vaapi_device".into());
         args.push(device.to_string_lossy().into_owned());
+        args.push("-hwaccel".into());
+        args.push("vaapi".into());
+        args.push("-hwaccel_device".into());
+        args.push(device.to_string_lossy().into_owned());
+        args.push("-hwaccel_output_format".into());
+        args.push("vaapi".into());
     }
     let mut graph = String::new();
     let effs = effective_transitions(clips, media, video_tracks);
@@ -6806,6 +6974,11 @@ pub fn render_mp4(
             &format!("eb{segment_id}l"),
             &format!("eb{segment_id}m"),
         );
+        let download = if use_vaapi && !asset.is_image {
+            "hwdownload,format=nv12,"
+        } else {
+            ""
+        };
         let effect_filter = clip.effect.ffmpeg_filter(clip.effect_intensity);
         let title_filter = if clip.title.trim().is_empty() {
             String::new()
@@ -6835,7 +7008,7 @@ pub fn render_mp4(
             format!(",fps={fps:.3},format=yuv420p[{video_label}];")
         };
         graph.push_str(&format!(
-            "[{input_id}:v:0]trim=start={:.4}:duration={:.4},setpts=(PTS-STARTPTS)/{:.4},scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,{framing}{rotation},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{curves}{lut}{effect_filter}{title_filter}{video_tail}",
+            "[{input_id}:v:0]{download}trim=start={:.4}:duration={:.4},setpts=(PTS-STARTPTS)/{:.4},scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,{framing}{rotation},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{curves}{lut}{effect_filter}{title_filter}{video_tail}",
             trim_start, ext_dur * clip.speed, clip.speed, clip.brightness, clip.contrast, clip.saturation
         ));
         if asset.has_audio {
@@ -7023,6 +7196,11 @@ pub fn render_mp4(
                     &format!("ov{seg}l"),
                     &format!("ov{seg}m"),
                 );
+                let download = if use_vaapi && !asset.is_image {
+                    "hwdownload,format=nv12,"
+                } else {
+                    ""
+                };
                 let rotation = if has_transform {
                     transform_block(
                         width,
@@ -7068,7 +7246,7 @@ pub fn render_mp4(
                 };
                 let label = format!("video_overlay{seg}");
                 graph.push_str(&format!(
-                    "[{input_id}:v:0]trim=start={trim_start:.4}:duration={source_duration:.4},setpts=(PTS-STARTPTS)/{speed:.4},format=rgba{opacity_filter},{framing}{rotation},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{curves}{lut}{effect_filter}{title_filter},fps={fps:.3},format=yuva420p[{label}];",
+                    "[{input_id}:v:0]{download}trim=start={trim_start:.4}:duration={source_duration:.4},setpts=(PTS-STARTPTS)/{speed:.4},format=rgba{opacity_filter},{framing}{rotation},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{curves}{lut}{effect_filter}{title_filter},fps={fps:.3},format=yuva420p[{label}];",
                     clip.brightness, clip.contrast, clip.saturation
                 ));
                 entries.push(OvEntry {
