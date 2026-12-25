@@ -4227,7 +4227,10 @@ impl KadrixApp {
                     );
                     ui.add_space(8.0);
                     egui::ComboBox::from_label("Соотношение сторон и разрешение")
-                        .selected_text(create_resolution_label(self.create_width, self.create_height))
+                        .selected_text(create_resolution_label(
+                            self.create_width,
+                            self.create_height,
+                        ))
                         .show_ui(ui, |ui| {
                             for (index, (label, dims)) in [
                                 ("16:9 YouTube · 1920×1080", (1920, 1080)),
