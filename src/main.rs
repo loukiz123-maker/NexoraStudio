@@ -11846,9 +11846,11 @@ mod project_tests {
         assert!(browser_empty_hint(&root, 3, false, crate::i18n::Lang::Ru).is_none());
         assert!(browser_empty_hint(&root, 0, true, crate::i18n::Lang::Ru).is_none());
         let missing = root.join("нет такой папки");
-        assert!(browser_empty_hint(&missing, 0, false, crate::i18n::Lang::Ru)
-            .unwrap()
-            .contains("не существует"));
+        assert!(
+            browser_empty_hint(&missing, 0, false, crate::i18n::Lang::Ru)
+                .unwrap()
+                .contains("не существует")
+        );
         let file = root.join("файл.txt");
         std::fs::write(&file, b"x").unwrap();
         assert!(browser_empty_hint(&file, 0, false, crate::i18n::Lang::Ru)

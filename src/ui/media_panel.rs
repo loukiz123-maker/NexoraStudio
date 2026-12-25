@@ -142,7 +142,7 @@ impl KadrixApp {
                 });
             ui.add(
                 egui::TextEdit::singleline(&mut self.material_search)
-                    .hint_text(self.t("media.search_hint"))
+                    .hint_text(i18n::tr(lang, "media.search_hint"))
                     .desired_width(f32::INFINITY),
             );
             ui.horizontal(|ui| {
