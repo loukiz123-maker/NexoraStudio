@@ -1350,6 +1350,20 @@ impl KadrixApp {
                                 }
                             }
                         });
+                        self.clip_slider(
+                            index,
+                            ui,
+                            "Сила LUT",
+                            0.0..=1.0,
+                            |clip| {
+                                clip.lut.as_ref().map(|lut| lut.strength).unwrap_or(1.0)
+                            },
+                            |clip, value| {
+                                if let Some(lut) = &mut clip.lut {
+                                    lut.strength = value;
+                                }
+                            },
+                        );
                         if !std::path::Path::new(&lut.path).is_file() {
                             ui.label(
                                 egui::RichText::new(
@@ -1390,6 +1404,7 @@ impl KadrixApp {
                                     title,
                                     size,
                                     interp: media::LutInterp::Trilinear,
+                                    strength: 1.0,
                                 });
                                 self.seek_timeline();
                             }

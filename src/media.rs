@@ -693,6 +693,10 @@ impl LutInterp {
     }
 }
 
+fn default_lut_strength() -> f64 {
+    1.0
+}
+
 /// LUT клипа: только путь к `.cube` и метаданные импорта. Сами данные
 /// таблицы хранятся в файле и читаются FFmpeg при рендере (как
 /// исходники медиа хранятся по путям в проекте).
@@ -704,6 +708,10 @@ pub struct ClipLut {
     /// Режим интерполяции; у проектов без поля — trilinear.
     #[serde(default)]
     pub interp: LutInterp,
+    /// Сила LUT: 1.0 — полная таблица, 0.0 — выключен, между —
+    /// микс с оригиналом. У проектов без поля — 1.0.
+    #[serde(default = "default_lut_strength")]
+    pub strength: f64,
 }
 
 /// Разбор заголовка `.cube` (Adobe/Iridas): TITLE, LUT_3D_SIZE и
@@ -776,22 +784,39 @@ pub fn parse_cube_lut(text: &str) -> Result<(u32, String), String> {
     Ok((size, title))
 }
 
-/// Фильтр LUT для графа клипа: `,lut3d=file='…'` при наличии LUT и
-/// существующем файле; иначе пусто (отсутствующий файл молча
-/// пропускается — как тождественные кривые). Порядок в цепочке:
-/// eq → colorbalance → curves → lut3d → эффекты/титры.
-pub fn clip_lut_filter(clip: &Clip) -> String {
+/// Цепочка LUT для графа клипа. Полная сила — линейно
+/// `,lut3d=file='…':interp=…`; частичная — ветвление:
+/// `,split[a][b];[b]lut3d=…[c];[a][c]blend=all_opacity=<сила>`
+/// (первый вход blend — оригинал, второй — LUT-результат).
+/// Нет LUT, нет файла или сила 0 — пусто. Порядок в цепочке:
+/// eq → colorbalance → curves → lut → эффекты/титры.
+pub fn clip_lut_chain(clip: &Clip, orig: &str, lut_branch: &str, mix: &str) -> String {
     let Some(lut) = &clip.lut else {
         return String::new();
     };
     if !std::path::Path::new(&lut.path).is_file() {
         return String::new();
     }
-    let escaped = lut.path.replace('\\', "\\\\").replace('\'', "\\'");
-    format!(
-        ",lut3d=file='{escaped}':interp={}",
+    let strength = if lut.strength.is_finite() {
+        lut.strength.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    if strength <= 0.0 {
+        return String::new();
+    }
+    let escaped = escape_filter_path(&lut.path);
+    let lut3d = format!(
+        "lut3d=file='{escaped}':interp={}",
         lut.interp.ffmpeg_name()
-    )
+    );
+    if strength >= 1.0 {
+        format!(",{lut3d}")
+    } else {
+        format!(
+            ",split[{orig}][{lut_branch}];[{lut_branch}]{lut3d}[{mix}];[{orig}][{mix}]blend=all_opacity={strength:.4}"
+        )
+    }
 }
 
 /// Вставить точку кривой: список остаётся отсортированным по x,
@@ -875,7 +900,7 @@ pub struct Clip {
     #[serde(default)]
     pub curves: Option<ColorCurves>,
     /// LUT `.cube`; `None` у старых проектов. Отсутствующий файл
-    /// фильтр пропускает (см. `clip_lut_filter`).
+    /// фильтр пропускает (см. `clip_lut_chain`).
     #[serde(default)]
     pub lut: Option<ClipLut>,
     #[serde(default)]
@@ -2528,7 +2553,12 @@ pub fn compose_preview_frame(
             layer.clip.lift[0], layer.clip.lift[1], layer.clip.lift[2], layer.clip.gamma[0], layer.clip.gamma[1], layer.clip.gamma[2], layer.clip.gain[0], layer.clip.gain[1], layer.clip.gain[2]
         );
         let curves = color_curves_filter(&layer.clip);
-        let lut = clip_lut_filter(&layer.clip);
+        let lut = clip_lut_chain(
+            &layer.clip,
+            &format!("pv{index}o"),
+            &format!("pv{index}l"),
+            &format!("pv{index}m"),
+        );
         let mut alpha_scale =
             (layer.transition_gain * opacity_at(&layer.clip, layer.elapsed)).clamp(0.0, 1.0);
         let mut blend_filter = String::new();
@@ -2770,7 +2800,12 @@ pub fn start_playback_decoder(
                 layer.clip.lift[0], layer.clip.lift[1], layer.clip.lift[2], layer.clip.gamma[0], layer.clip.gamma[1], layer.clip.gamma[2], layer.clip.gain[0], layer.clip.gain[1], layer.clip.gain[2]
             );
             let curves = color_curves_filter(&layer.clip);
-            let lut = clip_lut_filter(&layer.clip);
+            let lut = clip_lut_chain(
+                &layer.clip,
+                &format!("pb{index}o"),
+                &format!("pb{index}l"),
+                &format!("pb{index}m"),
+            );
             let paired_xfade = match (layer.blend_in, prev_blend_out) {
                 (Some(blend_in), Some(blend_out)) => {
                     blend_in.kind == blend_out.kind
@@ -5190,16 +5225,17 @@ mod tests {
     }
 
     #[test]
-    fn clip_lut_filter_uses_existing_file_only() {
+    fn clip_lut_chain_strength_and_existence() {
         let mut clip = test_clip(1, 0, 0.0, 1);
-        assert_eq!(super::clip_lut_filter(&clip), "");
+        assert_eq!(super::clip_lut_chain(&clip, "oa", "lb", "mc"), "");
         clip.lut = Some(super::ClipLut {
             path: "/nonexistent/nope.cube".to_string(),
             title: String::new(),
             size: 2,
             interp: super::LutInterp::Trilinear,
+            strength: 1.0,
         });
-        assert_eq!(super::clip_lut_filter(&clip), "");
+        assert_eq!(super::clip_lut_chain(&clip, "oa", "lb", "mc"), "");
         let dir = std::env::temp_dir().join(format!("nexora-lut-filter-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let cube = dir.join("tiny.cube");
@@ -5213,9 +5249,10 @@ mod tests {
             title: "tiny".to_string(),
             size: 2,
             interp: super::LutInterp::Trilinear,
+            strength: 1.0,
         };
         clip.lut = Some(lut.clone());
-        let filter = super::clip_lut_filter(&clip);
+        let filter = super::clip_lut_chain(&clip, "oa", "lb", "mc");
         assert!(
             filter.starts_with(",lut3d=file='") && filter.ends_with("tiny.cube':interp=trilinear"),
             "{filter}"
@@ -5228,12 +5265,23 @@ mod tests {
         value.as_object_mut().unwrap().remove("lut");
         let loaded: super::Clip = serde_json::from_value(value).unwrap();
         assert_eq!(loaded.lut, None);
-        // Легаси-ClipLut без поля interp — trilinear по умолчанию.
+        // Легаси-ClipLut без полей interp/strength — trilinear и 1.0.
         let legacy: super::ClipLut =
             serde_json::from_str(r#"{"path":"x.cube","title":"","size":2}"#).unwrap();
         assert_eq!(legacy.interp, super::LutInterp::default());
+        assert_eq!(legacy.strength, 1.0);
+        // Частичная сила — ветвление split/lut3d/blend; ноль — пусто.
+        clip.lut.as_mut().unwrap().strength = 0.5;
+        let partial = super::clip_lut_chain(&clip, "oa", "lb", "mc");
+        assert!(
+            partial.starts_with(",split[oa][lb];[lb]lut3d=") && partial.contains("[oa][mc]blend=all_opacity=0.5000"),
+            "{partial}"
+        );
+        clip.lut.as_mut().unwrap().strength = 0.0;
+        assert_eq!(super::clip_lut_chain(&clip, "oa", "lb", "mc"), "");
+        clip.lut.as_mut().unwrap().strength = 1.0;
         clip.lut.as_mut().unwrap().interp = super::LutInterp::Tetrahedral;
-        assert!(super::clip_lut_filter(&clip).contains("interp=tetrahedral"));
+        assert!(super::clip_lut_chain(&clip, "oa", "lb", "mc").contains("interp=tetrahedral"));
     }
 
     #[test]
@@ -5290,6 +5338,7 @@ mod tests {
             title: "all red".to_string(),
             size: 2,
             interp: super::LutInterp::Tetrahedral,
+            strength: 1.0,
         });
         let tracks = vec![
             super::TrackControl::default(),
@@ -5320,6 +5369,180 @@ mod tests {
         assert!(
             r > 200 && g < 80 && b < 80,
             "LUT should turn gray frame red: r={r} g={g} b={b}"
+        );
+    }
+
+    #[test]
+    fn synthetic_lut_strength_mixes_with_original() {
+        use std::sync::atomic::AtomicBool;
+        use std::sync::{Arc, Mutex};
+        let dir =
+            std::env::temp_dir().join(format!("nexora-synth-lut-mix-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let cube = dir.join("all-red.cube");
+        std::fs::write(&cube, "LUT_3D_SIZE 2\n".to_string() + &"1.0 0.0 0.0\n".repeat(8))
+            .unwrap();
+        let gray = dir.join("gray.mp4");
+        let status = std::process::Command::new("ffmpeg")
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=0x808080:s=640x360:r=25:d=1",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                &gray.to_string_lossy(),
+            ])
+            .status();
+        let Ok(status) = status else {
+            eprintln!("::warning title=LUTMIXTEST::ffmpeg unavailable, skipped");
+            return;
+        };
+        assert!(status.success(), "lavfi gray generation failed");
+        let media = vec![super::Media {
+            id: 1,
+            path: gray,
+            duration: 1.0,
+            width: 640,
+            height: 360,
+            fps: 25.0,
+            has_video: true,
+            has_audio: false,
+            favorite: false,
+            is_image: false,
+        }];
+        let mut clip = test_clip(1, 0, 0.0, 1);
+        clip.duration = 1.0;
+        clip.lut = Some(super::ClipLut {
+            path: cube.to_string_lossy().into_owned(),
+            title: "all red".to_string(),
+            size: 2,
+            interp: super::LutInterp::Trilinear,
+            strength: 0.5,
+        });
+        let tracks = vec![
+            super::TrackControl::default(),
+            super::TrackControl::default(),
+        ];
+        let out = dir.join("lut-mix.mp4");
+        let rendered = super::render_mp4(
+            &[clip],
+            &media,
+            640,
+            360,
+            25.0,
+            1,
+            1,
+            &tracks,
+            1.0,
+            super::RenderProfile::Fast,
+            false,
+            &out,
+            Arc::new(Mutex::new(None)),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(|_| {}),
+        );
+        assert!(rendered.is_ok(), "render failed: {rendered:?}");
+        let frame = super::decode_frame(&out, 0.5).unwrap();
+        let i = (180 * 640 + 320) * 4;
+        let (r, g, b) = (frame[i] as i32, frame[i + 1] as i32, frame[i + 2] as i32);
+        assert!(
+            (165..=220).contains(&r) && (40..=95).contains(&g) && (40..=95).contains(&b),
+            "half-strength LUT should mix gray with red: r={r} g={g} b={b}"
+        );
+    }
+
+    #[test]
+    fn synthetic_overlay_lut_strength_mixes() {
+        use std::sync::atomic::AtomicBool;
+        use std::sync::{Arc, Mutex};
+        let dir =
+            std::env::temp_dir().join(format!("nexora-synth-lut-ov-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let cube = dir.join("all-red.cube");
+        std::fs::write(&cube, "LUT_3D_SIZE 2\n".to_string() + &"1.0 0.0 0.0\n".repeat(8))
+            .unwrap();
+        let gray = dir.join("gray.mp4");
+        let status = std::process::Command::new("ffmpeg")
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=0x808080:s=640x360:r=25:d=1",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                &gray.to_string_lossy(),
+            ])
+            .status();
+        let Ok(status) = status else {
+            eprintln!("::warning title=LUTOVTEST::ffmpeg unavailable, skipped");
+            return;
+        };
+        assert!(status.success(), "lavfi gray generation failed");
+        let media = vec![super::Media {
+            id: 1,
+            path: gray,
+            duration: 1.0,
+            width: 640,
+            height: 360,
+            fps: 25.0,
+            has_video: true,
+            has_audio: false,
+            favorite: false,
+            is_image: false,
+        }];
+        let mut base = test_clip(1, 0, 0.0, 1);
+        base.duration = 1.0;
+        let mut over = test_clip(2, 1, 0.0, 1);
+        over.duration = 1.0;
+        over.lut = Some(super::ClipLut {
+            path: cube.to_string_lossy().into_owned(),
+            title: "all red".to_string(),
+            size: 2,
+            interp: super::LutInterp::Trilinear,
+            strength: 0.5,
+        });
+        let tracks = vec![
+            super::TrackControl::default(),
+            super::TrackControl::default(),
+        ];
+        let out = dir.join("lut-overlay.mp4");
+        let rendered = super::render_mp4(
+            &[base, over],
+            &media,
+            640,
+            360,
+            25.0,
+            2,
+            1,
+            &tracks,
+            1.0,
+            super::RenderProfile::Fast,
+            false,
+            &out,
+            Arc::new(Mutex::new(None)),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(|_| {}),
+        );
+        assert!(rendered.is_ok(), "render failed: {rendered:?}");
+        let frame = super::decode_frame(&out, 0.5).unwrap();
+        let i = (180 * 640 + 320) * 4;
+        let (r, g, b) = (frame[i] as i32, frame[i + 1] as i32, frame[i + 2] as i32);
+        assert!(
+            (165..=220).contains(&r) && (40..=95).contains(&g) && (40..=95).contains(&b),
+            "overlay half-strength LUT should mix gray with red: r={r} g={g} b={b}"
         );
     }
 
@@ -6350,7 +6573,12 @@ pub fn render_mp4(
             clip.lift[0], clip.lift[1], clip.lift[2], clip.gamma[0], clip.gamma[1], clip.gamma[2], clip.gain[0], clip.gain[1], clip.gain[2]
         );
         let curves = color_curves_filter(clip);
-        let lut = clip_lut_filter(clip);
+        let lut = clip_lut_chain(
+            clip,
+            &format!("eb{segment_id}o"),
+            &format!("eb{segment_id}l"),
+            &format!("eb{segment_id}m"),
+        );
         let effect_filter = clip.effect.ffmpeg_filter(clip.effect_intensity);
         let title_filter = if clip.title.trim().is_empty() {
             String::new()
@@ -6555,7 +6783,12 @@ pub fn render_mp4(
                     clip.lift[0], clip.lift[1], clip.lift[2], clip.gamma[0], clip.gamma[1], clip.gamma[2], clip.gain[0], clip.gain[1], clip.gain[2]
                 );
                 let curves = color_curves_filter(clip);
-                let lut = clip_lut_filter(clip);
+                let lut = clip_lut_chain(
+                    clip,
+                    &format!("ov{seg}o"),
+                    &format!("ov{seg}l"),
+                    &format!("ov{seg}m"),
+                );
                 let rotation = if has_transform {
                     transform_block(
                         width,
