@@ -5197,7 +5197,7 @@ mod tests {
             path: "/nonexistent/nope.cube".to_string(),
             title: String::new(),
             size: 2,
-            interp: LutInterp::Trilinear,
+            interp: super::LutInterp::Trilinear,
         });
         assert_eq!(super::clip_lut_filter(&clip), "");
         let dir = std::env::temp_dir().join(format!("nexora-lut-filter-{}", std::process::id()));
@@ -5212,13 +5212,12 @@ mod tests {
             path: cube.to_string_lossy().into_owned(),
             title: "tiny".to_string(),
             size: 2,
-            interp: LutInterp::Trilinear,
+            interp: super::LutInterp::Trilinear,
         };
         clip.lut = Some(lut.clone());
         let filter = super::clip_lut_filter(&clip);
         assert!(
-            filter.starts_with(",lut3d=file='")
-                && filter.ends_with("tiny.cube':interp=trilinear"),
+            filter.starts_with(",lut3d=file='") && filter.ends_with("tiny.cube':interp=trilinear"),
             "{filter}"
         );
         // Round-trip через JSON; легаси без поля — None.
@@ -5290,7 +5289,7 @@ mod tests {
             path: cube.to_string_lossy().into_owned(),
             title: "all red".to_string(),
             size: 2,
-            interp: LutInterp::Tetrahedral,
+            interp: super::LutInterp::Tetrahedral,
         });
         let tracks = vec![
             super::TrackControl::default(),
