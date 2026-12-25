@@ -4086,9 +4086,13 @@ mod tests {
             offset: 0.0,
             duration: 1.0,
         });
-        let frame =
-            super::compose_preview_frame(&[make_layer(&red, &clip_a, 1.0), layer_b], 640, 360, false)
-                .unwrap();
+        let frame = super::compose_preview_frame(
+            &[make_layer(&red, &clip_a, 1.0), layer_b],
+            640,
+            360,
+            false,
+        )
+        .unwrap();
         let (r, g, b, _) = pixel(&frame, 320, 180);
         assert!(
             r > 80 && b > 80 && g < 70,
@@ -4102,9 +4106,13 @@ mod tests {
             offset: 0.0,
             duration: 1.0,
         });
-        let frame =
-            super::compose_preview_frame(&[make_layer(&red, &clip_a, 1.0), layer_b], 640, 360, false)
-                .unwrap();
+        let frame = super::compose_preview_frame(
+            &[make_layer(&red, &clip_a, 1.0), layer_b],
+            640,
+            360,
+            false,
+        )
+        .unwrap();
         let (lr, lg, lb, _) = pixel(&frame, 100, 180);
         let (rr, rg, rb, _) = pixel(&frame, 540, 180);
         assert!(
@@ -6278,9 +6286,7 @@ pub fn vaapi_usable() -> bool {
         let Some(device) = first_vaapi_render_node() else {
             return false;
         };
-        ffmpeg_supports_h264_vaapi()
-            && probe_vaapi_encode(&device)
-            && probe_vaapi_decode(&device)
+        ffmpeg_supports_h264_vaapi() && probe_vaapi_encode(&device) && probe_vaapi_decode(&device)
     })
 }
 
