@@ -174,14 +174,23 @@ impl KadrixApp {
             .cloned();
         if let Some(asset) = asset {
             ui.label(egui::RichText::new(asset.name()).strong());
-            ui.label(format!("{} {:.2} {}", self.t("insp.source_duration_label"), asset.duration, self.t("tl.seconds_suffix")));
+            ui.label(format!(
+                "{} {:.2} {}",
+                self.t("insp.source_duration_label"),
+                asset.duration,
+                self.t("tl.seconds_suffix")
+            ));
             if asset.has_video {
                 ui.separator();
                 ui.label(egui::RichText::new(self.t("insp.proxy_title")).strong());
                 let proxy_path = media::proxy_path(&asset.path);
                 let proxy_exists = proxy_path.is_file();
                 ui.label(if proxy_exists {
-                    format!("{} {}", self.t("insp.proxy_ready_label"), proxy_path.display())
+                    format!(
+                        "{} {}",
+                        self.t("insp.proxy_ready_label"),
+                        proxy_path.display()
+                    )
                 } else {
                     self.t("insp.proxy_none").to_string()
                 });
@@ -202,15 +211,18 @@ impl KadrixApp {
                         .lock()
                         .map(|progress| *progress)
                         .unwrap_or(0.0);
-                    ui.label(format!("{} {:.0}%", self.t("insp.proxy_generating_label"), fraction * 100.0));
+                    ui.label(format!(
+                        "{} {:.0}%",
+                        self.t("insp.proxy_generating_label"),
+                        fraction * 100.0
+                    ));
                     ui.add(
                         egui::ProgressBar::new(fraction.clamp(0.0, 1.0) as f32)
                             .desired_width(180.0),
                     );
                     if ui.button(self.t("insp.proxy_cancel")).clicked() {
                         self.proxy_cancel.store(true, Ordering::Release);
-                        self.status =
-                            self.t("insp.proxy_cancel_status").into();
+                        self.status = self.t("insp.proxy_cancel_status").into();
                     }
                 } else if ui
                     .button(if proxy_exists {
@@ -260,8 +272,18 @@ impl KadrixApp {
                 Err(error) => self.status = error,
             }
         }
-        ui.label(format!("{} {:.2} {}", self.t("insp.position_label"), self.clips[index].start, self.t("tl.seconds_suffix")));
-        ui.label(format!("{} {:.2} {}", self.t("insp.length_label"), self.clips[index].duration, self.t("tl.seconds_suffix")));
+        ui.label(format!(
+            "{} {:.2} {}",
+            self.t("insp.position_label"),
+            self.clips[index].start,
+            self.t("tl.seconds_suffix")
+        ));
+        ui.label(format!(
+            "{} {:.2} {}",
+            self.t("insp.length_label"),
+            self.clips[index].duration,
+            self.t("tl.seconds_suffix")
+        ));
         let mut speed = self.clips[index].speed as f32;
         if ui
             .add_enabled(
@@ -301,11 +323,9 @@ impl KadrixApp {
         }
         if self.clips[index].title.trim().is_empty() {
             ui.label(
-                egui::RichText::new(
-                    self.t("insp.title_hint"),
-                )
-                .size(12.0)
-                .color(theme::TEXT_SECONDARY),
+                egui::RichText::new(self.t("insp.title_hint"))
+                    .size(12.0)
+                    .color(theme::TEXT_SECONDARY),
             );
         } else {
             self.draw_text_style_controls(index, ui, clip_locked);
