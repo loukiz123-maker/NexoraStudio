@@ -444,7 +444,6 @@ impl ShortcutCommand {
     }
 }
 
-
 pub fn command(id: &str) -> Option<&'static ShortcutCommand> {
     SHORTCUT_COMMANDS.iter().find(|command| command.id == id)
 }
