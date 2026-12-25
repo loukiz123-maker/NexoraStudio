@@ -8,6 +8,7 @@ use egui_phosphor::regular as icons;
 
 impl KadrixApp {
     pub(crate) fn draw_viewer_panel_ui(&mut self, ui: &mut egui::Ui) {
+        let lang = self.lang();
         let source_media = self
             .selected_media
             .and_then(|id| self.media.iter().find(|asset| asset.id == id))
@@ -16,9 +17,9 @@ impl KadrixApp {
             if ui
                 .selectable_label(
                     self.active_preview == PreviewTarget::Timeline,
-                    format!("{} Монтаж", icons::FILM_STRIP),
+                    format!("{} {}", icons::FILM_STRIP, self.t("vw.tab_timeline")),
                 )
-                .on_hover_text("Показать смонтированный таймлайн")
+                .on_hover_text(self.t("vw.monitor_timeline_hover"))
                 .clicked()
                 && self.active_preview != PreviewTarget::Timeline
             {
@@ -31,9 +32,9 @@ impl KadrixApp {
             if ui
                 .selectable_label(
                     self.active_preview == PreviewTarget::Source,
-                    format!("{} Источник", icons::FOLDER_OPEN),
+                    format!("{} {}", icons::FOLDER_OPEN, self.t("vw.tab_source")),
                 )
-                .on_hover_text("Показать выбранный исходник с его In/Out")
+                .on_hover_text(self.t("vw.monitor_source_hover"))
                 .clicked()
                 && self.active_preview != PreviewTarget::Source
             {
@@ -51,20 +52,20 @@ impl KadrixApp {
                 }
             }
             ui.separator();
-            ui.label("Качество:");
+            ui.label(self.t("vw.quality_label"));
             let quality_label = match self.editor_settings.preview_quality.as_str() {
-                "full" => "Полное",
+                "full" => self.t("vw.quality_full"),
                 "half" => "1/2",
                 "quarter" => "1/4",
-                _ => "Авто",
+                _ => self.t("vw.quality_auto"),
             };
             let mut quality_changed = false;
             egui::ComboBox::from_id_salt("preview-quality")
                 .selected_text(quality_label)
                 .show_ui(ui, |ui| {
                     for (value, label) in [
-                        ("auto", "Авто"),
-                        ("full", "Полное"),
+                        ("auto", self.t("vw.quality_auto")),
+                        ("full", self.t("vw.quality_full")),
                         ("half", "1/2"),
                         ("quarter", "1/4"),
                     ] {
@@ -101,9 +102,9 @@ impl KadrixApp {
                     if ui
                         .add_sized([34.0, 28.0], egui::Button::new(play_button))
                         .on_hover_text(if self.source_playing {
-                            "Остановить предпросмотр источника"
+                            self.t("vw.source_stop_hover")
                         } else {
-                            "Воспроизвести источник"
+                            self.t("vw.source_play_hover")
                         })
                         .clicked()
                     {
@@ -126,7 +127,7 @@ impl KadrixApp {
                                 Color32::TRANSPARENT
                             }),
                         )
-                        .on_hover_text("Зацикленное воспроизведение источника (In–Out)");
+                        .on_hover_text(self.t("vw.source_loop_hover"));
                     if source_loop_button.clicked() {
                         self.loop_source = !self.loop_source;
                     }
@@ -179,21 +180,21 @@ impl KadrixApp {
                                 }
                             }
                             None => {
-                                self.status = "Неверный формат времени источника.".into();
+                                self.status = self.t("vw.source_bad_time").into();
                             }
                         }
                     }
                     ui.label(format!("/ {}", format_duration(asset.duration)));
                     if ui
                         .small_button("In")
-                        .on_hover_text("Установить начало выделения на текущем кадре")
+                        .on_hover_text(self.t("vw.set_in_hover"))
                         .clicked()
                     {
                         self.source_in = self.source_playhead;
                     }
                     if ui
                         .small_button("Out")
-                        .on_hover_text("Установить конец выделения на текущем кадре")
+                        .on_hover_text(self.t("vw.set_out_hover"))
                         .clicked()
                     {
                         self.source_out = self
@@ -202,16 +203,16 @@ impl KadrixApp {
                             .min(asset.duration);
                     }
                     if ui
-                        .small_button("Сброс In/Out")
-                        .on_hover_text("Выбрать весь источник")
+                        .small_button(self.t("vw.reset_inout"))
+                        .on_hover_text(self.t("vw.reset_inout_hover"))
                         .clicked()
                     {
                         self.source_in = 0.0;
                         self.source_out = asset.duration;
                     }
                     if ui
-                        .small_button("+ Вставить")
-                        .on_hover_text("Вставить выбранный диапазон на таймлайн")
+                        .small_button(self.t("vw.insert_range"))
+                        .on_hover_text(self.t("vw.insert_range_hover"))
                         .clicked()
                     {
                         self.add_media_to_timeline(
@@ -225,13 +226,13 @@ impl KadrixApp {
                         );
                     }
                 } else {
-                    ui.label("Выберите файл в медиатеке для просмотра.");
+                    ui.label(self.t("vw.select_file_hint"));
                 }
             } else {
                 ui.separator();
                 ui.label(
                     egui::RichText::new(format!(
-                        "Курсор монтажа: {}",
+                        "{} {}", self.t("vw.cursor_label"),
                         format_timecode(self.playhead, self.fps)
                     ))
                     .color(Color32::from_gray(170)),
@@ -267,13 +268,13 @@ impl KadrixApp {
         });
         let timeline_has_video = self.clips.iter().any(|clip| clip.track < self.video_tracks);
         let timeline_hint = if active_video_online {
-            "Загрузка кадра монтажа…"
+            self.t("vw.hint_loading_timeline")
         } else if !active_video_clips.is_empty()
             && active_video_clips
                 .iter()
                 .any(|clip| self.media.iter().all(|asset| asset.id != clip.media_id))
         {
-            "Исходник клипа не найден в проекте — перепривяжите медиа"
+            self.t("vw.hint_source_missing")
         } else if !active_video_clips.is_empty()
             && active_video_clips.iter().any(|clip| {
                 self.media
@@ -282,7 +283,7 @@ impl KadrixApp {
                     .is_some_and(|asset| !asset.path.is_file())
             })
         {
-            "Файл исходника недоступен — перепривяжите медиа или проверьте диск"
+            self.t("vw.hint_file_unavailable")
         } else if !active_video_clips.is_empty()
             && active_video_clips.iter().all(|clip| {
                 self.media
@@ -291,17 +292,17 @@ impl KadrixApp {
                     .is_some_and(|asset| !asset.has_video)
             })
         {
-            "В активном клипе нет видеодорожки"
+            self.t("vw.hint_no_video_track")
         } else if !active_video_clips.is_empty() {
-            "Видеоклип выбран; ожидание кадра или ошибка декодирования"
+            self.t("vw.hint_waiting_frame")
         } else if active_video_hidden {
-            "Видеоклип под курсором есть, но его дорожка скрыта или не в соло — включите глаз в заголовке дорожки"
+            self.t("vw.hint_hidden_track")
         } else if active_audio {
-            "На этой позиции есть аудио, но нет видеоклипа"
+            self.t("vw.hint_audio_only")
         } else if timeline_has_video {
-            "Пустой участок (gap): на этой позиции нет видеоклипа"
+            self.t("vw.hint_gap")
         } else {
-            "Добавьте видеоклип на таймлайн"
+            self.t("vw.hint_add_video")
         };
         let source_hint: String = self
             .source_preview_error
@@ -311,13 +312,13 @@ impl KadrixApp {
                     .as_ref()
                     .is_some_and(|asset| !asset.path.is_file())
                 {
-                    "Файл источника недоступен — перепривяжите медиа"
+                    self.t("vw.hint_source_unavailable")
                 } else if source_media.as_ref().is_some_and(|asset| !asset.has_video) {
-                    "Выбран аудиофайл — у него нет видеокадра"
+                    self.t("vw.hint_source_audio")
                 } else if source_media.is_some() {
-                    "Загрузка кадра источника…"
+                    self.t("vw.hint_source_loading")
                 } else {
-                    "Выберите видео в медиатеке слева"
+                    self.t("vw.hint_select_video")
                 }
             })
             .to_owned();
@@ -354,7 +355,7 @@ impl KadrixApp {
             && active_video_online
             && !fade_explains_black
         {
-            Some(("Чёрный кадр при активных видеоклипах под курсором: проверьте позицию курсора и доступность исходников (ошибки FFmpeg — в статус-строке)", 12))
+            Some((self.t("vw.black_frame_overlay"), 12))
         } else {
             None
         };
@@ -363,12 +364,12 @@ impl KadrixApp {
             .map(|asset| asset.duration)
             .unwrap_or(0.0);
         let source_title = format!(
-            "Источник · {} / {}",
+            "{} · {} / {}", self.t("vw.source_title_label"),
             format_duration(self.source_playhead),
             format_duration(source_total)
         );
         let program_title = format!(
-            "Монтаж · {} / {}",
+            "{} · {} / {}", self.t("vw.program_title_label"),
             format_timecode(self.playhead, self.fps),
             format_timecode(self.timeline_duration(), self.fps)
         );
@@ -432,7 +433,7 @@ impl KadrixApp {
                     "{} · {} {}",
                     self.project_name,
                     self.clips.len(),
-                    clips_word(self.clips.len() as u64)
+                    i18n::plural(lang, self.clips.len() as u64, ("клип", "клипа", "клипов"), "clip", "clips")
                 ))
                 .strong(),
             );
@@ -441,14 +442,14 @@ impl KadrixApp {
                 ui.add_sized([width, 34.0], egui::Button::new(label))
                     .on_hover_text(hint)
             };
-            if transport(ui, icons::SKIP_BACK, "Перейти в начало", 42.0).clicked() {
+            if transport(ui, icons::SKIP_BACK, self.t("vw.go_start_hover"), 42.0).clicked() {
                 self.stop_playback();
                 self.playhead = 0.0;
                 self.timeline_offset = 0.0;
                 self.project_dirty = true;
                 self.seek_timeline();
             }
-            if transport(ui, "−1 кадр", "На один кадр назад", 62.0).clicked() {
+            if transport(ui, self.t("tl.one_frame_back"), self.t("vw.frame_back_hover"), 62.0).clicked() {
                 self.stop_playback();
                 self.playhead = (self.playhead - 1.0 / self.fps).max(0.0);
                 self.project_dirty = true;
@@ -463,9 +464,9 @@ impl KadrixApp {
                 ui,
                 play_label,
                 if self.playing {
-                    "Пауза монтажа"
+                    self.t("vw.pause_timeline_hover")
                 } else {
-                    "Воспроизвести монтаж"
+                    self.t("vw.play_timeline_hover")
                 },
                 42.0,
             )
@@ -473,13 +474,13 @@ impl KadrixApp {
             {
                 self.toggle_playback();
             }
-            if transport(ui, "+1 кадр", "На один кадр вперёд", 62.0).clicked() {
+            if transport(ui, self.t("tl.one_frame_fwd"), self.t("vw.frame_fwd_hover"), 62.0).clicked() {
                 self.stop_playback();
                 self.playhead += 1.0 / self.fps;
                 self.project_dirty = true;
                 self.seek_timeline();
             }
-            if transport(ui, icons::SKIP_FORWARD, "Перейти в конец таймлайна", 42.0).clicked()
+            if transport(ui, icons::SKIP_FORWARD, self.t("vw.go_end_hover"), 42.0).clicked()
             {
                 self.stop_playback();
                 self.playhead = self.timeline_duration();
@@ -495,7 +496,7 @@ impl KadrixApp {
                         Color32::TRANSPARENT
                     }),
                 )
-                .on_hover_text("Зацикленное воспроизведение монтажа");
+                .on_hover_text(self.t("vw.loop_timeline_hover"));
             if loop_button.clicked() {
                 self.loop_playback = !self.loop_playback;
             }
@@ -522,7 +523,7 @@ impl KadrixApp {
                         self.seek_timeline();
                     }
                     None => {
-                        self.status = "Время: HH:MM:SS:FF, кадры числом или +N/-N кадров.".into();
+                        self.status = self.t("vw.bad_timecode_status").into();
                     }
                 }
             }
@@ -534,7 +535,7 @@ impl KadrixApp {
                 .monospace()
                 .strong(),
             )
-            .on_hover_text("Длительность монтажа");
+            .on_hover_text(self.t("vw.duration_hover"));
         });
     }
 
@@ -561,8 +562,8 @@ impl KadrixApp {
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
-                    .selectable_label(self.editor_settings.show_safe_zones, "Зоны")
-                    .on_hover_text("Безопасные зоны кадра: действие 95% / текст 90% и центр")
+                    .selectable_label(self.editor_settings.show_safe_zones, self.t("vw.safe_zones"))
+                    .on_hover_text(self.t("vw.safe_zones_hover"))
                     .clicked()
                 {
                     self.editor_settings.show_safe_zones = !self.editor_settings.show_safe_zones;
@@ -571,7 +572,7 @@ impl KadrixApp {
                 if self.viewer_zoom[slot] > 1.0 {
                     let reset = ui
                         .small_button("100%")
-                        .on_hover_text("Сбросить масштаб вьювера");
+                        .on_hover_text(self.t("vw.zoom_reset_hover"));
                     if reset.clicked() {
                         self.viewer_zoom[slot] = 1.0;
                         self.viewer_pan[slot] = Vec2::ZERO;

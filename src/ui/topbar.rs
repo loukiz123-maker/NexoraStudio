@@ -26,22 +26,22 @@ impl KadrixApp {
                             .strong()
                             .color(theme::TEXT_PRIMARY),
                     )
-                    .on_hover_text("NexoraStudio · монтажный редактор");
+                    .on_hover_text(self.t("top.app_tagline"));
                     ui.separator();
                     if ui
-                        .button(egui::RichText::new("Команды (Ctrl+K)").size(13.5))
+                        .button(egui::RichText::new(self.t("top.commands")).size(13.5))
                         .clicked()
                     {
                         self.open_command_palette();
                     }
                     ui.separator();
                     ui.menu_button(
-                        egui::RichText::new(format!("{}  Файл", icons::FILE))
+                        egui::RichText::new(format!("{}  {}", icons::FILE, self.t("top.menu_file")))
                             .size(13.5)
                             .strong()
                             .color(theme::TEXT_PRIMARY),
                         |ui| {
-                            if ui.button(format!("{}  Проекты…", icons::FOLDER)).clicked()
+                            if ui.button(format!("{}  {}", icons::FOLDER, self.t("top.projects"))).clicked()
                             {
                                 self.return_to_projects(ctx);
                                 ui.close_menu();
@@ -50,29 +50,30 @@ impl KadrixApp {
                                 "{} · {}",
                                 self.project_name,
                                 if self.saving_project {
-                                    "Сохранение…"
+                                    self.t("top.saving")
                                 } else if self.project_dirty {
-                                    "Изменено"
+                                    self.t("top.modified")
                                 } else {
-                                    "Сохранено"
+                                    self.t("top.saved")
                                 }
                             ));
                             ui.separator();
                             if ui
-                                .button(format!("{}  Импортировать медиа…", icons::FOLDER_PLUS))
+                                .button(format!("{}  {}", icons::FOLDER_PLUS, self.t("top.import_media")))
                                 .clicked()
                             {
                                 self.choose_media();
                                 ui.close_menu();
                             }
-                            if ui.button("Открыть проект…").clicked() {
+                            if ui.button(self.t("top.open_project")).clicked() {
                                 self.open_project();
                                 ui.close_menu();
                             }
                             if ui
                                 .button(format!(
-                                    "{}  Сохранить проект · Ctrl+S",
-                                    icons::FLOPPY_DISK
+                                    "{}  {}",
+                                    icons::FLOPPY_DISK,
+                                    self.t("top.save_project")
                                 ))
                                 .clicked()
                             {
@@ -86,12 +87,12 @@ impl KadrixApp {
                                         && !self.exporting
                                         && !self.export_choosing
                                         && self.pending_export_path.is_none(),
-                                    egui::Button::new(format!("{}  Экспорт MP4…", icons::EXPORT)),
+                                    egui::Button::new(format!("{}  {}", icons::EXPORT, self.t("top.export_mp4"))),
                                 )
                                 .on_hover_text(if can_export {
-                                    "Экспортировать проект в MP4"
+                                    self.t("top.export_hover_ok")
                                 } else {
-                                    "Добавьте доступный видеоклип на таймлайн"
+                                    self.t("vw.hint_add_video")
                                 });
                             if export.clicked() {
                                 self.choose_export();
@@ -99,49 +100,48 @@ impl KadrixApp {
                             }
                             if self.exporting {
                                 ui.separator();
-                                if ui.button("Отменить экспорт").clicked() {
+                                if ui.button(self.t("export.cancel")).clicked() {
                                     self.export_cancel.store(true, Ordering::Release);
                                     self.status =
-                                        "Останавливаем экспорт и удаляем только временный файл…"
-                                            .into();
+                                        self.t("export.cancel_status").into();
                                     ui.close_menu();
                                 }
                             }
                         },
                     );
                     ui.menu_button(
-                        egui::RichText::new(format!("{}  Правка", icons::ARROW_COUNTER_CLOCKWISE))
+                        egui::RichText::new(format!("{}  {}", icons::ARROW_COUNTER_CLOCKWISE, self.t("top.menu_edit")))
                             .size(13.5)
                             .strong()
                             .color(theme::TEXT_PRIMARY),
                         |ui| {
-                            if ui.button("Отменить · Ctrl+Z").clicked() {
+                            if ui.button(self.t("top.undo")).clicked() {
                                 self.undo();
                                 ui.close_menu();
                             }
-                            if ui.button("Повторить · Ctrl+Shift+Z").clicked() {
+                            if ui.button(self.t("top.redo")).clicked() {
                                 self.redo();
                                 ui.close_menu();
                             }
                         },
                     );
                     ui.menu_button(
-                        egui::RichText::new(format!("{}  Монтаж", icons::SCISSORS))
+                        egui::RichText::new(format!("{}  {}", icons::SCISSORS, self.t("top.menu_montage")))
                             .size(13.5)
                             .strong()
                             .color(theme::TEXT_PRIMARY),
                         |ui| {
-                            ui.menu_button("Инструменты таймлайна", |ui| {
-                                if ui.button("Разрезать выбранный клип · S").clicked()
+                            ui.menu_button(self.t("top.timeline_tools"), |ui| {
+                                if ui.button(self.t("top.split_clip")).clicked()
                                 {
                                     self.split_selected();
                                     ui.close_menu();
                                 }
-                                if ui.button("Удалить клип · Delete").clicked() {
+                                if ui.button(self.t("top.delete_clip")).clicked() {
                                     self.delete_selected();
                                     ui.close_menu();
                                 }
-                                if ui.button("Удалить со сдвигом · Shift+Delete").clicked()
+                                if ui.button(self.t("top.ripple_delete_clip")).clicked()
                                 {
                                     self.ripple_delete_selected();
                                     ui.close_menu();
@@ -149,16 +149,16 @@ impl KadrixApp {
                                 ui.separator();
                                 if ui
                                     .button(if self.snapping {
-                                        format!("{} Привязка включена · N", icons::CHECK)
+                                        format!("{} {}", icons::CHECK, self.t("top.snap_on"))
                                     } else {
-                                        "Привязка выключена · N".to_string()
+                                        self.t("top.snap_off").to_string()
                                     })
                                     .clicked()
                                 {
                                     self.snapping = !self.snapping;
                                     ui.close_menu();
                                 }
-                                if ui.button("Вписать таймлайн · Shift+Z").clicked()
+                                if ui.button(self.t("top.fit_timeline")).clicked()
                                 {
                                     self.timeline_offset = 0.0;
                                     let duration = self.timeline_duration().max(1.0);
@@ -166,7 +166,7 @@ impl KadrixApp {
                                     ui.close_menu();
                                 }
                             });
-                            ui.menu_button("Воспроизведение", |ui| {
+                            ui.menu_button(self.t("top.playback_menu"), |ui| {
                                 let is_playing = if self.active_preview == PreviewTarget::Source {
                                     self.source_playing
                                 } else {
@@ -174,9 +174,9 @@ impl KadrixApp {
                                 };
                                 if ui
                                     .button(if is_playing {
-                                        "Пауза · Space"
+                                        self.t("top.pause")
                                     } else {
-                                        "Воспроизвести · Space"
+                                        self.t("top.play")
                                     })
                                     .clicked()
                                 {
@@ -184,7 +184,7 @@ impl KadrixApp {
                                     ui.close_menu();
                                 }
                                 if ui
-                                    .button(format!("{} На кадр назад", icons::ARROW_LEFT))
+                                    .button(format!("{} {}", icons::ARROW_LEFT, self.t("top.frame_back")))
                                     .clicked()
                                 {
                                     self.stop_playback();
@@ -194,7 +194,7 @@ impl KadrixApp {
                                     ui.close_menu();
                                 }
                                 if ui
-                                    .button(format!("{} На кадр вперёд", icons::ARROW_RIGHT))
+                                    .button(format!("{} {}", icons::ARROW_RIGHT, self.t("top.frame_fwd")))
                                     .clicked()
                                 {
                                     self.stop_playback();
@@ -206,7 +206,7 @@ impl KadrixApp {
                         },
                     );
                     ui.menu_button(
-                        egui::RichText::new(format!("{}  Вид", icons::SIDEBAR))
+                        egui::RichText::new(format!("{}  {}", icons::SIDEBAR, self.t("top.menu_view")))
                             .size(13.5)
                             .strong()
                             .color(theme::TEXT_PRIMARY),
@@ -219,9 +219,9 @@ impl KadrixApp {
                             if ui
                                 .add_enabled(
                                     self.workspace != Workspace::Montage,
-                                    egui::Checkbox::new(&mut media_visible, "Медиатека"),
+                                    egui::Checkbox::new(&mut media_visible, self.t("top.media_pool")),
                                 )
-                                .on_hover_text("На странице «Монтаж» медиатека всегда видна")
+                                .on_hover_text(self.t("top.media_pool_montage_hover"))
                                 .changed()
                             {
                                 let state = self.dock_state.get_or_insert_with(|| {
@@ -238,7 +238,7 @@ impl KadrixApp {
                                 self.dock_state.as_ref().is_some_and(|state| {
                                     state.find_tab(&EditorDockTab::Inspector).is_some()
                                 });
-                            if ui.checkbox(&mut inspector_visible, "Инспектор").changed() {
+                            if ui.checkbox(&mut inspector_visible, self.t("insp.ws_inspector")).changed() {
                                 let state = self.dock_state.get_or_insert_with(|| {
                                     default_editor_dock_state(
                                         &self.editor_settings,
@@ -253,10 +253,11 @@ impl KadrixApp {
                                 self.editor_settings.show_inspector = inspector_visible;
                                 changed = true;
                             }
+                            let single_monitor_label = self.t("top.single_monitor");
                             changed |= ui
                                 .checkbox(
                                     &mut self.editor_settings.single_viewer,
-                                    "Один монитор: Источник / Монтаж",
+                                    single_monitor_label,
                                 )
                                 .changed();
                             if changed {
@@ -264,8 +265,8 @@ impl KadrixApp {
                             }
                             ui.separator();
                             if ui
-                                .button("Сбросить расположение панелей")
-                                .on_hover_text("Вернуть медиатеку, монитор, таймлайн и инспектор к исходным размерам")
+                                .button(self.t("top.reset_panels"))
+                                .on_hover_text(self.t("top.reset_panels_hover"))
                                 .clicked()
                             {
                                 self.reset_editor_layout(ui.ctx().screen_rect().size());
@@ -279,16 +280,16 @@ impl KadrixApp {
                             .strong()
                             .color(theme::TEXT_PRIMARY),
                         |ui| {
-                            if ui.button("Горячие клавиши…").clicked() {
+                            if ui.button(self.t("top.hotkeys")).clicked() {
                                 self.settings_window_open = true;
                                 ui.close_menu();
                             }
-                            if ui.button("Рабочее пространство и масштаб…").clicked()
+                            if ui.button(self.t("top.workspace_scale")).clicked()
                             {
                                 self.settings_window_open = true;
                                 ui.close_menu();
                             }
-                            if ui.button("Сбросить компоновку NexoraStudio").clicked()
+                            if ui.button(self.t("top.reset_layout_nx")).clicked() {
                             {
                                 self.reset_editor_layout(ui.ctx().screen_rect().size());
                                 ui.close_menu();
@@ -296,17 +297,23 @@ impl KadrixApp {
                         },
                     );
                     ui.menu_button(
-                        egui::RichText::new(format!("{}  Справка", icons::INFO))
+                        egui::RichText::new(format!("{}  {}", icons::INFO, self.t("top.menu_help")))
                             .size(13.5)
                             .strong()
                             .color(theme::TEXT_PRIMARY),
                         |ui| {
-                            ui.label("NexoraStudio · монтажный редактор");
-                            ui.label("Горячие клавиши настраиваются в окне настроек.");
+                            ui.label(self.t("top.app_tagline"));
+                            ui.label(self.t("top.help_hotkeys_note"));
                         },
                     );
                     ui.separator();
-                    for (workspace, icon, label) in Workspace::ALL {
+                    for (workspace, icon, _) in Workspace::ALL {
+                        let label = match workspace {
+                            Workspace::Montage => self.t("vw.tab_timeline"),
+                            Workspace::Color => self.t("top.ws_color_tab"),
+                            Workspace::Sound => self.t("top.ws_sound_tab"),
+                            Workspace::Export => self.t("insp.ws_export"),
+                        };
                         let selected = self.workspace == workspace;
                         let button = egui::Button::new(format!("{icon}  {label}"))
                             .fill(if selected {
@@ -316,12 +323,10 @@ impl KadrixApp {
                             })
                             .min_size(Vec2::new(0.0, 32.0));
                         let hint = match workspace {
-                            Workspace::Montage => {
-                                "Страница «Монтаж»: медиатека, монитор и таймлайн"
-                            }
-                            Workspace::Color => "Страница «Цвет»: цветокоррекция клипа",
-                            Workspace::Sound => "Страница «Звук»: микшер дорожек",
-                            Workspace::Export => "Страница «Экспорт»: рендер видео",
+                            Workspace::Montage => self.t("top.ws_montage_hint"),
+                            Workspace::Color => self.t("top.ws_color_hint"),
+                            Workspace::Sound => self.t("top.ws_sound_hint"),
+                            Workspace::Export => self.t("top.ws_export_hint"),
                         };
                         if ui.add(button).on_hover_text(hint).clicked() {
                             self.set_workspace(workspace);
@@ -338,7 +343,7 @@ impl KadrixApp {
                             .size(13.5)
                             .color(theme::TEXT_SECONDARY),
                     )
-                    .on_hover_text("Текущий проект");
+                    .on_hover_text(self.t("top.current_project_hover"));
                 });
             });
     }
