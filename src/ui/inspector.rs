@@ -1371,30 +1371,40 @@ impl KadrixApp {
             .strong(),
         );
         ui.label(
-            egui::RichText::new(
-                self.t("col.intro"),
-            )
-            .size(12.0)
-            .color(theme::TEXT_SECONDARY),
+            egui::RichText::new(self.t("col.intro"))
+                .size(12.0)
+                .color(theme::TEXT_SECONDARY),
         );
         ui.add_space(6.0);
-        draw_frame_scopes(ui, self.timeline_rgba.as_deref(), &mut self.waveform_parade, self.lang());
+        let lang = self.lang();
+        draw_frame_scopes(
+            ui,
+            self.timeline_rgba.as_deref(),
+            &mut self.waveform_parade,
+            lang,
+        );
         ui.add_space(6.0);
         egui::CollapsingHeader::new(egui::RichText::new(self.t("col.curves")).strong())
             .default_open(true)
             .show(ui, |ui| {
                 ui.label(
-                    egui::RichText::new(
-                        self.t("col.curves_hint"),
-                    )
-                    .size(12.0)
-                    .color(theme::TEXT_SECONDARY),
+                    egui::RichText::new(self.t("col.curves_hint"))
+                        .size(12.0)
+                        .color(theme::TEXT_SECONDARY),
                 );
                 for (name, which, color) in [
                     (self.t("col.curve_master"), 0u8, Color32::WHITE),
                     (self.t("col.curve_red"), 1u8, Color32::from_rgb(255, 90, 90)),
-                    (self.t("col.curve_green"), 2u8, Color32::from_rgb(110, 220, 120)),
-                    (self.t("col.curve_blue"), 3u8, Color32::from_rgb(100, 140, 255)),
+                    (
+                        self.t("col.curve_green"),
+                        2u8,
+                        Color32::from_rgb(110, 220, 120),
+                    ),
+                    (
+                        self.t("col.curve_blue"),
+                        3u8,
+                        Color32::from_rgb(100, 140, 255),
+                    ),
                 ] {
                     let mut working = self.clips[index]
                         .curves
@@ -1446,11 +1456,9 @@ impl KadrixApp {
             .default_open(true)
             .show(ui, |ui| {
                 ui.label(
-                    egui::RichText::new(
-                        self.t("col.lut_hint"),
-                    )
-                    .size(12.0)
-                    .color(theme::TEXT_SECONDARY),
+                    egui::RichText::new(self.t("col.lut_hint"))
+                        .size(12.0)
+                        .color(theme::TEXT_SECONDARY),
                 );
                 let current_lut = self.clips[index].lut.clone();
                 match &current_lut {
@@ -1493,9 +1501,7 @@ impl KadrixApp {
                             ui,
                             self.t("col.lut_strength"),
                             0.0..=1.0,
-                            |clip| {
-                                clip.lut.as_ref().map(|lut| lut.strength).unwrap_or(1.0)
-                            },
+                            |clip| clip.lut.as_ref().map(|lut| lut.strength).unwrap_or(1.0),
                             |clip, value| {
                                 if let Some(lut) = &mut clip.lut {
                                     lut.strength = value;
@@ -1504,10 +1510,8 @@ impl KadrixApp {
                         );
                         if !std::path::Path::new(&lut.path).is_file() {
                             ui.label(
-                                egui::RichText::new(
-                                    self.t("col.lut_missing"),
-                                )
-                                .color(egui::Color32::from_rgb(230, 170, 60)),
+                                egui::RichText::new(self.t("col.lut_missing"))
+                                    .color(egui::Color32::from_rgb(230, 170, 60)),
                             );
                         }
                         if ui
@@ -1532,7 +1536,9 @@ impl KadrixApp {
                         .pick_file();
                     if let Some(path) = picked {
                         let parsed = std::fs::read_to_string(&path)
-                            .map_err(|error| format!("{} {error}", self.t("col.lut_read_error_label")))
+                            .map_err(|error| {
+                                format!("{} {error}", self.t("col.lut_read_error_label"))
+                            })
                             .and_then(|text| media::parse_cube_lut(&text));
                         match parsed {
                             Ok((size, title)) => {
@@ -1579,39 +1585,35 @@ impl KadrixApp {
                     |clip, v| clip.saturation = v,
                 );
             });
-        egui::CollapsingHeader::new(
-            egui::RichText::new(self.t("col.toning")).strong(),
-        )
-        .default_open(true)
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let mut lift = self.clips[index].lift;
-                if !clip_locked && color_wheel_widget(ui, "Lift", &mut lift) {
-                    self.remember_edit_coalesced();
-                    self.clips[index].lift = lift;
-                    self.seek_timeline();
-                }
-                let mut gamma = self.clips[index].gamma;
-                if !clip_locked && color_wheel_widget(ui, "Gamma", &mut gamma) {
-                    self.remember_edit_coalesced();
-                    self.clips[index].gamma = gamma;
-                    self.seek_timeline();
-                }
-                let mut gain = self.clips[index].gain;
-                if !clip_locked && color_wheel_widget(ui, "Gain", &mut gain) {
-                    self.remember_edit_coalesced();
-                    self.clips[index].gain = gain;
-                    self.seek_timeline();
-                }
+        egui::CollapsingHeader::new(egui::RichText::new(self.t("col.toning")).strong())
+            .default_open(true)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let mut lift = self.clips[index].lift;
+                    if !clip_locked && color_wheel_widget(ui, "Lift", &mut lift) {
+                        self.remember_edit_coalesced();
+                        self.clips[index].lift = lift;
+                        self.seek_timeline();
+                    }
+                    let mut gamma = self.clips[index].gamma;
+                    if !clip_locked && color_wheel_widget(ui, "Gamma", &mut gamma) {
+                        self.remember_edit_coalesced();
+                        self.clips[index].gamma = gamma;
+                        self.seek_timeline();
+                    }
+                    let mut gain = self.clips[index].gain;
+                    if !clip_locked && color_wheel_widget(ui, "Gain", &mut gain) {
+                        self.remember_edit_coalesced();
+                        self.clips[index].gain = gain;
+                        self.seek_timeline();
+                    }
+                });
+                ui.label(
+                    egui::RichText::new(self.t("col.wheel_hint"))
+                        .size(12.0)
+                        .color(theme::TEXT_SECONDARY),
+                );
             });
-            ui.label(
-                egui::RichText::new(
-                    self.t("col.wheel_hint"),
-                )
-                .size(12.0)
-                .color(theme::TEXT_SECONDARY),
-            );
-        });
         egui::CollapsingHeader::new(egui::RichText::new(self.t("col.effect")).strong())
             .default_open(true)
             .show(ui, |ui| {

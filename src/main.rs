@@ -8972,19 +8972,23 @@ fn draw_frame_scopes(
         draw_bars(area, bins, color);
     }
     ui.label(
-        egui::RichText::new(
-            i18n::tr(lang, "col.scope_parade_hint"),
-        )
-        .size(12.0)
-        .color(theme::TEXT_SECONDARY),
+        egui::RichText::new(i18n::tr(lang, "col.scope_parade_hint"))
+            .size(12.0)
+            .color(theme::TEXT_SECONDARY),
     );
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new(i18n::tr(lang, "col.scope_waveform")).strong());
-        if ui.selectable_label(!*waveform_parade, i18n::tr(lang, "col.scope_luma")).clicked() {
+        if ui
+            .selectable_label(!*waveform_parade, i18n::tr(lang, "col.scope_luma"))
+            .clicked()
+        {
             *waveform_parade = false;
         }
-        if ui.selectable_label(*waveform_parade, i18n::tr(lang, "col.scope_parade")).clicked() {
+        if ui
+            .selectable_label(*waveform_parade, i18n::tr(lang, "col.scope_parade"))
+            .clicked()
+        {
             *waveform_parade = true;
         }
     });
@@ -9084,11 +9088,9 @@ fn draw_frame_scopes(
         draw_wave(wave_rect, &bins, WAVEFORM_COLS, (255, 255, 255));
     }
     ui.label(
-        egui::RichText::new(
-            i18n::tr(lang, "col.scope_waveform_hint"),
-        )
-        .size(12.0)
-        .color(theme::TEXT_SECONDARY),
+        egui::RichText::new(i18n::tr(lang, "col.scope_waveform_hint"))
+            .size(12.0)
+            .color(theme::TEXT_SECONDARY),
     );
     ui.add_space(4.0);
     ui.label(egui::RichText::new(i18n::tr(lang, "col.scope_vectorscope")).strong());
@@ -9183,11 +9185,9 @@ fn draw_frame_scopes(
         );
     }
     ui.label(
-        egui::RichText::new(
-            i18n::tr(lang, "col.scope_vectorscope_hint"),
-        )
-        .size(12.0)
-        .color(theme::TEXT_SECONDARY),
+        egui::RichText::new(i18n::tr(lang, "col.scope_vectorscope_hint"))
+            .size(12.0)
+            .color(theme::TEXT_SECONDARY),
     );
 }
 
