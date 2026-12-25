@@ -3957,9 +3957,13 @@ impl KadrixApp {
                     .add_sized(
                         [300.0, 58.0],
                         egui::Button::new(
-                            egui::RichText::new(format!("{} {}", icons::PLUS, self.t("proj.create_new")))
-                                .size(18.0)
-                                .strong(),
+                            egui::RichText::new(format!(
+                                "{} {}",
+                                icons::PLUS,
+                                self.t("proj.create_new")
+                            ))
+                            .size(18.0)
+                            .strong(),
                         )
                         .fill(Color32::from_rgb(42, 113, 96)),
                     )
@@ -4013,8 +4017,16 @@ impl KadrixApp {
                             ProjectSort::Name => name_label,
                         })
                         .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut self.project_sort, ProjectSort::Date, date_label);
-                            ui.selectable_value(&mut self.project_sort, ProjectSort::Name, name_label);
+                            ui.selectable_value(
+                                &mut self.project_sort,
+                                ProjectSort::Date,
+                                date_label,
+                            );
+                            ui.selectable_value(
+                                &mut self.project_sort,
+                                ProjectSort::Name,
+                                name_label,
+                            );
                         });
                     let search_hint = self.t("proj.search_hint");
                     ui.add(
@@ -4083,149 +4095,162 @@ impl KadrixApp {
                                             ui.set_min_width(content_width);
                                             ui.set_max_width(content_width);
                                             ui.vertical(|ui| {
-                                            let cover_height =
-                                                (content_width * 9.0 / 16.0).clamp(120.0, 190.0);
-                                            let (cover, cover_response) = ui.allocate_exact_size(
-                                                Vec2::new(content_width, cover_height),
-                                                Sense::click(),
-                                            );
-                                            ui.painter().rect_filled(
-                                                cover,
-                                                5.0,
-                                                theme::BG_APP,
-                                            );
-                                            if let Some(texture) = &card.thumbnail {
-                                                let image_rect = contain_rect(
-                                                    cover,
-                                                    FRAME_WIDTH as f32 / FRAME_HEIGHT as f32,
-                                                );
-                                                ui.painter().image(
-                                                    texture.id(),
-                                                    image_rect,
-                                                    Rect::from_min_max(
-                                                        Pos2::ZERO,
-                                                        Pos2::new(1.0, 1.0),
-                                                    ),
-                                                    Color32::WHITE,
-                                                );
-                                            } else {
-                                                ui.painter().text(
-                                                    cover.center(),
-                                                    Align2::CENTER_CENTER,
-                                                    "KS",
-                                                    FontId::proportional(32.0),
-                                                    Color32::from_rgb(92, 105, 111),
-                                                );
-                                                ui.painter().text(
-                                                    cover.center() + Vec2::new(0.0, 25.0),
-                                                    Align2::CENTER_CENTER,
-                                                    self.t("proj.no_thumbnail"),
-                                                    FontId::proportional(10.0),
-                                                    Color32::from_gray(155),
-                                                );
-                                            }
-                                            if cover_response.clicked() {
-                                                self.open_project_path(card.path.clone());
-                                            }
-                                            ui.add_space(7.0);
-                                            let title = ui.add_sized(
-                                                [content_width, 24.0],
-                                                egui::Label::new(
-                                                    egui::RichText::new(&card.name)
-                                                        .size(16.0)
-                                                        .strong(),
-                                                )
-                                                .sense(Sense::click()),
-                                            );
-                                            if title.clicked() {
-                                                self.open_project_path(card.path.clone());
-                                            }
-                                            if let Some(problem) = &card.problem {
-                                                let display_problem = if !card.path.exists() {
-                                                    self.t("proj.file_missing")
+                                                let cover_height = (content_width * 9.0 / 16.0)
+                                                    .clamp(120.0, 190.0);
+                                                let (cover, cover_response) = ui
+                                                    .allocate_exact_size(
+                                                        Vec2::new(content_width, cover_height),
+                                                        Sense::click(),
+                                                    );
+                                                ui.painter().rect_filled(cover, 5.0, theme::BG_APP);
+                                                if let Some(texture) = &card.thumbnail {
+                                                    let image_rect = contain_rect(
+                                                        cover,
+                                                        FRAME_WIDTH as f32 / FRAME_HEIGHT as f32,
+                                                    );
+                                                    ui.painter().image(
+                                                        texture.id(),
+                                                        image_rect,
+                                                        Rect::from_min_max(
+                                                            Pos2::ZERO,
+                                                            Pos2::new(1.0, 1.0),
+                                                        ),
+                                                        Color32::WHITE,
+                                                    );
                                                 } else {
-                                                    problem
-                                                };
-                                                let problem_row = ui.add(
+                                                    ui.painter().text(
+                                                        cover.center(),
+                                                        Align2::CENTER_CENTER,
+                                                        "KS",
+                                                        FontId::proportional(32.0),
+                                                        Color32::from_rgb(92, 105, 111),
+                                                    );
+                                                    ui.painter().text(
+                                                        cover.center() + Vec2::new(0.0, 25.0),
+                                                        Align2::CENTER_CENTER,
+                                                        self.t("proj.no_thumbnail"),
+                                                        FontId::proportional(10.0),
+                                                        Color32::from_gray(155),
+                                                    );
+                                                }
+                                                if cover_response.clicked() {
+                                                    self.open_project_path(card.path.clone());
+                                                }
+                                                ui.add_space(7.0);
+                                                let title = ui.add_sized(
+                                                    [content_width, 24.0],
                                                     egui::Label::new(
-                                                        egui::RichText::new(display_problem)
-                                                            .size(11.0)
-                                                            .color(Color32::from_rgb(
-                                                                242, 165, 120,
-                                                            )),
+                                                        egui::RichText::new(&card.name)
+                                                            .size(16.0)
+                                                            .strong(),
                                                     )
                                                     .sense(Sense::click()),
                                                 );
-                                                if problem_row.clicked() {
+                                                if title.clicked() {
                                                     self.open_project_path(card.path.clone());
                                                 }
-                                            } else {
-                                                let format_row = ui.add(
-                                                    egui::Label::new(format!(
-                                                        "{}×{} · {} FPS",
-                                                        card.width,
-                                                        card.height,
-                                                        format_fps_rate(card.fps)
-                                                    ))
-                                                    .sense(Sense::click()),
-                                                );
-                                                let modified_row = ui.add(
-                                                    egui::Label::new(format!(
-                                                        "{} {} · {} {}",
-                                                        card.clips,
-                                                        i18n::plural(
-                                                            self.lang(),
-                                                            card.clips as u64,
-                                                            ("клип", "клипа", "клипов"),
-                                                            "clip",
-                                                            "clips"
-                                                        ),
-                                                        self.t("proj.modified_label"),
-                                                        card.modified
-                                                    ))
-                                                    .sense(Sense::click()),
-                                                );
-                                                if format_row.clicked() || modified_row.clicked() {
-                                                    self.open_project_path(card.path.clone());
+                                                if let Some(problem) = &card.problem {
+                                                    let display_problem = if !card.path.exists() {
+                                                        self.t("proj.file_missing")
+                                                    } else {
+                                                        problem
+                                                    };
+                                                    let problem_row = ui.add(
+                                                        egui::Label::new(
+                                                            egui::RichText::new(display_problem)
+                                                                .size(11.0)
+                                                                .color(Color32::from_rgb(
+                                                                    242, 165, 120,
+                                                                )),
+                                                        )
+                                                        .sense(Sense::click()),
+                                                    );
+                                                    if problem_row.clicked() {
+                                                        self.open_project_path(card.path.clone());
+                                                    }
+                                                } else {
+                                                    let format_row = ui.add(
+                                                        egui::Label::new(format!(
+                                                            "{}×{} · {} FPS",
+                                                            card.width,
+                                                            card.height,
+                                                            format_fps_rate(card.fps)
+                                                        ))
+                                                        .sense(Sense::click()),
+                                                    );
+                                                    let modified_row = ui.add(
+                                                        egui::Label::new(format!(
+                                                            "{} {} · {} {}",
+                                                            card.clips,
+                                                            i18n::plural(
+                                                                self.lang(),
+                                                                card.clips as u64,
+                                                                ("клип", "клипа", "клипов"),
+                                                                "clip",
+                                                                "clips"
+                                                            ),
+                                                            self.t("proj.modified_label"),
+                                                            card.modified
+                                                        ))
+                                                        .sense(Sense::click()),
+                                                    );
+                                                    if format_row.clicked()
+                                                        || modified_row.clicked()
+                                                    {
+                                                        self.open_project_path(card.path.clone());
+                                                    }
                                                 }
-                                            }
-                                            ui.add_space(5.0);
-                                            ui.horizontal(|ui| {
-                                                if ui
-                                                    .button(format!("{} {}", icons::PLAY, self.t("proj.open")))
-                                                    .clicked()
-                                                {
-                                                    self.open_project_path(card.path.clone());
-                                                }
-                                                if ui
-                                                    .button(format!("{} {}", icons::COPY, self.t("tl.duplicate")))
-                                                    .clicked()
-                                                    && card.problem.is_none()
-                                                {
-                                                    self.duplicate_project(&card.path);
-                                                }
-                                            });
-                                            ui.horizontal(|ui| {
-                                                if ui
-                                                    .button(format!(
-                                                        "{} {}",
-                                                        icons::PENCIL_SIMPLE,
-                                                        self.t("proj.rename_short")
-                                                    ))
-                                                    .clicked()
-                                                    && card.problem.is_none()
-                                                {
-                                                    self.rename_value = card.name.clone();
-                                                    self.rename_project = Some(card.path.clone());
-                                                }
-                                                if ui
-                                                    .button(format!("{} {}", icons::TRASH, self.t("tl.delete")))
-                                                    .clicked()
-                                                    && card.problem.is_none()
-                                                {
-                                                    self.delete_project = Some(card.path.clone());
-                                                }
-                                            });
+                                                ui.add_space(5.0);
+                                                ui.horizontal(|ui| {
+                                                    if ui
+                                                        .button(format!(
+                                                            "{} {}",
+                                                            icons::PLAY,
+                                                            self.t("proj.open")
+                                                        ))
+                                                        .clicked()
+                                                    {
+                                                        self.open_project_path(card.path.clone());
+                                                    }
+                                                    if ui
+                                                        .button(format!(
+                                                            "{} {}",
+                                                            icons::COPY,
+                                                            self.t("tl.duplicate")
+                                                        ))
+                                                        .clicked()
+                                                        && card.problem.is_none()
+                                                    {
+                                                        self.duplicate_project(&card.path);
+                                                    }
+                                                });
+                                                ui.horizontal(|ui| {
+                                                    if ui
+                                                        .button(format!(
+                                                            "{} {}",
+                                                            icons::PENCIL_SIMPLE,
+                                                            self.t("proj.rename_short")
+                                                        ))
+                                                        .clicked()
+                                                        && card.problem.is_none()
+                                                    {
+                                                        self.rename_value = card.name.clone();
+                                                        self.rename_project =
+                                                            Some(card.path.clone());
+                                                    }
+                                                    if ui
+                                                        .button(format!(
+                                                            "{} {}",
+                                                            icons::TRASH,
+                                                            self.t("tl.delete")
+                                                        ))
+                                                        .clicked()
+                                                        && card.problem.is_none()
+                                                    {
+                                                        self.delete_project =
+                                                            Some(card.path.clone());
+                                                    }
+                                                });
                                             });
                                         },
                                     );
@@ -4258,14 +4283,10 @@ impl KadrixApp {
                             lang,
                         ))
                         .show_ui(ui, |ui| {
-                            for (index, dims) in [
-                                (1920, 1080),
-                                (3840, 2160),
-                                (1080, 1920),
-                                (1080, 1080),
-                            ]
-                            .iter()
-                            .enumerate()
+                            for (index, dims) in
+                                [(1920, 1080), (3840, 2160), (1080, 1920), (1080, 1080)]
+                                    .iter()
+                                    .enumerate()
                             {
                                 if ui
                                     .selectable_label(
@@ -4390,9 +4411,7 @@ impl KadrixApp {
         }
         match self.background_tasks.try_send(BackgroundTask::ScanProjects) {
             Ok(()) => self.project_scan_in_flight = true,
-            Err(_) => {
-                self.status = self.t("proj.status_busy").into()
-            }
+            Err(_) => self.status = self.t("proj.status_busy").into(),
         }
     }
 
@@ -4420,7 +4439,9 @@ impl KadrixApp {
                 record_recent_project(&destination);
                 self.projects_loaded = false;
             }
-            Err(error) => self.status = format!("{} {error}", self.t("proj.status_duplicate_failed_label")),
+            Err(error) => {
+                self.status = format!("{} {error}", self.t("proj.status_duplicate_failed_label"))
+            }
         }
     }
 
@@ -4460,7 +4481,9 @@ impl KadrixApp {
                 replace_recent_project(old, &destination);
                 self.projects_loaded = false;
             }
-            Err(error) => self.status = format!("{} {error}", self.t("proj.status_rename_failed_label")),
+            Err(error) => {
+                self.status = format!("{} {error}", self.t("proj.status_rename_failed_label"))
+            }
         }
     }
 
