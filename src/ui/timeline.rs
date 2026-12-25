@@ -14,20 +14,21 @@ impl KadrixApp {
     }
 
     fn timeline_panel(&mut self, ui: &mut egui::Ui, height: f32) {
+        let lang = self.lang();
         ui.spacing_mut().button_padding = Vec2::new(9.0, 5.0);
         let has_selected_clip = self
             .selected_clip
             .and_then(|id| self.clips.iter().find(|clip| clip.id == id))
             .is_some();
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("Таймлайн").size(14.0).strong());
+            ui.label(egui::RichText::new(self.t("tl.title")).size(14.0).strong());
             ui.separator();
             let add_video = ui
                 .add_enabled(self.video_tracks < 3, egui::Button::new("+ V"))
                 .on_hover_text(if self.video_tracks < 3 {
-                    "Добавить видеодорожку"
+                    self.t("tl.add_video_track")
                 } else {
-                    "Уже добавлены V1–V3"
+                    self.t("tl.video_tracks_full")
                 });
             if add_video.clicked() {
                 self.add_video_track();
@@ -35,9 +36,9 @@ impl KadrixApp {
             let add_audio = ui
                 .add_enabled(self.audio_tracks < 3, egui::Button::new("+ A"))
                 .on_hover_text(if self.audio_tracks < 3 {
-                    "Добавить аудиодорожку"
+                    self.t("tl.add_audio_track")
                 } else {
-                    "Уже добавлены A1–A3"
+                    self.t("tl.audio_tracks_full")
                 });
             if add_audio.clicked() {
                 self.add_audio_track();
@@ -45,30 +46,30 @@ impl KadrixApp {
             ui.separator();
             let zoom_out = ui
                 .add_enabled(self.zoom > 0.251, egui::Button::new("−"))
-                .on_hover_text("Уменьшить масштаб таймлайна");
+                .on_hover_text(self.t("tl.zoom_out_hover"));
             if zoom_out.clicked() {
                 self.zoom = (self.zoom / 1.2).max(TIMELINE_ZOOM_MIN);
             }
             ui.label(format!("{:.0}%", self.zoom * 100.0))
-                .on_hover_text("Масштаб таймлайна");
+                .on_hover_text(self.t("tl.zoom_hover"));
             let zoom_in = ui
                 .add_enabled(self.zoom < 19.999, egui::Button::new("+"))
-                .on_hover_text("Увеличить масштаб таймлайна");
+                .on_hover_text(self.t("tl.zoom_in_hover"));
             if zoom_in.clicked() {
                 self.zoom = (self.zoom * 1.2).min(TIMELINE_ZOOM_MAX);
             }
             let scroll_left = ui
                 .add_enabled(
                     self.timeline_offset > 0.0,
-                    egui::Button::new(format!("{}10с", icons::ARROW_LEFT)),
+                    egui::Button::new(format!("{}10{}", icons::ARROW_LEFT, self.t("tl.seconds_short"))),
                 )
-                .on_hover_text("Прокрутить таймлайн влево на 10 секунд");
+                .on_hover_text(self.t("tl.scroll_left_hover"));
             if scroll_left.clicked() {
                 self.timeline_offset = (self.timeline_offset - 10.0).max(0.0);
             }
             if ui
-                .small_button(format!("10с{}", icons::ARROW_RIGHT))
-                .on_hover_text("Прокрутить таймлайн вправо на 10 секунд")
+                .small_button(format!("10{}{}", self.t("tl.seconds_short"), icons::ARROW_RIGHT))
+                .on_hover_text(self.t("tl.scroll_right_hover"))
                 .clicked()
             {
                 self.timeline_offset += 10.0;
@@ -79,16 +80,16 @@ impl KadrixApp {
                 self.editor_settings.audio_track_height,
             );
             let track_height_label = match (video_h, audio_h) {
-                (72.0, 56.0) => "Стандарт · видео 72, аудио 56",
-                (52.0, 40.0) => "Компактно · видео 52, аудио 40",
-                (92.0, 68.0) => "Крупно · видео 92, аудио 68",
-                _ => "Свои размеры",
+                (72.0, 56.0) => self.t("tl.height_standard"),
+                (52.0, 40.0) => self.t("tl.height_compact"),
+                (92.0, 68.0) => self.t("tl.height_large"),
+                _ => self.t("tl.height_custom"),
             };
-            ui.menu_button(format!("Дорожки: {track_height_label}"), |ui| {
+            ui.menu_button(format!("{} {track_height_label}", self.t("tl.heights_label")), |ui| {
                 for (label, vh, ah) in [
-                    ("Стандарт · видео 72 px, аудио 56 px", 72.0, 56.0),
-                    ("Компактно · видео 52 px, аудио 40 px", 52.0, 40.0),
-                    ("Крупно · видео 92 px, аудио 68 px", 92.0, 68.0),
+                    (self.t("tl.height_standard_px"), 72.0, 56.0),
+                    (self.t("tl.height_compact_px"), 52.0, 40.0),
+                    (self.t("tl.height_large_px"), 92.0, 68.0),
                 ] {
                     if ui
                         .selectable_label(video_h == vh && audio_h == ah, label)
@@ -102,19 +103,19 @@ impl KadrixApp {
                 }
             })
             .response
-            .on_hover_text("Высота дорожек: отдельно для видео и аудио");
+            .on_hover_text(self.t("tl.heights_hover"));
         });
         ui.horizontal(|ui| {
-            ui.label("Правка:");
-            ui.label("Размещение:").on_hover_text("Overwrite заменяет диапазон на затронутых дорожках без сдвига; Insert раздвигает затронутые дорожки в точке курсора (F9 — Insert, F10 — Overwrite)");
+            ui.label(self.t("tl.edit_label"));
+            ui.label(self.t("tl.place_label")).on_hover_text(self.t("tl.place_hover"));
             for mode in [EditMode::Overwrite, EditMode::Insert] {
                 if ui.selectable_label(self.edit_mode == mode, mode.label()).on_hover_text(match mode {
-                    EditMode::Overwrite => "Новые клипы заменяют диапазон на затронутых дорожках; остальные clips не сдвигаются",
-                    EditMode::Insert => "Новые клипы раздвигают затронутые дорожки в точке размещения",
+                    EditMode::Overwrite => self.t("tl.mode_overwrite_hover"),
+                    EditMode::Insert => self.t("tl.mode_insert_hover"),
                 }).clicked() { self.edit_mode = mode; }
             }
             ui.separator();
-            ui.label("Инструмент:");
+            ui.label(self.t("tl.tool_label"));
             for tool in [
                 TrimTool::Selection,
                 TrimTool::Roll,
@@ -123,31 +124,31 @@ impl KadrixApp {
                 TrimTool::Hand,
                 TrimTool::Zoom,
             ] {
-                if ui.selectable_label(self.trim_tool == tool, tool.label()).on_hover_text(match tool {
-                    TrimTool::Selection => "Выбор: перемещение тела клипа и триммы краями (V)",
-                    TrimTool::Roll => "Roll: перетаскивание у стыка двигает стык, суммарная длина сохраняется (R; Alt + кнопки влево/вправо — на кадр)",
-                    TrimTool::Slip => "Slip: перетаскивание тела меняет исходное окно без сдвига клипа (Y; Ctrl + кнопки влево/вправо — на кадр)",
-                    TrimTool::Slide => "Slide: перетаскивание тела двигает клип и соседей без зазоров (T; Shift + кнопки влево/вправо — на кадр)",
-                    TrimTool::Hand => "Рука: перетаскивание сдвигает вид таймлайна, клипы не правятся (H)",
-                    TrimTool::Zoom => "Масштаб: протяжка выделяет диапазон и увеличивает его; Esc отменяет (Z)",
+                if ui.selectable_label(self.trim_tool == tool, tool.label_for(lang)).on_hover_text(match tool {
+                    TrimTool::Selection => self.t("tl.tool_selection_hover"),
+                    TrimTool::Roll => self.t("tl.tool_roll_hover"),
+                    TrimTool::Slip => self.t("tl.tool_slip_hover"),
+                    TrimTool::Slide => self.t("tl.tool_slide_hover"),
+                    TrimTool::Hand => self.t("tl.tool_hand_hover"),
+                    TrimTool::Zoom => self.t("tl.tool_zoom_hover"),
                 }).clicked() { self.trim_tool = tool; }
             }
             if matches!(self.trim_tool, TrimTool::Roll | TrimTool::Slip | TrimTool::Slide) {
                 let kind = self.trim_tool;
-                if ui.button("−1 кадр").on_hover_text(format!("Применить {} на один кадр назад к выбранному клипу", kind.label())).clicked() { self.apply_trim_delta(kind, -1); }
-                if ui.button("+1 кадр").on_hover_text(format!("Применить {} на один кадр вперёд к выбранному клипу", kind.label())).clicked() { self.apply_trim_delta(kind, 1); }
+                if ui.button(self.t("tl.one_frame_back")).on_hover_text(format!("{} {} {}", self.t("tl.apply_tool"), kind.label_for(lang), self.t("tl.trim_back_suffix"))).clicked() { self.apply_trim_delta(kind, -1); }
+                if ui.button(self.t("tl.one_frame_fwd")).on_hover_text(format!("{} {} {}", self.t("tl.apply_tool"), kind.label_for(lang), self.t("tl.trim_fwd_suffix"))).clicked() { self.apply_trim_delta(kind, 1); }
             }
-            let split = ui.add_enabled(has_selected_clip, egui::Button::new(format!("{} Разрезать", icons::SCISSORS)))
-                .on_hover_text("Разрезать выбранный клип в позиции курсора · S");
+            let split = ui.add_enabled(has_selected_clip, egui::Button::new(format!("{} {}", icons::SCISSORS, self.t("tl.split_button"))))
+                .on_hover_text(self.t("tl.split_hover"));
             if split.clicked() { self.split_selected(); }
-            let ripple = ui.add_enabled(has_selected_clip, egui::Button::new(format!("{} Со сдвигом", icons::ARROW_FAT_DOWN)))
-                .on_hover_text("Удалить выбранный клип и сдвинуть последующие · Shift+Delete");
+            let ripple = ui.add_enabled(has_selected_clip, egui::Button::new(format!("{} {}", icons::ARROW_FAT_DOWN, self.t("tl.ripple_button"))))
+                .on_hover_text(self.t("tl.ripple_hover"));
             if ripple.clicked() { self.ripple_delete_selected(); }
-            let delete = ui.add_enabled(has_selected_clip, egui::Button::new(format!("{} Удалить", icons::TRASH)))
-                .on_hover_text("Удалить выбранный клип");
+            let delete = ui.add_enabled(has_selected_clip, egui::Button::new(format!("{} {}", icons::TRASH, self.t("tl.delete"))))
+                .on_hover_text(self.t("tl.delete_hover"));
             if delete.clicked() { self.delete_selected(); }
-            if ui.button("+ Маркер").on_hover_text("Добавить маркер в позиции курсора · M").clicked() { self.add_marker(); }
-            let snap = ui.selectable_label(self.snapping, format!("{} Привязка", icons::MAGNET)).on_hover_text("Привязка к сетке · N");
+            if ui.button(self.t("tl.add_marker")).on_hover_text(self.t("tl.add_marker_hover")).clicked() { self.add_marker(); }
+            let snap = ui.selectable_label(self.snapping, format!("{} {}", icons::MAGNET, self.t("tl.snap_button"))).on_hover_text(self.t("tl.snap_hover"));
             if snap.clicked() { self.snapping = !self.snapping; }
         });
         let (rect, response) = ui.allocate_exact_size(
@@ -313,7 +314,7 @@ impl KadrixApp {
         painter.text(
             Pos2::new(rect.left() + 10.0, rect.top() + 10.0),
             Align2::LEFT_CENTER,
-            "ВРЕМЯ",
+            self.t("tl.time_label"),
             FontId::proportional(9.0),
             Color32::from_gray(145),
         );
@@ -377,7 +378,7 @@ impl KadrixApp {
             } else {
                 format!("A{}", track - self.video_tracks + 1)
             };
-            let kind = if is_video { "видео" } else { "аудио" };
+            let kind = if is_video { self.t("tl.kind_video") } else { self.t("tl.kind_audio") };
             painter.text(
                 Pos2::new(rect.left() + 18.0, y + 13.0),
                 Align2::LEFT_CENTER,
@@ -422,8 +423,9 @@ impl KadrixApp {
                 control.locked,
                 Color32::from_rgb(170, 100, 40),
                 format!(
-                    "{}: заблокировать/разблокировать правки дорожки",
-                    track_label(track, self.video_tracks)
+                    "{}: {}",
+                    track_label(track, self.video_tracks),
+                    self.t("tl.lock_hover_suffix")
                 ),
             ) {
                 track_action = Some((track, 0));
@@ -439,8 +441,9 @@ impl KadrixApp {
                 control.muted,
                 Color32::from_rgb(170, 60, 50),
                 format!(
-                    "{}: звук дорожки вкл/выкл (предпросмотр и экспорт)",
-                    track_label(track, self.video_tracks)
+                    "{}: {}",
+                    track_label(track, self.video_tracks),
+                    self.t("tl.mute_hover_suffix")
                 ),
             ) {
                 track_action = Some((track, 1));
@@ -451,7 +454,7 @@ impl KadrixApp {
                 "S",
                 control.solo,
                 Color32::from_rgb(170, 60, 50),
-                format!("{}: соло дорожки", track_label(track, self.video_tracks)),
+                format!("{}: {}", track_label(track, self.video_tracks), self.t("tl.solo_hover_suffix")),
             ) {
                 track_action = Some((track, 2));
             }
@@ -467,8 +470,9 @@ impl KadrixApp {
                     control.hidden,
                     Color32::from_rgb(170, 60, 50),
                     format!(
-                        "{}: видимость видео (звук дорожки сохраняется)",
-                        track_label(track, self.video_tracks)
+                        "{}: {}",
+                        track_label(track, self.video_tracks),
+                        self.t("tl.hidden_hover_suffix")
                     ),
                 ) {
                     track_action = Some((track, 3));
@@ -496,29 +500,30 @@ impl KadrixApp {
                 let (name, enabled) = match action {
                     0 => {
                         self.tracks[track].locked = !self.tracks[track].locked;
-                        ("Замок", self.tracks[track].locked)
+                        (self.t("tl.toggle_lock"), self.tracks[track].locked)
                     }
                     1 => {
                         self.tracks[track].muted = !self.tracks[track].muted;
-                        ("Mute", self.tracks[track].muted)
+                        (self.t("tl.toggle_mute"), self.tracks[track].muted)
                     }
                     2 => {
                         self.tracks[track].solo = !self.tracks[track].solo;
-                        ("Соло", self.tracks[track].solo)
+                        (self.t("tl.toggle_solo"), self.tracks[track].solo)
                     }
                     _ => {
                         self.tracks[track].hidden = !self.tracks[track].hidden;
-                        ("Скрытие видео", self.tracks[track].hidden)
+                        (self.t("tl.toggle_hidden"), self.tracks[track].hidden)
                     }
                 };
                 self.status = format!(
-                    "Дорожка {}: {} — {}.",
+                    "{} {}: {} — {}.",
+                    self.t("tl.track_status_label"),
                     track_label(track, self.video_tracks),
                     name,
                     if enabled {
-                        "включено"
+                        self.t("tl.enabled")
                     } else {
-                        "выключено"
+                        self.t("tl.disabled")
                     }
                 );
             }
@@ -584,9 +589,9 @@ impl KadrixApp {
                 egui::StrokeKind::Inside,
             );
             let hint = if self.media_drag.is_some() || self.pending_drag_path.is_some() {
-                "Отпустите на дорожку — клип появится в этой позиции"
+                self.t("tl.drop_clip_hint")
             } else {
-                "Отпустите файлы для импорта в медиатеку"
+                self.t("tl.drop_files_hint")
             };
             painter.text(
                 Pos2::new(rect.center().x, rect.top() + ruler_h + 12.0),
@@ -644,12 +649,12 @@ impl KadrixApp {
                         .get(index)
                         .is_some_and(|bin| bin.media_ids.contains(&media_id))
                     {
-                        self.status = format!("Материал уже находится в бине «{name}».");
+                        self.status = format!("{} {}{}{}.", self.t("tl.bin_already_label"), i18n::tr(lang, "media.quote_open"), name, self.t("tl.quote_close"));
                     } else {
                         self.remember_edit();
                         add_media_to_bin(&mut self.bins, index, media_id);
                         self.project_dirty = true;
-                        self.status = format!("Добавлено в бин «{name}».");
+                        self.status = format!("{} {}{}{}.", self.t("tl.bin_added_label"), i18n::tr(lang, "media.quote_open"), name, self.t("tl.quote_close"));
                     }
                 } else if rect.contains(pointer)
                     && pointer.x >= left
@@ -736,7 +741,7 @@ impl KadrixApp {
                 .iter()
                 .find(|asset| asset.id == clip.media_id)
                 .map(Media::name)
-                .unwrap_or_else(|| "Источник отсутствует".into());
+                .unwrap_or_else(|| self.t("tl.source_missing").into());
             let tint = if track < self.video_tracks {
                 theme::CLIP_VIDEO
             } else {
@@ -915,7 +920,7 @@ impl KadrixApp {
             clip_response.context_menu(|ui| {
                 let muted = clip.volume <= 0.0;
                 if ui
-                    .button(format!("{} Разрезать здесь", icons::SCISSORS))
+                    .button(format!("{} {}", icons::SCISSORS, self.t("tl.split_here")))
                     .clicked()
                 {
                     clip_action = Some((clip.id, 4));
@@ -923,8 +928,9 @@ impl KadrixApp {
                 }
                 if ui
                     .button(format!(
-                        "{} Удалить со сдвигом (Ripple)",
-                        icons::ARROW_FAT_DOWN
+                        "{} {}",
+                        icons::ARROW_FAT_DOWN,
+                        self.t("tl.ripple_delete")
                     ))
                     .clicked()
                 {
@@ -933,13 +939,13 @@ impl KadrixApp {
                 }
                 if clip.transition().is_some()
                     && ui
-                        .button(format!("{} Убрать переход", icons::LINK_BREAK))
+                        .button(format!("{} {}", icons::LINK_BREAK, self.t("tl.remove_transition")))
                         .clicked()
                 {
                     clip_action = Some((clip.id, 12));
                     ui.close_menu();
                 }
-                if ui.button(format!("{} Дублировать", icons::COPY)).clicked() {
+                if ui.button(format!("{} {}", icons::COPY, self.t("tl.duplicate"))).clicked() {
                     clip_action = Some((clip.id, 3));
                     ui.close_menu();
                 }
@@ -952,9 +958,9 @@ impl KadrixApp {
                             icons::SPEAKER_X
                         },
                         if muted {
-                            "Включить звук"
+                            self.t("tl.unmute")
                         } else {
-                            "Отключить звук"
+                            self.t("tl.mute")
                         }
                     ))
                     .clicked()
@@ -963,19 +969,19 @@ impl KadrixApp {
                     ui.close_menu();
                 }
                 if ui
-                    .button(format!("{} Изменить скорость", icons::GAUGE))
+                    .button(format!("{} {}", icons::GAUGE, self.t("tl.change_speed")))
                     .clicked()
                 {
                     clip_action = Some((clip.id, 9));
                     ui.close_menu();
                 }
-                if ui.button(format!("{} Удалить", icons::TRASH)).clicked() {
+                if ui.button(format!("{} {}", icons::TRASH, self.t("tl.delete"))).clicked() {
                     clip_action = Some((clip.id, 6));
                     ui.close_menu();
                 }
                 if clip_is_video_side && clip_media_has_audio && !clip_linked {
                     if ui
-                        .button(format!("{} Отсоединить аудио", icons::LINK))
+                        .button(format!("{} {}", icons::LINK, self.t("tl.disconnect_audio")))
                         .clicked()
                     {
                         clip_action = Some((clip.id, 2));
@@ -984,7 +990,7 @@ impl KadrixApp {
                 }
                 if clip_linked {
                     if ui
-                        .button(format!("{} Разорвать связь", icons::LINK_BREAK))
+                        .button(format!("{} {}", icons::LINK_BREAK, self.t("tl.unlink")))
                         .clicked()
                     {
                         clip_action = Some((clip.id, 10));
@@ -993,7 +999,7 @@ impl KadrixApp {
                 }
                 if clip_audio_removable {
                     if ui
-                        .button(format!("{} Убрать аудио с таймлайна", icons::SPEAKER_X))
+                        .button(format!("{} {}", icons::SPEAKER_X, self.t("tl.remove_audio")))
                         .clicked()
                     {
                         clip_action = Some((clip.id, 11));
@@ -1077,14 +1083,18 @@ impl KadrixApp {
                 );
                 let tip = if has_transition {
                     format!(
-                        "Переход «{}». Нажмите, чтобы настроить",
+                        "{} {}{}{}. {}",
+                        self.t("tl.transition_tip_label"),
+                        i18n::tr(lang, "media.quote_open"),
                         right_clip
                             .transition()
-                            .map(|t| t.kind.ru_name())
-                            .unwrap_or("")
+                            .map(|t| t.kind.label_for(lang))
+                            .unwrap_or(""),
+                        self.t("tl.quote_close"),
+                        self.t("tl.transition_tip_suffix")
                     )
                 } else {
-                    "Стык клипов. Перетащите сюда переход или нажмите, чтобы добавить".to_owned()
+                    self.t("tl.junction_hint").to_owned()
                 };
                 if response.clicked() {
                     square_click = Some(right_clip.id);
@@ -1103,7 +1113,7 @@ impl KadrixApp {
                         .map(|t| t.duration)
                         .unwrap_or(0.5);
                     self.apply_transition_to_junction(right_id, kind, duration, true);
-                    self.status = self.transition_added_status(right_id, "Переход применён");
+                    self.status = self.transition_added_status(right_id, self.t("tl.transition_applied"));
                 }
             } else {
                 self.transition_drag = None;
@@ -1125,7 +1135,7 @@ impl KadrixApp {
                     0.5,
                     true,
                 );
-                self.status = self.transition_added_status(right_id, "Переход добавлен");
+                self.status = self.transition_added_status(right_id, self.t("tl.transition_added"));
             }
         }
         if let Some((id, action)) = clip_action {
@@ -1148,7 +1158,7 @@ impl KadrixApp {
                 6 => self.delete_selected(),
                 12 => {
                     self.remove_transition_at(id, true);
-                    self.status = "Переход удалён.".into();
+                    self.status = self.t("tl.transition_removed").into();
                 }
                 7 => {
                     if let Some(path) = self
@@ -1168,7 +1178,7 @@ impl KadrixApp {
                         .find(|clip| clip.id == id)
                         .is_some_and(|clip| self.track_locked(clip.track));
                     if locked {
-                        self.status = "Дорожка заблокирована: громкость клипа не изменена.".into();
+                        self.status = self.t("tl.track_locked_status").into();
                     } else {
                         self.remember_edit();
                         if let Some(clip) = self.clips.iter_mut().find(|clip| clip.id == id) {
@@ -1187,7 +1197,7 @@ impl KadrixApp {
                         } as f64
                             / 100.0;
                         match self.apply_clip_speed(id, new_speed, false) {
-                            Ok(()) => self.status = format!("Скорость клипа: {:.2}×", new_speed),
+                            Ok(()) => self.status = format!("{} {:.2}×", self.t("tl.clip_speed_label"), new_speed),
                             Err(error) => self.status = error,
                         }
                         self.seek_timeline();
@@ -1238,7 +1248,7 @@ impl KadrixApp {
                 painter.text(
                     Pos2::new(left + 6.0, rect.top() + ruler_h + 10.0),
                     Align2::LEFT_CENTER,
-                    format!("Инструмент: {}", self.trim_tool.label()),
+                    format!("{} {}", self.t("tl.tool_label"), self.trim_tool.label_for(lang)),
                     FontId::proportional(10.0),
                     highlight,
                 );
@@ -1490,7 +1500,7 @@ impl KadrixApp {
                                 &self.tracks,
                             ),
                             None => {
-                                Err("Roll: перетаскивайте клип у стыка со смежным клипом.".into())
+                                Err(self.t("tl.roll_drag_error").into())
                             }
                         },
                         DragMode::Slip => slip_clip_by(
@@ -1613,7 +1623,7 @@ impl KadrixApp {
                             candidate_duration,
                         )
                     {
-                        self.status = "Эта позиция недоступна: клипы V1 не могут перекрываться. Переместите указатель в свободное место или на V2/V3.".into();
+                        self.status = self.t("tl.v1_overlap_error").into();
                     } else {
                         let drag_orig = DragSnapshot {
                             start: drag.start,
@@ -1629,12 +1639,12 @@ impl KadrixApp {
                             match linked_drag_candidate(drag.mode, drag_orig, (candidate_start, candidate_source_in, candidate_duration), partner_orig, delta) {
                                 Some((partner_start, partner_source_in, partner_duration, partner_track)) => {
                                     if partner_track == 0 && v1_clip_conflicts(&self.clips, partner_id, partner_start, partner_duration) {
-                                        linked_error = Some("Связанный видеоклип не помещается на V1 в этой позиции — пара не изменена.".into());
+                                        linked_error = Some(self.t("tl.linked_v1_error").into());
                                     } else {
                                         linked_candidate = Some((partner_id, partner_start, partner_source_in, partner_duration, partner_track));
                                     }
                                 }
-                                None => linked_error = Some("Операция изменит связанную пару по-разному и нарушит синхронизацию — пара не изменена. Разорвите связь, если нужно редактировать клипы по отдельности.".into()),
+                                None => linked_error = Some(self.t("tl.linked_sync_error").into()),
                             }
                         }
                         if let Some(error) = linked_error {
@@ -1712,7 +1722,7 @@ impl KadrixApp {
                 layer.text(
                     ghost.left_center() + Vec2::new(10.0, 12.0),
                     Align2::LEFT_CENTER,
-                    format!("{} сек", format_duration(asset.duration)),
+                    format!("{} {}", format_duration(asset.duration), self.t("tl.seconds_suffix")),
                     FontId::proportional(9.0),
                     Color32::from_gray(190),
                 );
@@ -1746,7 +1756,7 @@ impl KadrixApp {
                 layer.text(
                     ghost.left_center() + Vec2::new(10.0, 15.0),
                     Align2::LEFT_CENTER,
-                    "Подготовка медиа…",
+                    self.t("tl.preparing_media"),
                     FontId::proportional(9.0),
                     Color32::from_gray(190),
                 );

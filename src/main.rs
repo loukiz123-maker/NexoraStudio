@@ -990,6 +990,21 @@ enum ViewDrag {
 }
 
 impl TrimTool {
+    /// Подпись на языке интерфейса (ключи tl.tool_* в каталоге i18n).
+    fn label_for(self, lang: i18n::Lang) -> &'static str {
+        i18n::tr(
+            lang,
+            match self {
+                Self::Selection => "tl.tool_selection",
+                Self::Roll => "tl.tool_roll",
+                Self::Slip => "tl.tool_slip",
+                Self::Slide => "tl.tool_slide",
+                Self::Hand => "tl.tool_hand",
+                Self::Zoom => "tl.tool_zoom",
+            },
+        )
+    }
+
     fn label(self) -> &'static str {
         match self {
             Self::Selection => "Выбор",
