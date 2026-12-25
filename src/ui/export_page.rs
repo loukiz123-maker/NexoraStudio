@@ -14,11 +14,9 @@ impl KadrixApp {
         let has_video = self.has_exportable_video();
         ui.label(egui::RichText::new(self.t("export.title")).strong());
         ui.label(
-            egui::RichText::new(
-                self.t("export.intro"),
-            )
-            .size(12.0)
-            .color(theme::TEXT_SECONDARY),
+            egui::RichText::new(self.t("export.intro"))
+                .size(12.0)
+                .color(theme::TEXT_SECONDARY),
         );
         ui.add_space(6.0);
         egui::CollapsingHeader::new(egui::RichText::new(self.t("export.format")).strong())
@@ -38,11 +36,18 @@ impl KadrixApp {
                     egui::ComboBox::from_id_salt("export_fps")
                         .selected_text(match override_value {
                             Some(value) => format!("{} FPS", format_fps_rate(value)),
-                            None => format!("{} ({})", self.t("export.as_project"), format_fps_rate(self.fps)),
+                            None => format!(
+                                "{} ({})",
+                                self.t("export.as_project"),
+                                format_fps_rate(self.fps)
+                            ),
                         })
                         .show_ui(ui, |ui| {
                             if ui
-                                .selectable_label(override_value.is_none(), self.t("export.as_project"))
+                                .selectable_label(
+                                    override_value.is_none(),
+                                    self.t("export.as_project"),
+                                )
                                 .clicked()
                             {
                                 override_value = None;
@@ -111,17 +116,16 @@ impl KadrixApp {
                         }
                     });
                 ui.label(
-                    egui::RichText::new(
-                        self.t("export.profile_hint"),
-                    )
-                    .size(12.0)
-                    .color(theme::TEXT_SECONDARY),
+                    egui::RichText::new(self.t("export.profile_hint"))
+                        .size(12.0)
+                        .color(theme::TEXT_SECONDARY),
                 );
                 ui.add_space(6.0);
                 ui.label(self.t("export.platform_preset"));
+                let none_manual = self.t("export.none_manual");
                 let platform_text = match platform_export_preset(self.export_platform_preset) {
                     Some((name, (w, h), _)) => format!("{name} — {w}×{h}"),
-                    None => self.t("export.none_manual").to_owned(),
+                    None => none_manual.to_owned(),
                 };
                 egui::ComboBox::from_id_salt("export_platform_preset")
                     .selected_text(platform_text)
@@ -130,7 +134,7 @@ impl KadrixApp {
                         ui.selectable_value(
                             &mut self.export_platform_preset,
                             0,
-                            self.t("export.none_manual"),
+                            none_manual,
                         );
                         for (index, (name, dims, profile)) in
                             PLATFORM_EXPORT_PRESETS.iter().enumerate()
@@ -150,11 +154,9 @@ impl KadrixApp {
                         }
                     });
                 ui.label(
-                    egui::RichText::new(
-                        self.t("export.preset_hint"),
-                    )
-                    .size(12.0)
-                    .color(theme::TEXT_SECONDARY),
+                    egui::RichText::new(self.t("export.preset_hint"))
+                        .size(12.0)
+                        .color(theme::TEXT_SECONDARY),
                 );
                 ui.add_space(6.0);
                 if !self.vaapi_probe_started {
@@ -169,35 +171,25 @@ impl KadrixApp {
                         wake_gui(&repaint);
                     });
                 }
-                let vaapi_state = self
-                    .vaapi_probe
-                    .lock()
-                    .map(|value| *value)
-                    .unwrap_or(None);
+                let vaapi_state = self.vaapi_probe.lock().map(|value| *value).unwrap_or(None);
+                let vaapi_label = self.t("export.vaapi");
                 let _ = ui.add_enabled(
                     vaapi_state == Some(true),
-                    egui::Checkbox::new(
-                        &mut self.use_vaapi,
-                        self.t("export.vaapi"),
-                    ),
+                    egui::Checkbox::new(&mut self.use_vaapi, vaapi_label),
                 );
                 match vaapi_state {
                     Some(true) => {
                         ui.label(
-                            egui::RichText::new(
-                                self.t("export.vaapi_ok"),
-                            )
-                            .size(12.0)
-                            .color(theme::TEXT_SECONDARY),
+                            egui::RichText::new(self.t("export.vaapi_ok"))
+                                .size(12.0)
+                                .color(theme::TEXT_SECONDARY),
                         );
                     }
                     Some(false) => {
                         ui.label(
-                            egui::RichText::new(
-                                self.t("export.vaapi_no"),
-                            )
-                            .size(12.0)
-                            .color(theme::TEXT_SECONDARY),
+                            egui::RichText::new(self.t("export.vaapi_no"))
+                                .size(12.0)
+                                .color(theme::TEXT_SECONDARY),
                         );
                     }
                     None => {
@@ -207,8 +199,14 @@ impl KadrixApp {
                 }
                 ui.add_space(6.0);
                 ui.label(self.t("export.resolution"));
+                let project_res_label = self.t("export.project_res");
                 let preset_text = match self.export_preset {
-                    None => format!("{} ({}×{})", self.t("export.project_res"), self.width, self.height),
+                    None => format!(
+                        "{} ({}×{})",
+                        project_res_label,
+                        self.width,
+                        self.height
+                    ),
                     Some((w, h)) => format!("{w}×{h}"),
                 };
                 egui::ComboBox::from_id_salt("export_preset")
@@ -219,7 +217,12 @@ impl KadrixApp {
                             .selectable_value(
                                 &mut self.export_preset,
                                 None,
-                                format!("{} ({}×{})", self.t("export.project_res"), self.width, self.height),
+                                format!(
+                                    "{} ({}×{})",
+                                    project_res_label,
+                                    self.width,
+                                    self.height
+                                ),
                             )
                             .clicked()
                         {
@@ -239,11 +242,9 @@ impl KadrixApp {
                         }
                     });
                 ui.label(
-                    egui::RichText::new(
-                        self.t("export.resolution_hint"),
-                    )
-                    .size(12.0)
-                    .color(theme::TEXT_SECONDARY),
+                    egui::RichText::new(self.t("export.resolution_hint"))
+                        .size(12.0)
+                        .color(theme::TEXT_SECONDARY),
                 );
             });
         egui::CollapsingHeader::new(egui::RichText::new(self.t("export.render")).strong())
@@ -293,11 +294,9 @@ impl KadrixApp {
                     ));
                 }
                 ui.label(
-                    egui::RichText::new(
-                        self.t("export.loudness_hint"),
-                    )
-                    .size(12.0)
-                    .color(theme::TEXT_SECONDARY),
+                    egui::RichText::new(self.t("export.loudness_hint"))
+                        .size(12.0)
+                        .color(theme::TEXT_SECONDARY),
                 );
                 ui.add_space(6.0);
                 if ui
@@ -335,28 +334,30 @@ impl KadrixApp {
                         .unwrap_or(0.0);
                     if fraction > 0.001 {
                         ui.label(
-                            egui::RichText::new(format!("{} {:.0}%", self.t("export.rendering_label"), fraction * 100.0))
-                                .strong(),
+                            egui::RichText::new(format!(
+                                "{} {:.0}%",
+                                self.t("export.rendering_label"),
+                                fraction * 100.0
+                            ))
+                            .strong(),
                         );
                         ui.add(
                             egui::ProgressBar::new(fraction.clamp(0.0, 1.0) as f32)
                                 .desired_width(ui.available_width()),
                         );
                     } else {
-                        ui.label(
-                            self.t("export.render_started_hint"),
-                        );
+                        ui.label(self.t("export.render_started_hint"));
                     }
                     if let Some(started) = self.export_started_at {
                         ui.label(format!(
-                            "{} {}", self.t("export.elapsed_label"),
+                            "{} {}",
+                            self.t("export.elapsed_label"),
                             format_export_elapsed(started.elapsed().as_secs_f64())
                         ));
                     }
                     if ui.button(self.t("export.cancel")).clicked() {
                         self.export_cancel.store(true, Ordering::Release);
-                        self.status =
-                            self.t("export.cancel_status").into();
+                        self.status = self.t("export.cancel_status").into();
                     }
                 }
                 if !has_video {
@@ -392,15 +393,24 @@ impl KadrixApp {
                         let status_text = match &status {
                             ExportJobStatus::Pending => self.t("export.status_pending").to_owned(),
                             ExportJobStatus::Rendering => {
-                                format!("{} ({:.0}%)", self.t("export.status_rendering"), rendering_fraction * 100.0)
+                                format!(
+                                    "{} ({:.0}%)",
+                                    self.t("export.status_rendering"),
+                                    rendering_fraction * 100.0
+                                )
                             }
                             ExportJobStatus::Done => self.t("export.status_done").to_owned(),
-                            ExportJobStatus::Canceled => self.t("export.status_canceled").to_owned(),
-                            ExportJobStatus::Failed(error) => format!("{} {error}", self.t("export.status_error")),
+                            ExportJobStatus::Canceled => {
+                                self.t("export.status_canceled").to_owned()
+                            }
+                            ExportJobStatus::Failed(error) => {
+                                format!("{} {error}", self.t("export.status_error"))
+                            }
                         };
                         ui.horizontal(|ui| {
                             ui.label(format!("{status_text} · {name} · {label}"));
-                            if status == ExportJobStatus::Pending && ui.button(self.t("export.remove")).clicked()
+                            if status == ExportJobStatus::Pending
+                                && ui.button(self.t("export.remove")).clicked()
                             {
                                 self.export_queue.remove(index);
                                 self.status = format!("{} {name}", self.t("export.removed_status"));
@@ -413,8 +423,7 @@ impl KadrixApp {
                             ExportJobStatus::Pending | ExportJobStatus::Rendering
                         )
                     });
-                    if has_finished && ui.button(self.t("export.clear_finished")).clicked()
-                    {
+                    if has_finished && ui.button(self.t("export.clear_finished")).clicked() {
                         self.export_queue.retain(|item| {
                             matches!(
                                 item.status,
@@ -428,9 +437,18 @@ impl KadrixApp {
             .default_open(true)
             .show(ui, |ui| {
                 if let Some(path) = self.last_export_path.clone().filter(|p| p.is_file()) {
-                    ui.label(format!("{} {}", self.t("export.done_file_label"), path.display()));
+                    ui.label(format!(
+                        "{} {}",
+                        self.t("export.done_file_label"),
+                        path.display()
+                    ));
                     let bytes = std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
-                    ui.label(format!("{} {:.1} {}", self.t("export.size_label"), bytes as f64 / 1_000_000.0, self.t("export.size_mb")));
+                    ui.label(format!(
+                        "{} {:.1} {}",
+                        self.t("export.size_label"),
+                        bytes as f64 / 1_000_000.0,
+                        self.t("export.size_mb")
+                    ));
                     ui.horizontal(|ui| {
                         if ui.button(self.t("export.open_file")).clicked() {
                             if let Err(error) = Command::new("xdg-open").arg(&path).spawn() {
@@ -443,11 +461,9 @@ impl KadrixApp {
                     });
                 } else {
                     ui.label(
-                        egui::RichText::new(
-                            self.t("export.no_result_hint"),
-                        )
-                        .size(12.0)
-                        .color(theme::TEXT_SECONDARY),
+                        egui::RichText::new(self.t("export.no_result_hint"))
+                            .size(12.0)
+                            .color(theme::TEXT_SECONDARY),
                     );
                 }
             });
