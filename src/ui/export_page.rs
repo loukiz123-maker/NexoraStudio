@@ -131,11 +131,7 @@ impl KadrixApp {
                     .selected_text(platform_text)
                     .width(ui.available_width())
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(
-                            &mut self.export_platform_preset,
-                            0,
-                            none_manual,
-                        );
+                        ui.selectable_value(&mut self.export_platform_preset, 0, none_manual);
                         for (index, (name, dims, profile)) in
                             PLATFORM_EXPORT_PRESETS.iter().enumerate()
                         {
@@ -201,12 +197,7 @@ impl KadrixApp {
                 ui.label(self.t("export.resolution"));
                 let project_res_label = self.t("export.project_res");
                 let preset_text = match self.export_preset {
-                    None => format!(
-                        "{} ({}×{})",
-                        project_res_label,
-                        self.width,
-                        self.height
-                    ),
+                    None => format!("{} ({}×{})", project_res_label, self.width, self.height),
                     Some((w, h)) => format!("{w}×{h}"),
                 };
                 egui::ComboBox::from_id_salt("export_preset")
@@ -217,12 +208,7 @@ impl KadrixApp {
                             .selectable_value(
                                 &mut self.export_preset,
                                 None,
-                                format!(
-                                    "{} ({}×{})",
-                                    project_res_label,
-                                    self.width,
-                                    self.height
-                                ),
+                                format!("{} ({}×{})", project_res_label, self.width, self.height),
                             )
                             .clicked()
                         {
