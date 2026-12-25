@@ -825,14 +825,18 @@ impl KadrixApp {
                 .width(ui.available_width())
                 .show_ui(ui, |ui| {
                     for k in crate::media::TransitionKind::ALL {
-                        if ui.selectable_value(&mut kind, k, k.label_for(lang)).clicked() {
+                        if ui
+                            .selectable_value(&mut kind, k, k.label_for(lang))
+                            .clicked()
+                        {
                             apply_kind = Some(k);
                         }
                     }
                 });
             if let Some(k) = apply_kind {
                 self.apply_transition_to_junction(right_id, k, duration, true);
-                self.status = self.transition_added_status(right_id, self.t("tl.transition_applied"));
+                self.status =
+                    self.transition_added_status(right_id, self.t("tl.transition_applied"));
                 return;
             }
             if ui
@@ -849,9 +853,13 @@ impl KadrixApp {
             if let Some(eff) = self.eff_duration_for(right_id) {
                 if (eff - duration).abs() > 0.001 {
                     ui.label(
-                        egui::RichText::new(format!("{} {eff:.2} {}", self.t("insp.tr_effective_label"), self.t("tl.seconds_short")))
-                            .size(12.0)
-                            .color(theme::TEXT_SECONDARY),
+                        egui::RichText::new(format!(
+                            "{} {eff:.2} {}",
+                            self.t("insp.tr_effective_label"),
+                            self.t("tl.seconds_short")
+                        ))
+                        .size(12.0)
+                        .color(theme::TEXT_SECONDARY),
                     );
                 }
             } else if current.is_some() {
