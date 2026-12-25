@@ -12,36 +12,37 @@ impl KadrixApp {
     pub(crate) fn draw_export_workspace_ui(&mut self, ui: &mut egui::Ui) {
         ui.spacing_mut().button_padding = Vec2::new(9.0, 5.0);
         let has_video = self.has_exportable_video();
-        ui.label(egui::RichText::new("Экспорт MP4").strong());
+        ui.label(egui::RichText::new(self.t("export.title")).strong());
         ui.label(
             egui::RichText::new(
-                "Рендер выполняется системный FFmpeg в фоне; готовый файл появляется только после успешного завершения.",
+                self.t("export.intro"),
             )
             .size(12.0)
             .color(theme::TEXT_SECONDARY),
         );
         ui.add_space(6.0);
-        egui::CollapsingHeader::new(egui::RichText::new("Формат").strong())
+        egui::CollapsingHeader::new(egui::RichText::new(self.t("export.format")).strong())
             .default_open(true)
             .show(ui, |ui| {
                 let (out_w, out_h) =
                     export_dimensions(self.export_preset, (self.width, self.height));
-                ui.label("Контейнер: MP4 (H.264, AAC)");
+                ui.label(self.t("export.container"));
                 ui.label(format!(
-                    "Видео: {out_w}×{out_h} · {} FPS",
+                    "{} {out_w}×{out_h} · {} FPS",
+                    self.t("export.video_label"),
                     format_fps_rate(self.export_fps_override.unwrap_or(self.fps))
                 ));
                 ui.horizontal(|ui| {
-                    ui.label("Частота экспорта:");
+                    ui.label(self.t("export.fps_label"));
                     let mut override_value = self.export_fps_override;
                     egui::ComboBox::from_id_salt("export_fps")
                         .selected_text(match override_value {
                             Some(value) => format!("{} FPS", format_fps_rate(value)),
-                            None => format!("Как в проекте ({})", format_fps_rate(self.fps)),
+                            None => format!("{} ({})", self.t("export.as_project"), format_fps_rate(self.fps)),
                         })
                         .show_ui(ui, |ui| {
                             if ui
-                                .selectable_label(override_value.is_none(), "Как в проекте")
+                                .selectable_label(override_value.is_none(), self.t("export.as_project"))
                                 .clicked()
                             {
                                 override_value = None;
@@ -71,15 +72,25 @@ impl KadrixApp {
                         self.export_fps_override = override_value;
                     }
                 });
-                ui.label("Аудио: AAC · 48 кГц · 192 кбит/с");
-                ui.label("Слои: V1 снизу, V2 и V3 поверх; звук — с учётом mute/solo, громкостей дорожек и мастера.");
+                ui.label(self.t("export.audio_info"));
+                ui.label(self.t("export.layers_info"));
             });
-        egui::CollapsingHeader::new(egui::RichText::new("Параметры").strong())
+        egui::CollapsingHeader::new(egui::RichText::new(self.t("export.params")).strong())
             .default_open(true)
             .show(ui, |ui| {
-                ui.label("Профиль кодирования");
+                ui.label(self.t("export.profile"));
+                let (fast_label, balanced_label, quality_label) = (
+                    self.t("export.profile_fast"),
+                    self.t("export.profile_balanced"),
+                    self.t("export.profile_quality"),
+                );
+                let profile_label = |profile: media::RenderProfile| match profile {
+                    media::RenderProfile::Fast => fast_label,
+                    media::RenderProfile::Balanced => balanced_label,
+                    media::RenderProfile::Quality => quality_label,
+                };
                 egui::ComboBox::from_id_salt("render_profile")
-                    .selected_text(self.render_profile.label())
+                    .selected_text(profile_label(self.render_profile))
                     .width(ui.available_width())
                     .show_ui(ui, |ui| {
                         for profile in [
@@ -91,7 +102,7 @@ impl KadrixApp {
                                 .selectable_value(
                                     &mut self.render_profile,
                                     profile,
-                                    profile.label(),
+                                    profile_label(profile),
                                 )
                                 .clicked()
                             {
@@ -101,16 +112,16 @@ impl KadrixApp {
                     });
                 ui.label(
                     egui::RichText::new(
-                        "Быстрый профиль выбран по умолчанию, чтобы меньше загружать систему при экспорте 1080p.",
+                        self.t("export.profile_hint"),
                     )
                     .size(12.0)
                     .color(theme::TEXT_SECONDARY),
                 );
                 ui.add_space(6.0);
-                ui.label("Платформенный пресет");
+                ui.label(self.t("export.platform_preset"));
                 let platform_text = match platform_export_preset(self.export_platform_preset) {
                     Some((name, (w, h), _)) => format!("{name} — {w}×{h}"),
-                    None => "Нет (вручную)".to_owned(),
+                    None => self.t("export.none_manual").to_owned(),
                 };
                 egui::ComboBox::from_id_salt("export_platform_preset")
                     .selected_text(platform_text)
@@ -119,7 +130,7 @@ impl KadrixApp {
                         ui.selectable_value(
                             &mut self.export_platform_preset,
                             0,
-                            "Нет (вручную)",
+                            self.t("export.none_manual"),
                         );
                         for (index, (name, dims, profile)) in
                             PLATFORM_EXPORT_PRESETS.iter().enumerate()
@@ -140,7 +151,7 @@ impl KadrixApp {
                     });
                 ui.label(
                     egui::RichText::new(
-                        "Пресет задаёт разрешение и профиль кодирования. Контейнер всегда MP4 (H.264 + AAC 192 кбит/с).",
+                        self.t("export.preset_hint"),
                     )
                     .size(12.0)
                     .color(theme::TEXT_SECONDARY),
@@ -167,14 +178,14 @@ impl KadrixApp {
                     vaapi_state == Some(true),
                     egui::Checkbox::new(
                         &mut self.use_vaapi,
-                        "Аппаратное ускорение VA-API (декод и кодирование)",
+                        self.t("export.vaapi"),
                     ),
                 );
                 match vaapi_state {
                     Some(true) => {
                         ui.label(
                             egui::RichText::new(
-                                "Доступно: рендер-узел /dev/dri найден, а пробные декодирование и кодирование VA-API прошли успешно. Вместо CRF используется постоянный QP по профилю кодирования.",
+                                self.t("export.vaapi_ok"),
                             )
                             .size(12.0)
                             .color(theme::TEXT_SECONDARY),
@@ -183,7 +194,7 @@ impl KadrixApp {
                     Some(false) => {
                         ui.label(
                             egui::RichText::new(
-                                "Недоступно: нет рендер-узла /dev/dri, энкодера h264_vaapi или пробное декодирование/кодирование не прошло — всё останется программным.",
+                                self.t("export.vaapi_no"),
                             )
                             .size(12.0)
                             .color(theme::TEXT_SECONDARY),
@@ -191,13 +202,13 @@ impl KadrixApp {
                     }
                     None => {
                         ui.ctx().request_repaint();
-                        ui.label("Проверка доступности VA-API…");
+                        ui.label(self.t("export.vaapi_checking"));
                     }
                 }
                 ui.add_space(6.0);
-                ui.label("Разрешение вывода");
+                ui.label(self.t("export.resolution"));
                 let preset_text = match self.export_preset {
-                    None => format!("Проектное ({}×{})", self.width, self.height),
+                    None => format!("{} ({}×{})", self.t("export.project_res"), self.width, self.height),
                     Some((w, h)) => format!("{w}×{h}"),
                 };
                 egui::ComboBox::from_id_salt("export_preset")
@@ -208,7 +219,7 @@ impl KadrixApp {
                             .selectable_value(
                                 &mut self.export_preset,
                                 None,
-                                format!("Проектное ({}×{})", self.width, self.height),
+                                format!("{} ({}×{})", self.t("export.project_res"), self.width, self.height),
                             )
                             .clicked()
                         {
@@ -229,19 +240,19 @@ impl KadrixApp {
                     });
                 ui.label(
                     egui::RichText::new(
-                        "Кадр масштабируется в выбранное разрешение; при несовпадении сторон добавляются чёрные поля.",
+                        self.t("export.resolution_hint"),
                     )
                     .size(12.0)
                     .color(theme::TEXT_SECONDARY),
                 );
             });
-        egui::CollapsingHeader::new(egui::RichText::new("Рендер").strong())
+        egui::CollapsingHeader::new(egui::RichText::new(self.t("export.render")).strong())
             .default_open(true)
             .show(ui, |ui| {
                 if ui
                     .add_enabled(
                         !self.loudness_measuring,
-                        egui::Button::new("Измерить громкость таймлайна"),
+                        egui::Button::new(self.t("export.measure")),
                     )
                     .clicked()
                 {
@@ -254,7 +265,7 @@ impl KadrixApp {
                     let master_volume = self.master_volume;
                     let tx = self.events_tx.clone();
                     let repaint = self.repaint_context.clone();
-                    self.status = "Замер громкости таймлайна…".into();
+                    self.status = self.t("export.measuring_status").into();
                     thread::spawn(move || {
                         let result = media::measure_timeline_loudness(
                             &clips,
@@ -269,17 +280,21 @@ impl KadrixApp {
                     });
                 }
                 if self.loudness_measuring {
-                    ui.label("Выполняется офлайн-замер громкости таймлайна…");
+                    ui.label(self.t("export.measuring"));
                 }
                 if let Some(report) = &self.loudness_report {
                     ui.label(format!(
-                        "Интегрированная громкость: {:.1} LUFS · истинный пик {:.1} dBTP · LRA {:.1} LU",
-                        report.integrated_lufs, report.true_peak_dbtp, report.lra_lu
+                        "{} {:.1} LUFS · {} {:.1} dBTP · LRA {:.1} LU",
+                        self.t("export.integrated_label"),
+                        report.integrated_lufs,
+                        self.t("export.true_peak_label"),
+                        report.true_peak_dbtp,
+                        report.lra_lu
                     ));
                 }
                 ui.label(
                     egui::RichText::new(
-                        "Замер офлайн, по аудиомиксу таймлайна с учётом mute/solo, громкостей дорожек и мастера. Живой индикатор уровня во время воспроизведения — на странице «Звук».",
+                        self.t("export.loudness_hint"),
                     )
                     .size(12.0)
                     .color(theme::TEXT_SECONDARY),
@@ -291,7 +306,7 @@ impl KadrixApp {
                             && !self.export_choosing
                             && self.pending_export_path.is_none()
                             && has_video,
-                        egui::Button::new("Выбрать файл и начать рендер"),
+                        egui::Button::new(self.t("export.choose_render")),
                     )
                     .clicked()
                 {
@@ -301,7 +316,7 @@ impl KadrixApp {
                 if ui
                     .add_enabled(
                         !self.export_choosing && self.pending_export_path.is_none() && has_video,
-                        egui::Button::new("Добавить в очередь экспорта"),
+                        egui::Button::new(self.t("export.queue_add")),
                     )
                     .clicked()
                 {
@@ -309,7 +324,7 @@ impl KadrixApp {
                     self.choose_export();
                 }
                 if self.export_choosing {
-                    ui.label("Выберите место сохранения в диалоге…");
+                    ui.label(self.t("export.choose_hint"));
                 }
                 if self.exporting {
                     ui.ctx().request_repaint();
@@ -320,7 +335,7 @@ impl KadrixApp {
                         .unwrap_or(0.0);
                     if fraction > 0.001 {
                         ui.label(
-                            egui::RichText::new(format!("Рендер: {:.0}%", fraction * 100.0))
+                            egui::RichText::new(format!("{} {:.0}%", self.t("export.rendering_label"), fraction * 100.0))
                                 .strong(),
                         );
                         ui.add(
@@ -329,27 +344,27 @@ impl KadrixApp {
                         );
                     } else {
                         ui.label(
-                            "Рендер начался, прогресс появится после первых обработанных кадров…",
+                            self.t("export.render_started_hint"),
                         );
                     }
                     if let Some(started) = self.export_started_at {
                         ui.label(format!(
-                            "Прошло: {}",
+                            "{} {}", self.t("export.elapsed_label"),
                             format_export_elapsed(started.elapsed().as_secs_f64())
                         ));
                     }
-                    if ui.button("Отменить экспорт").clicked() {
+                    if ui.button(self.t("export.cancel")).clicked() {
                         self.export_cancel.store(true, Ordering::Release);
                         self.status =
-                            "Останавливаем экспорт и удаляем только временный файл…".into();
+                            self.t("export.cancel_status").into();
                     }
                 }
                 if !has_video {
-                    ui.label("Добавьте доступный видеоклип на дорожку V1–V3.");
+                    ui.label(self.t("export.no_video_hint"));
                 }
             });
         if !self.export_queue.is_empty() {
-            egui::CollapsingHeader::new(egui::RichText::new("Очередь экспорта").strong())
+            egui::CollapsingHeader::new(egui::RichText::new(self.t("export.queue")).strong())
                 .default_open(true)
                 .show(ui, |ui| {
                     let items: Vec<(usize, String, String, ExportJobStatus)> = self
@@ -375,20 +390,20 @@ impl KadrixApp {
                     };
                     for (index, name, label, status) in items {
                         let status_text = match &status {
-                            ExportJobStatus::Pending => "ожидает".to_owned(),
+                            ExportJobStatus::Pending => self.t("export.status_pending").to_owned(),
                             ExportJobStatus::Rendering => {
-                                format!("рендерится ({:.0}%)", rendering_fraction * 100.0)
+                                format!("{} ({:.0}%)", self.t("export.status_rendering"), rendering_fraction * 100.0)
                             }
-                            ExportJobStatus::Done => "готов".to_owned(),
-                            ExportJobStatus::Canceled => "отменён".to_owned(),
-                            ExportJobStatus::Failed(error) => format!("ошибка: {error}"),
+                            ExportJobStatus::Done => self.t("export.status_done").to_owned(),
+                            ExportJobStatus::Canceled => self.t("export.status_canceled").to_owned(),
+                            ExportJobStatus::Failed(error) => format!("{} {error}", self.t("export.status_error")),
                         };
                         ui.horizontal(|ui| {
                             ui.label(format!("{status_text} · {name} · {label}"));
-                            if status == ExportJobStatus::Pending && ui.button("Убрать").clicked()
+                            if status == ExportJobStatus::Pending && ui.button(self.t("export.remove")).clicked()
                             {
                                 self.export_queue.remove(index);
-                                self.status = format!("Задание убрано из очереди: {name}");
+                                self.status = format!("{} {name}", self.t("export.removed_status"));
                             }
                         });
                     }
@@ -398,7 +413,7 @@ impl KadrixApp {
                             ExportJobStatus::Pending | ExportJobStatus::Rendering
                         )
                     });
-                    if has_finished && ui.button("Очистить завершённые").clicked()
+                    if has_finished && ui.button(self.t("export.clear_finished")).clicked()
                     {
                         self.export_queue.retain(|item| {
                             matches!(
@@ -409,27 +424,27 @@ impl KadrixApp {
                     }
                 });
         }
-        egui::CollapsingHeader::new(egui::RichText::new("Результат").strong())
+        egui::CollapsingHeader::new(egui::RichText::new(self.t("export.result")).strong())
             .default_open(true)
             .show(ui, |ui| {
                 if let Some(path) = self.last_export_path.clone().filter(|p| p.is_file()) {
-                    ui.label(format!("Готовый файл: {}", path.display()));
+                    ui.label(format!("{} {}", self.t("export.done_file_label"), path.display()));
                     let bytes = std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
-                    ui.label(format!("Размер: {:.1} МБ", bytes as f64 / 1_000_000.0));
+                    ui.label(format!("{} {:.1} {}", self.t("export.size_label"), bytes as f64 / 1_000_000.0, self.t("export.size_mb")));
                     ui.horizontal(|ui| {
-                        if ui.button("Открыть файл").clicked() {
+                        if ui.button(self.t("export.open_file")).clicked() {
                             if let Err(error) = Command::new("xdg-open").arg(&path).spawn() {
-                                self.status = format!("Не удалось открыть экспорт: {error}");
+                                self.status = format!("{} {error}", self.t("export.open_failed"));
                             }
                         }
-                        if ui.button("Показать в папке").clicked() {
+                        if ui.button(self.t("export.show_folder")).clicked() {
                             reveal_in_file_manager(&path);
                         }
                     });
                 } else {
                     ui.label(
                         egui::RichText::new(
-                            "Готового экспорта в этой сессии пока нет. Существующий файл на диске рендер не перезаписывает до успешного завершения.",
+                            self.t("export.no_result_hint"),
                         )
                         .size(12.0)
                         .color(theme::TEXT_SECONDARY),
