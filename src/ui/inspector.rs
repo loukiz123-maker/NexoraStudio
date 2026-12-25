@@ -779,6 +779,7 @@ impl KadrixApp {
     }
 
     fn draw_transition_section(&mut self, ui: &mut egui::Ui) {
+        let lang = self.lang();
         let right_id = self
             .selected_transition
             .filter(|id| self.clips.iter().any(|clip| clip.id == *id))
@@ -811,7 +812,7 @@ impl KadrixApp {
         };
         let locked = self.track_locked(right_clip.track);
         ui.separator();
-        ui.label(egui::RichText::new("Переход на стыке").strong());
+        ui.label(egui::RichText::new(self.t("insp.tr_title")).strong());
         let current = right_clip.transition();
         let mut kind = current
             .map(|t| t.kind)
@@ -820,22 +821,22 @@ impl KadrixApp {
         ui.add_enabled_ui(!locked, |ui| {
             let mut apply_kind: Option<crate::media::TransitionKind> = None;
             egui::ComboBox::from_id_salt("transition-kind")
-                .selected_text(kind.ru_name())
+                .selected_text(kind.label_for(lang))
                 .width(ui.available_width())
                 .show_ui(ui, |ui| {
                     for k in crate::media::TransitionKind::ALL {
-                        if ui.selectable_value(&mut kind, k, k.ru_name()).clicked() {
+                        if ui.selectable_value(&mut kind, k, k.label_for(lang)).clicked() {
                             apply_kind = Some(k);
                         }
                     }
                 });
             if let Some(k) = apply_kind {
                 self.apply_transition_to_junction(right_id, k, duration, true);
-                self.status = self.transition_added_status(right_id, "Переход применён");
+                self.status = self.transition_added_status(right_id, self.t("tl.transition_applied"));
                 return;
             }
             if ui
-                .add(egui::Slider::new(&mut duration, 0.1..=2.0).text("Длительность, сек"))
+                .add(egui::Slider::new(&mut duration, 0.1..=2.0).text(self.t("insp.tr_duration")))
                 .changed()
             {
                 self.remember_edit_coalesced();
@@ -848,39 +849,39 @@ impl KadrixApp {
             if let Some(eff) = self.eff_duration_for(right_id) {
                 if (eff - duration).abs() > 0.001 {
                     ui.label(
-                        egui::RichText::new(format!("Фактическая длительность: {eff:.2} с"))
+                        egui::RichText::new(format!("{} {eff:.2} {}", self.t("insp.tr_effective_label"), self.t("tl.seconds_short")))
                             .size(12.0)
                             .color(theme::TEXT_SECONDARY),
                     );
                 }
             } else if current.is_some() {
                 ui.label(
-                    egui::RichText::new("Запасных кадров на стыке нет: переход не действует")
+                    egui::RichText::new(self.t("insp.tr_no_handles"))
                         .size(12.0)
                         .color(theme::TEXT_SECONDARY),
                 );
             }
-            if current.is_some() && ui.button("Удалить переход").clicked() {
+            if current.is_some() && ui.button(self.t("tl.remove_transition")).clicked() {
                 self.remove_transition_at(right_id, true);
-                self.status = "Переход удалён.".into();
+                self.status = self.t("tl.transition_removed").into();
                 return;
             }
             if !self.apply_all_confirm {
-                if ui.button("Применить ко всем стыкам").clicked() {
+                if ui.button(self.t("insp.tr_apply_all")).clicked() {
                     self.apply_all_confirm = true;
                 }
             } else {
-                ui.label("Применить этот переход ко всем стыкам?");
+                ui.label(self.t("insp.tr_apply_all_confirm"));
                 ui.horizontal(|ui| {
-                    if ui.button("Да").clicked() {
+                    if ui.button(self.t("insp.yes")).clicked() {
                         let count = self.apply_transition_to_all(kind, duration);
                         self.status = if count > 0 {
-                            format!("Переход применён к стыкам: {count}.")
+                            format!("{} {count}.", self.t("insp.tr_applied_all_label"))
                         } else {
-                            "Стыков для перехода не найдено.".into()
+                            self.t("insp.tr_no_junctions").into()
                         };
                     }
-                    if ui.button("Нет").clicked() {
+                    if ui.button(self.t("insp.no")).clicked() {
                         self.apply_all_confirm = false;
                     }
                 });
@@ -888,7 +889,7 @@ impl KadrixApp {
         });
         if locked {
             ui.label(
-                egui::RichText::new("Дорожка заблокирована: переход изменить нельзя")
+                egui::RichText::new(self.t("insp.tr_locked_note"))
                     .size(12.0)
                     .color(theme::TEXT_SECONDARY),
             );
@@ -1152,16 +1153,19 @@ impl KadrixApp {
         clip_id: u64,
         clip_locked: bool,
     ) {
+        let lang = self.lang();
         let original_effect = self.clips[index].effect;
         let mut selected_effect = original_effect;
         if clip_locked {
             ui.label(format!(
-                "Эффект: {} (дорожка заблокирована)",
-                original_effect.label()
+                "{} {} ({})",
+                self.t("insp.fx_locked_label"),
+                original_effect.label_for(lang),
+                self.t("insp.track_locked_short")
             ));
         } else {
             egui::ComboBox::from_id_salt(("clip_effect_preset", clip_id))
-                .selected_text(selected_effect.label())
+                .selected_text(selected_effect.label_for(lang))
                 .width(ui.available_width())
                 .show_ui(ui, |ui| {
                     for effect in [
@@ -1173,7 +1177,7 @@ impl KadrixApp {
                         media::EffectPreset::Sharpen,
                         media::EffectPreset::SoftFocus,
                     ] {
-                        ui.selectable_value(&mut selected_effect, effect, effect.label());
+                        ui.selectable_value(&mut selected_effect, effect, effect.label_for(lang));
                     }
                 });
         }
@@ -1186,7 +1190,7 @@ impl KadrixApp {
         if ui
             .add_enabled(
                 !clip_locked && selected_effect != media::EffectPreset::None,
-                egui::Slider::new(&mut intensity, 0.0..=1.0).text("Сила эффекта"),
+                egui::Slider::new(&mut intensity, 0.0..=1.0).text(self.t("media.effect_strength")),
             )
             .changed()
         {
@@ -1195,7 +1199,7 @@ impl KadrixApp {
             self.seek_timeline();
         }
         ui.label(
-            egui::RichText::new("Эффект применяется в предпросмотре и экспорте.")
+            egui::RichText::new(self.t("insp.fx_note"))
                 .size(12.0)
                 .color(theme::TEXT_SECONDARY),
         );

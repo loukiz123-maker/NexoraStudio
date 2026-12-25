@@ -923,6 +923,52 @@ static CATALOG: &[(&str, &str, &str)] = &[
         "Авто бит: найдено битов",
         "Auto beat: beats found",
     ),
+    ("insp.fx_locked_label", "Эффект:", "Effect:"),
+    ("insp.track_locked_short", "дорожка заблокирована", "track locked"),
+    (
+        "insp.fx_note",
+        "Эффект применяется в предпросмотре и экспорте.",
+        "The effect applies in preview and export.",
+    ),
+    ("insp.tr_title", "Переход на стыке", "Junction transition"),
+    ("insp.tr_duration", "Длительность, сек", "Duration, sec"),
+    (
+        "insp.tr_effective_label",
+        "Фактическая длительность:",
+        "Effective duration:",
+    ),
+    (
+        "insp.tr_no_handles",
+        "Запасных кадров на стыке нет: переход не действует",
+        "No spare frames at the junction: transition has no effect",
+    ),
+    (
+        "insp.tr_apply_all",
+        "Применить ко всем стыкам",
+        "Apply to all junctions",
+    ),
+    (
+        "insp.tr_apply_all_confirm",
+        "Применить этот переход ко всем стыкам?",
+        "Apply this transition to all junctions?",
+    ),
+    ("insp.yes", "Да", "Yes"),
+    ("insp.no", "Нет", "No"),
+    (
+        "insp.tr_applied_all_label",
+        "Переход применён к стыкам:",
+        "Transition applied to junctions:",
+    ),
+    (
+        "insp.tr_no_junctions",
+        "Стыков для перехода не найдено.",
+        "No junctions found for the transition.",
+    ),
+    (
+        "insp.tr_locked_note",
+        "Дорожка заблокирована: переход изменить нельзя",
+        "Track is locked: the transition cannot be changed",
+    ),
 ];
 
 impl crate::KadrixApp {
