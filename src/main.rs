@@ -128,6 +128,44 @@ impl MaterialSort {
     }
 }
 
+/// Режим отображения медиатеки: сетка мини-карточек, список строк
+/// или компактные однострочные элементы. Умолчание — список
+/// (прежний вид).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MediaView {
+    Grid,
+    List,
+    Compact,
+}
+
+impl MediaView {
+    const ALL: [(Self, &'static str); 3] = [
+        (Self::Grid, "Сетка"),
+        (Self::List, "Список"),
+        (Self::Compact, "Компакт"),
+    ];
+
+    fn label(self) -> &'static str {
+        Self::ALL
+            .iter()
+            .find(|(view, _)| *view == self)
+            .map(|(_, label)| *label)
+            .unwrap_or("Список")
+    }
+}
+
+impl Default for MediaView {
+    fn default() -> Self {
+        Self::List
+    }
+}
+
+/// Число колонок сетки медиатеки по доступной ширине панели
+/// (карточка ≈150 px + зазор 6 px).
+fn media_grid_columns(available_width: f32) -> usize {
+    ((available_width + 6.0) / 156.0).floor().max(1.0) as usize
+}
+
 fn next_bin_name(bins: &[MediaBin]) -> String {
     let mut number = 1;
     loop {
@@ -2239,6 +2277,7 @@ struct KadrixApp {
     material_category: MaterialCategory,
     material_search: String,
     material_sort: MaterialSort,
+    media_view: MediaView,
     material_sort_asc: bool,
     material_meta_cache: HashMap<u64, (i64, u64)>,
     bins: Vec<MediaBin>,
@@ -2629,6 +2668,7 @@ impl Default for KadrixApp {
             material_category: MaterialCategory::Video,
             material_search: String::new(),
             material_sort: MaterialSort::Name,
+            media_view: MediaView::List,
             material_sort_asc: true,
             material_meta_cache: HashMap::new(),
             bins: Vec::new(),
@@ -10325,6 +10365,26 @@ mod project_tests {
                 duration: 0.75,
             })
         );
+    }
+
+    #[test]
+    fn media_view_modes_and_grid_columns() {
+        use super::{media_grid_columns, MediaView};
+        assert_eq!(MediaView::default(), MediaView::List);
+        assert_eq!(MediaView::ALL.len(), 3);
+        let mut seen = Vec::new();
+        for (view, label) in MediaView::ALL {
+            assert!(!label.is_empty());
+            assert_eq!(view.label(), label);
+            assert!(!seen.contains(&view), "duplicate view {view:?}");
+            seen.push(view);
+        }
+        assert_eq!(media_grid_columns(0.0), 1);
+        assert_eq!(media_grid_columns(100.0), 1);
+        assert_eq!(media_grid_columns(156.0), 1);
+        assert_eq!(media_grid_columns(320.0), 2);
+        assert_eq!(media_grid_columns(480.0), 3);
+        assert_eq!(media_grid_columns(1200.0), 7);
     }
 
     #[test]
