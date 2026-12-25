@@ -2144,26 +2144,28 @@ fn export_dimensions(preset: Option<(u32, u32)>, project: (u32, u32)) -> (u32, u
 
 /// Платформенные пресеты экспорта: только реальные параметры рендера —
 /// разрешение и профиль кодирования (контейнер всегда MP4, H.264 + AAC).
+/// Первое поле — ключ каталога `export.plat_*` (подпись разрешается
+/// вызывающим кодом через `t()`), не готовый текст.
 /// Индекс выбора 0 означает «нет пресета»: параметры задаются вручную.
 const PLATFORM_EXPORT_PRESETS: &[(&str, (u32, u32), media::RenderProfile)] = &[
     (
-        "YouTube · 1080p",
+        "export.plat_youtube_1080",
         (1920, 1080),
         media::RenderProfile::Balanced,
     ),
-    ("YouTube · 4K", (3840, 2160), media::RenderProfile::Balanced),
+    ("export.plat_youtube_4k", (3840, 2160), media::RenderProfile::Balanced),
     (
-        "Вертикаль 9:16 (Shorts, Reels, Клипы)",
+        "export.plat_vertical",
         (1080, 1920),
         media::RenderProfile::Fast,
     ),
-    ("Telegram · 720p", (1280, 720), media::RenderProfile::Fast),
+    ("export.plat_telegram", (1280, 720), media::RenderProfile::Fast),
     (
-        "Квадрат 1:1 для соцсетей",
+        "export.plat_square",
         (1080, 1080),
         media::RenderProfile::Fast,
     ),
-    ("Веб · 480p", (854, 480), media::RenderProfile::Fast),
+    ("export.plat_web", (854, 480), media::RenderProfile::Fast),
 ];
 
 fn platform_export_preset(
@@ -7108,7 +7110,7 @@ impl KadrixApp {
             if approved {
                 self.start_export_to(path);
             } else {
-                self.status = "Экспорт отменён; существующий файл не изменён.".into();
+                self.status = self.t("export.overwrite_cancelled").into();
             }
         }
     }
@@ -7117,7 +7119,7 @@ impl KadrixApp {
     /// Если рендер сейчас не выполняется, задание запускается сразу.
     fn enqueue_export(&mut self, path: PathBuf) {
         if path.is_dir() {
-            self.status = "Не удалось начать экспорт: выбрана папка вместо файла.".into();
+            self.status = self.t("export.folder_instead_of_file").into();
             return;
         }
         let (width, height) = export_dimensions(self.export_preset, (self.width, self.height));
@@ -7134,7 +7136,10 @@ impl KadrixApp {
             profile: self.render_profile,
             use_vaapi: self.use_vaapi && media::vaapi_usable(),
         };
-        let label = format!("{width}×{height} · {}", self.render_profile.label());
+        let label = format!(
+            "{width}×{height} · {}",
+            self.render_profile.label_for(self.lang())
+        );
         let file_name = path
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
@@ -7145,7 +7150,8 @@ impl KadrixApp {
             status: ExportJobStatus::Pending,
             request,
         });
-        self.status = format!("Добавлено в очередь экспорта: {file_name}");
+        let added = self.t("export.added_to_queue");
+        self.status = format!("{added}: {file_name}");
         self.pump_export_queue();
     }
 
@@ -12273,6 +12279,13 @@ mod project_tests {
             let (name, (width, height), _profile) =
                 super::platform_export_preset(selection).unwrap();
             assert!(!name.is_empty());
+            for lang in [crate::i18n::Lang::Ru, crate::i18n::Lang::En] {
+                assert_ne!(
+                    crate::i18n::tr(lang, name),
+                    name,
+                    "{name}: ключ отсутствует в каталоге"
+                );
+            }
             assert!(width >= 2 && height >= 2, "{name}: вырожденное разрешение");
             assert_eq!(
                 (width % 2, height % 2),

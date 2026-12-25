@@ -21,12 +21,17 @@ pub enum RenderProfile {
 }
 
 impl RenderProfile {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Fast => "Быстрый · 1080p без лишней нагрузки",
-            Self::Balanced => "Сбалансированный · компактнее файл",
-            Self::Quality => "Высокое качество · медленнее",
-        }
+    /// Локализованная подпись профиля (ключи `export.profile_*` —
+    /// те же тексты, что в комбобоксе страницы «Экспорт»).
+    pub fn label_for(self, lang: crate::i18n::Lang) -> &'static str {
+        crate::i18n::tr(
+            lang,
+            match self {
+                Self::Fast => "export.profile_fast",
+                Self::Balanced => "export.profile_balanced",
+                Self::Quality => "export.profile_quality",
+            },
+        )
     }
 
     fn encoder_preset(self) -> &'static str {

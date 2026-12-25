@@ -124,7 +124,7 @@ impl KadrixApp {
                 ui.label(self.t("export.platform_preset"));
                 let none_manual = self.t("export.none_manual");
                 let platform_text = match platform_export_preset(self.export_platform_preset) {
-                    Some((name, (w, h), _)) => format!("{name} — {w}×{h}"),
+                    Some((key, (w, h), _)) => format!("{} — {w}×{h}", self.t(key)),
                     None => none_manual.to_owned(),
                 };
                 egui::ComboBox::from_id_salt("export_platform_preset")
@@ -132,10 +132,10 @@ impl KadrixApp {
                     .width(ui.available_width())
                     .show_ui(ui, |ui| {
                         ui.selectable_value(&mut self.export_platform_preset, 0, none_manual);
-                        for (index, (name, dims, profile)) in
+                        for (index, (key, dims, profile)) in
                             PLATFORM_EXPORT_PRESETS.iter().enumerate()
                         {
-                            let label = format!("{name} — {}×{}", dims.0, dims.1);
+                            let label = format!("{} — {}×{}", self.t(key), dims.0, dims.1);
                             if ui
                                 .selectable_value(
                                     &mut self.export_platform_preset,

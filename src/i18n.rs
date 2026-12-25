@@ -1494,6 +1494,35 @@ static CATALOG: &[(&str, &str, &str)] = &[
     ("pal.cmd_tool_selection", "Инструмент «Выбор»", "Selection tool"),
     ("pal.cmd_edit_insert", "Режим размещения Insert", "Insert edit mode"),
     ("pal.cmd_edit_overwrite", "Режим размещения Overwrite", "Overwrite edit mode"),
+    ("export.plat_youtube_1080", "YouTube · 1080p", "YouTube · 1080p"),
+    ("export.plat_youtube_4k", "YouTube · 4K", "YouTube · 4K"),
+    (
+        "export.plat_vertical",
+        "Вертикаль 9:16 (Shorts, Reels, Клипы)",
+        "Vertical 9:16 (Shorts, Reels, Clips)",
+    ),
+    ("export.plat_telegram", "Telegram · 720p", "Telegram · 720p"),
+    (
+        "export.plat_square",
+        "Квадрат 1:1 для соцсетей",
+        "Square 1:1 for social media",
+    ),
+    ("export.plat_web", "Веб · 480p", "Web · 480p"),
+    (
+        "export.folder_instead_of_file",
+        "Не удалось начать экспорт: выбрана папка вместо файла.",
+        "Could not start export: a folder was selected instead of a file.",
+    ),
+    (
+        "export.added_to_queue",
+        "Добавлено в очередь экспорта",
+        "Added to the export queue",
+    ),
+    (
+        "export.overwrite_cancelled",
+        "Экспорт отменён; существующий файл не изменён.",
+        "Export cancelled; the existing file was not changed.",
+    ),
 ];
 
 impl crate::KadrixApp {
