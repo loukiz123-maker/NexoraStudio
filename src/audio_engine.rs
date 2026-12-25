@@ -9,6 +9,7 @@ use crate::media::AudioSourceDesc;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::collections::VecDeque;
 use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -109,6 +110,133 @@ fn decay_db(value: f32, db: f64) -> f32 {
     }
 }
 
+static TAP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// FIFO-отводы индивидуальных дорожек: движок создаёт именованные
+/// каналы в temp-каталоге, граф таймлайна дополнительно пишет в них
+/// подмиксы дорожек (после громкости/панорамы клипов, до лимитера),
+/// а потоки читателей считают пики каждой дорожки независимо.
+/// Всё best-effort: нет mkfifo — отводов нет, мастер-метр работает как раньше.
+pub struct TrackTaps {
+    dir: PathBuf,
+    entries: Vec<(i32, PathBuf)>,
+}
+
+impl TrackTaps {
+    pub fn create(tracks: &[i32]) -> Option<TrackTaps> {
+        if tracks.is_empty() {
+            return None;
+        }
+        let serial = TAP_COUNTER.fetch_add(1, Ordering::AcqRel);
+        let dir = std::env::temp_dir().join(format!(
+            "nexora-taps-{}-{}",
+            std::process::id(),
+            serial
+        ));
+        std::fs::create_dir_all(&dir).ok()?;
+        let mut entries: Vec<(i32, PathBuf)> = Vec::new();
+        for track in tracks {
+            let path = dir.join(format!("track{track}.fifo"));
+            match Command::new("mkfifo").arg(&path).status() {
+                Ok(status) if status.success() => entries.push((*track, path)),
+                _ => {
+                    for (_, created) in &entries {
+                        let _ = std::fs::remove_file(created);
+                    }
+                    let _ = std::fs::remove_dir(&dir);
+                    return None;
+                }
+            }
+        }
+        Some(TrackTaps { dir, entries })
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    pub fn path_for(&self, track: i32) -> Option<&Path> {
+        self.entries
+            .iter()
+            .find(|(entry_track, _)| *entry_track == track)
+            .map(|(_, path)| path.as_path())
+    }
+
+    fn cleanup(&self) {
+        for (_, path) in &self.entries {
+            let _ = std::fs::remove_file(path);
+        }
+        let _ = std::fs::remove_dir(&self.dir);
+    }
+}
+
+impl Drop for TrackTaps {
+    fn drop(&mut self) {
+        self.cleanup();
+    }
+}
+
+/// Поток читателя одного отвода: открывает FIFO неблокирующе
+/// (FFmpeg откроет писательскую сторону), считает пики чанков.
+fn spawn_tap_reader(
+    path: PathBuf,
+    channels: usize,
+    stop: Arc<AtomicBool>,
+    levels: Arc<(AtomicU32, AtomicU32)>,
+) -> JoinHandle<()> {
+    std::thread::Builder::new()
+        .name("kadrix-track-tap".to_owned())
+        .spawn(move || {
+            use std::os::unix::fs::OpenOptionsExt;
+            let mut file = loop {
+                if stop.load(Ordering::Acquire) {
+                    return;
+                }
+                match std::fs::OpenOptions::new()
+                    .read(true)
+                    .custom_flags(0o4000)
+                    .open(&path)
+                {
+                    Ok(opened) => break opened,
+                    Err(_) => std::thread::sleep(std::time::Duration::from_millis(10)),
+                }
+            };
+            let mut chunk = [0_u8; 16384];
+            loop {
+                if stop.load(Ordering::Acquire) {
+                    return;
+                }
+                match file.read(&mut chunk) {
+                    Ok(0) => return,
+                    Ok(read) => {
+                        let mut samples: Vec<i16> = Vec::with_capacity(read / 2);
+                        for pair in chunk[..read].chunks_exact(2) {
+                            samples.push(i16::from_le_bytes([pair[0], pair[1]]));
+                        }
+                        let (left, right) = channel_peaks(&samples, channels);
+                        levels.0.store(left.to_bits(), Ordering::Release);
+                        levels.1.store(right.to_bits(), Ordering::Release);
+                    }
+                    Err(ref error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(std::time::Duration::from_millis(3));
+                    }
+                    Err(_) => return,
+                }
+            }
+        })
+        .expect("поток читателя отвода дорожки")
+}
+
+/// Откат запуска при ошибке устройства: остановить читателей и декодер.
+fn abort_tap_start(mut child: Child, stop: &AtomicBool, threads: Vec<JoinHandle<()>>) {
+    stop.store(true, Ordering::Release);
+    let _ = child.kill();
+    let _ = child.wait();
+    for thread in threads {
+        let _ = thread.join();
+    }
+}
+
 /// Позиция таймлайна по аудиочасам: старт плюс отыгранные сэмплы.
 pub(crate) fn clock_position(from: f64, played_frames: u64, sample_rate: u32) -> f64 {
     from.max(0.0) + played_frames as f64 / sample_rate.max(1) as f64
@@ -127,6 +255,10 @@ struct EngineInner {
     sources: Vec<AudioSourceDesc>,
     stream: Option<cpal::Stream>,
     reader_thread: Option<JoinHandle<()>>,
+    /// Пики отводов по дорожкам (индекс дорожки, L, R биты f32).
+    tap_levels: Vec<(i32, Arc<(AtomicU32, AtomicU32)>)>,
+    tap_threads: Vec<JoinHandle<()>>,
+    taps: Option<TrackTaps>,
 }
 
 pub struct AudioEngine {
@@ -186,6 +318,26 @@ impl AudioEngine {
         }
     }
 
+    /// Живые пики отводов по дорожкам: (индекс дорожки, L, R) в
+    /// линейной шкале 0..=1, сигнал после громкости/панорамы дорожки,
+    /// до мастер-лимитера. Пустой вектор без отводов/воспроизведения.
+    pub fn track_levels(&self) -> Vec<(i32, f32, f32)> {
+        match self.inner.as_ref() {
+            Some(inner) => inner
+                .tap_levels
+                .iter()
+                .map(|(track, levels)| {
+                    (
+                        *track,
+                        f32::from_bits(levels.0.load(Ordering::Acquire)),
+                        f32::from_bits(levels.1.load(Ordering::Acquire)),
+                    )
+                })
+                .collect(),
+            None => Vec::new(),
+        }
+    }
+
     /// Запуск смешанного потока. `args` — полный список аргументов
     /// FFmpeg (график строится в `media::timeline_playback_audio_args`
     /// или `source_playback_audio_args`).
@@ -195,6 +347,7 @@ impl AudioEngine {
         from: f64,
         source: bool,
         sources: Vec<AudioSourceDesc>,
+        taps: Option<TrackTaps>,
     ) -> Result<(), String> {
         self.stop();
         if args.is_empty() {
@@ -211,6 +364,24 @@ impl AudioEngine {
         let sample_rate = config.sample_rate.0;
         let channels = config.channels.max(1);
 
+        let stop = Arc::new(AtomicBool::new(false));
+        // Читатели отводов стартуют ДО ffmpeg: они ждут открытия
+        // FIFO, а FFmpeg блокируется на открытии писательской стороны,
+        // пока читатель не появится.
+        let mut tap_levels: Vec<(i32, Arc<(AtomicU32, AtomicU32)>)> = Vec::new();
+        let mut tap_threads: Vec<JoinHandle<()>> = Vec::new();
+        if let Some(tap_set) = taps.as_ref() {
+            for (track, path) in &tap_set.entries {
+                let levels = Arc::new((AtomicU32::new(0), AtomicU32::new(0)));
+                tap_levels.push((*track, levels.clone()));
+                tap_threads.push(spawn_tap_reader(
+                    path.clone(),
+                    channels as usize,
+                    stop.clone(),
+                    levels,
+                ));
+            }
+        }
         let mut child = Command::new("ffmpeg")
             .args(&args)
             .stdin(Stdio::null())
@@ -225,7 +396,6 @@ impl AudioEngine {
         };
 
         let buffer: SampleBuffer = Arc::new(Mutex::new(VecDeque::new()));
-        let stop = Arc::new(AtomicBool::new(false));
         let reader_buffer = buffer.clone();
         let reader_stop = stop.clone();
         let reader_thread = std::thread::Builder::new()
@@ -264,7 +434,7 @@ impl AudioEngine {
 
         let played_frames = Arc::new(AtomicU64::new(0));
         let levels: Arc<(AtomicU32, AtomicU32)> = Arc::new((AtomicU32::new(0), AtomicU32::new(0)));
-        let stream = build_output_stream(
+        let stream = match build_output_stream(
             &device,
             &config,
             buffer,
@@ -272,10 +442,17 @@ impl AudioEngine {
             levels.clone(),
             channels,
             supported.sample_format(),
-        )?;
-        stream
-            .play()
-            .map_err(|error| format!("старт устройства звука: {error}"))?;
+        ) {
+            Ok(stream) => stream,
+            Err(error) => {
+                abort_tap_start(child, &stop, tap_threads);
+                return Err(error);
+            }
+        };
+        if let Err(error) = stream.play() {
+            abort_tap_start(child, &stop, tap_threads);
+            return Err(format!("старт устройства звука: {error}"));
+        }
 
         self.inner = Some(EngineInner {
             child: Some(child),
@@ -288,6 +465,9 @@ impl AudioEngine {
             sources,
             stream: Some(stream),
             reader_thread: Some(reader_thread),
+            tap_levels,
+            tap_threads,
+            taps,
         });
         Ok(())
     }
@@ -306,6 +486,9 @@ impl AudioEngine {
         inner.stream = None;
         if let Some(reader) = inner.reader_thread.take() {
             let _ = reader.join();
+        }
+        for thread in inner.tap_threads.drain(..) {
+            let _ = thread.join();
         }
     }
 }
@@ -383,6 +566,23 @@ fn build_output_stream(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn track_taps_create_fifos_and_cleanup() {
+        use std::os::unix::fs::FileTypeExt;
+        let taps = super::TrackTaps::create(&[0, 2]).expect("отводы создаются");
+        for track in [0, 2] {
+            let metadata = std::fs::metadata(taps.path_for(track).unwrap()).unwrap();
+            assert!(metadata.file_type().is_fifo(), "track {track} не FIFO");
+        }
+        assert!(taps.path_for(9).is_none());
+        assert!(super::TrackTaps::create(&[]).is_none());
+        let dir = taps.dir().to_path_buf();
+        drop(taps);
+        assert!(!dir.exists(), "каталог отводов убран: {}", dir.display());
+        // Не запущенный движок отдаёт пустые уровни дорожек.
+        assert_eq!(super::AudioEngine::new().track_levels(), Vec::new());
+    }
+
     #[test]
     fn clock_position_tracks_audio_samples() {
         assert_eq!(super::clock_position(2.5, 0, 48000), 2.5);

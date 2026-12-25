@@ -2403,6 +2403,8 @@ struct KadrixApp {
     /// (движок отдаёт мгновенные пики последнего колбэка).
     meter_peak_l: audio_engine::PeakHoldMeter,
     meter_peak_r: audio_engine::PeakHoldMeter,
+    /// Баллистика индивидуальных метров дорожек (индекс дорожки → L, R).
+    track_meters: std::collections::HashMap<i32, (audio_engine::PeakHoldMeter, audio_engine::PeakHoldMeter)>,
     last_coalesced_edit: Option<Instant>,
     project_name: String,
     screen: AppScreen,
@@ -2764,6 +2766,7 @@ impl Default for KadrixApp {
             master_volume: 1.0,
             meter_peak_l: audio_engine::PeakHoldMeter::default(),
             meter_peak_r: audio_engine::PeakHoldMeter::default(),
+            track_meters: std::collections::HashMap::new(),
             proxy_worker: None,
             proxy_cancel: Arc::new(AtomicBool::new(false)),
             proxy_progress: Arc::new(Mutex::new(0.0)),
@@ -5915,7 +5918,7 @@ impl KadrixApp {
                 asset.path.display(),
                 at.max(0.0)
             ));
-            if let Err(error) = self.audio_engine.start(args, at.max(0.0), true, vec![desc]) {
+            if let Err(error) = self.audio_engine.start(args, at.max(0.0), true, vec![desc], None) {
                 self.log_audio(format!("source audio недоступен: {error}"));
             }
         }
@@ -8529,6 +8532,23 @@ impl KadrixApp {
         }
         let (rate, channels) = self.audio_engine.output_format();
         let total = self.timeline_duration();
+        // Отводы индивидуальных дорожек (best-effort): дорожки клипов
+        // с аудио; граф оставит только реально слышимые.
+        let mut tap_tracks: Vec<i32> = Vec::new();
+        for clip in &self.clips {
+            let track = clip.track as i32;
+            if clip.duration > 0.0
+                && !tap_tracks.contains(&track)
+                && self
+                    .media
+                    .iter()
+                    .any(|asset| asset.id == clip.media_id && asset.has_audio)
+            {
+                tap_tracks.push(track);
+            }
+        }
+        let taps = audio_engine::TrackTaps::create(&tap_tracks);
+        let tap_dir = taps.as_ref().map(|set| set.dir().to_path_buf());
         let (args, sources) = media::timeline_playback_audio_args(
             &self.clips,
             &self.media,
@@ -8539,6 +8559,7 @@ impl KadrixApp {
             rate,
             channels,
             total,
+            tap_dir.as_deref(),
         );
         if sources.is_empty() {
             self.log_audio("timeline: слышимых источников нет".to_owned());
@@ -8554,7 +8575,7 @@ impl KadrixApp {
                 source.path.display()
             ));
         }
-        if let Err(error) = self.audio_engine.start(args, from, false, sources) {
+        if let Err(error) = self.audio_engine.start(args, from, false, sources, taps) {
             self.log_audio(format!("timeline audio недоступен: {error}"));
             self.status = format!("Звук недоступен: {error}");
         }

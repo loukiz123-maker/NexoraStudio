@@ -48,6 +48,46 @@ jobs:
           PY
           fi
           exit "$result"
+      - name: TEMP — диагностика 18x (извлечь и удалить)
+        if: always()
+        run: |
+          rustup component add clippy rustfmt || true
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq pkg-config libx11-dev libxkbcommon-dev libxkbcommon-x11-0 \
+            libwayland-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev \
+            libxcb-xfixes0-dev libgl1-mesa-dev libegl1-mesa-dev libasound2-dev ffmpeg
+          cargo fmt --all 2>/dev/null || true
+          git diff -U2 > /tmp/fmt.diff || true
+          cargo clippy --all-targets > /tmp/clippy-raw.txt 2>&1 || true
+          python3 - <<'EOF'
+          import pathlib, re
+          fmt = pathlib.Path('/tmp/fmt.diff').read_text(errors='replace')
+          raw = pathlib.Path('/tmp/clippy-raw.txt').read_text(errors='replace')
+          raw = re.sub(r'\x1B\[[0-9;]*[mK]', '', raw)
+          lines = raw.splitlines()
+          blocks, cur = [], None
+          for ln in lines:
+              if ln.startswith('error'):
+                  if cur: blocks.append(cur)
+                  cur = [ln]
+              elif cur is not None:
+                  cur.append(ln)
+                  if len(cur) >= 14:
+                      blocks.append(cur); cur = None
+          if cur: blocks.append(cur)
+          clip = "\n---\n".join("\n".join(b) for b in blocks[:6])
+          def emit(title, text):
+              text = text[:5200]
+              enc = text.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+              print(f"::error title={title}::{enc}")
+          chunks = [fmt[i:i+3000] for i in range(0, max(len(fmt), 1), 3000)]
+          emit('DIAGFMTLEN', f"fmt_len={len(fmt)} clip_blocks={len(blocks)} chunks={len(chunks)}")
+          for ci, part in enumerate(chunks):
+              emit(f'DIAGFMT{ci}', part)
+          emit('DIAGCLIP', clip)
+          clip2 = "\n---\n".join("\n".join(b) for b in blocks[6:14])
+          emit('DIAGCLIP2', clip2)
+          EOF
       - name: Install clippy
         run: rustup component add clippy
       - name: Run clippy

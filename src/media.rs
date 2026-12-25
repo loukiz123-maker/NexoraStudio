@@ -4690,7 +4690,7 @@ mod tests {
         // Файлы не существуют: граф строится только для существующих путей,
         // поэтому проверяем фильтрацию, затем подменяем путь существующим.
         let (args, sources) = super::timeline_playback_audio_args(
-            &clips, &media, &tracks, 1, 1.0, 0.0, 48000, 2, 6.0,
+            &clips, &media, &tracks, 1, 1.0, 0.0, 48000, 2, 6.0, None,
         );
         assert!(args.is_empty() && sources.is_empty());
         let media = vec![
@@ -4704,7 +4704,7 @@ mod tests {
             },
         ];
         let (args, sources) = super::timeline_playback_audio_args(
-            &clips, &media, &tracks, 1, 1.0, 0.0, 48000, 2, 6.0,
+            &clips, &media, &tracks, 1, 1.0, 0.0, 48000, 2, 6.0, None,
         );
         let joined = args.join(" ");
         // Связанная пара звучит один раз: видео-источник (id 1) исключён,
@@ -5206,6 +5206,7 @@ mod tests {
             48000,
             2,
             4.0,
+            None,
         );
         let joined = args.join(" ");
         assert!(
@@ -5222,11 +5223,78 @@ mod tests {
             48000,
             1,
             4.0,
+            None,
         );
         assert!(
             !args.join(" ").contains("pan=stereo"),
             "mono output must skip pan filter"
         );
+    }
+
+    #[test]
+    fn playback_audio_graph_builds_track_taps() {
+        use std::path::PathBuf;
+        let media = vec![super::Media {
+            id: 2,
+            path: PathBuf::from("Cargo.toml"),
+            duration: 10.0,
+            width: 0,
+            height: 0,
+            fps: 0.0,
+            has_video: false,
+            has_audio: true,
+            favorite: false,
+            is_image: false,
+        }];
+        // Два клипа на разных аудиодорожках (1 и 2 при video_tracks=1).
+        let first = test_clip(2, 1, 0.0, 2);
+        let second = test_clip(2, 2, 1.0, 2);
+        let tracks = vec![
+            super::TrackControl::default(),
+            super::TrackControl::default(),
+            super::TrackControl::default(),
+        ];
+        let tap_dir = PathBuf::from("/tmp/nexora-taps-test");
+        let (args, sources) = super::timeline_playback_audio_args(
+            &[first, second],
+            &media,
+            &tracks,
+            1,
+            1.0,
+            0.0,
+            48000,
+            2,
+            4.0,
+            Some(&tap_dir),
+        );
+        assert_eq!(sources.len(), 2);
+        let joined = args.join(" ");
+        // Отводные копии клипов и подмиксы дорожек есть в графе.
+        assert!(joined.contains("asplit=2[pb0][tp0]"), "split: {joined}");
+        assert!(joined.contains("asplit=2[pb1][tp1]"), "split: {joined}");
+        assert!(joined.contains("[tp0]anull[tm1]"), "tap1: {joined}");
+        assert!(joined.contains("[tp1]anull[tm2]"), "tap2: {joined}");
+        // Дополнительные выходы в FIFO обеих дорожек.
+        assert!(
+            joined.contains("track1.fifo") && joined.contains("track2.fifo"),
+            "fifo outputs: {joined}"
+        );
+        // Без каталога отводов граф прежний: ни asplit, ни FIFO.
+        let (plain, _) = super::timeline_playback_audio_args(
+            &[test_clip(2, 1, 0.0, 2), test_clip(2, 2, 1.0, 2)],
+            &media,
+            &tracks,
+            1,
+            1.0,
+            0.0,
+            48000,
+            2,
+            4.0,
+            None,
+        );
+        let plain_joined = plain.join(" ");
+        assert!(!plain_joined.contains("asplit"));
+        assert!(!plain_joined.contains(".fifo"));
     }
 
     #[test]
@@ -6638,6 +6706,7 @@ pub fn timeline_playback_audio_args(
     sample_rate: u32,
     channels: u16,
     total_duration: f64,
+    tap_dir: Option<&std::path::Path>,
 ) -> (Vec<String>, Vec<AudioSourceDesc>) {
     let from = from.max(0.0);
     let window = (total_duration - from).max(0.05);
@@ -6714,6 +6783,9 @@ pub fn timeline_playback_audio_args(
             "[{input_id}:a:0]atrim=start=0:duration={src_duration:.4},asetpts=PTS-STARTPTS,{},aresample={sample_rate},aformat=sample_rates={sample_rate}:channel_layouts={layout},volume={volume:.4}{pan}{fade},adelay={delay},apad,atrim=duration={window:.4}[{label}];",
             atempo_chain(speed)
         ));
+        if tap_dir.is_some() {
+            graph.push_str(&format!("[{label}]asplit=2[{label}][tp{input_id}];"));
+        }
         labels.push(format!("[{label}]"));
         sources.push(AudioSourceDesc {
             clip_id: clip.id,
@@ -6736,6 +6808,32 @@ pub fn timeline_playback_audio_args(
         ));
     }
     graph.push_str("[pbin]alimiter=limit=0.89[aout]");
+    let mut tap_outputs: Vec<(i32, std::path::PathBuf)> = Vec::new();
+    if let Some(dir) = tap_dir {
+        // Подмиксы дорожек из отводных копий клипов (tp) — те же
+        // задержки и громкости, что у мастер-микса, но по дорожкам.
+        let mut by_track: std::collections::BTreeMap<i32, Vec<String>> =
+            std::collections::BTreeMap::new();
+        for (index, source) in sources.iter().enumerate() {
+            by_track
+                .entry(source.track as i32)
+                .or_default()
+                .push(format!("[tp{index}]"));
+        }
+        for (track, track_labels) in &by_track {
+            let tap_label = format!("tm{track}");
+            if track_labels.len() == 1 {
+                graph.push_str(&format!("{}anull[{tap_label}];", track_labels[0]));
+            } else {
+                graph.push_str(&format!(
+                    "{}amix=inputs={}:duration=longest:dropout_transition=0:normalize=0[{tap_label}];",
+                    track_labels.concat(),
+                    track_labels.len()
+                ));
+            }
+            tap_outputs.push((*track, dir.join(format!("track{track}.fifo"))));
+        }
+    }
     args.extend([
         "-filter_complex".to_owned(),
         graph,
@@ -6749,6 +6847,19 @@ pub fn timeline_playback_audio_args(
         sample_rate.to_string(),
         "pipe:1".to_owned(),
     ]);
+    for (track, path) in &tap_outputs {
+        args.extend([
+            "-map".to_owned(),
+            format!("[tm{track}]"),
+            "-f".to_owned(),
+            "s16le".to_owned(),
+            "-ac".to_owned(),
+            channels.to_string(),
+            "-ar".to_owned(),
+            sample_rate.to_string(),
+            path.to_string_lossy().into_owned(),
+        ]);
+    }
     (args, sources)
 }
 

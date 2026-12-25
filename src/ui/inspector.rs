@@ -116,6 +116,15 @@ fn draw_curve_plot(
     false
 }
 
+/// Линейная доля метра по пику: −60 дБ = 0, 0 дБ = 1.
+fn meter_frac(peak: f32) -> f32 {
+    if peak <= 0.0001 {
+        0.0
+    } else {
+        ((20.0 * peak.log10() + 60.0) / 60.0).clamp(0.0, 1.0)
+    }
+}
+
 impl KadrixApp {
     pub(crate) fn draw_inspector_ui(&mut self, ui: &mut egui::Ui) {
         ui.spacing_mut().item_spacing.x = 4.0;
@@ -1569,13 +1578,6 @@ impl KadrixApp {
             ui.ctx().request_repaint();
         }
         ui.label(egui::RichText::new("Уровень мастера (живой)").strong());
-        let frac = |peak: f32| -> f32 {
-            if peak <= 0.0001 {
-                0.0
-            } else {
-                ((20.0 * peak.log10() + 60.0) / 60.0).clamp(0.0, 1.0)
-            }
-        };
         let painter = ui.painter().clone();
         let mut scale_rect: Option<Rect> = None;
         for (caption, meter) in [("L", self.meter_peak_l), ("R", self.meter_peak_r)] {
@@ -1590,7 +1592,7 @@ impl KadrixApp {
                 let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 12.0), Sense::hover());
                 scale_rect = Some(rect);
                 painter.rect_filled(rect, 2.0, theme::BG_RAISED);
-                let fill = frac(peak);
+                let fill = meter_frac(peak);
                 if fill > 0.0 {
                     let db = 20.0 * peak.max(1e-6).log10();
                     let color = if db > -3.0 {
@@ -1606,7 +1608,7 @@ impl KadrixApp {
                     );
                     painter.rect_filled(filled, 2.0, color);
                 }
-                let hold_fill = frac(meter.hold());
+                let hold_fill = meter_frac(meter.hold());
                 if hold_fill > 0.0 {
                     let hold_x = rect.min.x + rect.width() * hold_fill;
                     painter.line_segment(
@@ -1715,6 +1717,12 @@ impl KadrixApp {
         egui::CollapsingHeader::new(egui::RichText::new("Дорожки").strong())
             .default_open(true)
             .show(ui, |ui| {
+                let track_peaks: std::collections::HashMap<i32, (f32, f32)> = self
+                    .audio_engine
+                    .track_levels()
+                    .into_iter()
+                    .map(|(track, left, right)| (track, (left, right)))
+                    .collect();
                 for track in 0..total_tracks {
                     let control = self.tracks[track];
                     ui.horizontal(|ui| {
@@ -1775,6 +1783,64 @@ impl KadrixApp {
                             }
                         });
                     });
+                    // Индивидуальный метр дорожки (отвод движка):
+                    // две тонкие полосы L/R с белой меткой удержания пика.
+                    {
+                        let dt = ui
+                            .ctx()
+                            .input(|input| input.predicted_dt)
+                            .clamp(0.001, 0.25) as f64;
+                        let (raw_l, raw_r) = track_peaks
+                            .get(&(track as i32))
+                            .copied()
+                            .unwrap_or((0.0, 0.0));
+                        let meters = self
+                            .track_meters
+                            .entry(track as i32)
+                            .or_default();
+                        meters.0.update(dt, raw_l);
+                        meters.1.update(dt, raw_r);
+                        let painter = ui.painter().clone();
+                        for meter in [meters.0, meters.1] {
+                            let width = ui.available_width().max(60.0);
+                            let (rect, _) =
+                                ui.allocate_exact_size(Vec2::new(width, 5.0), Sense::hover());
+                            painter.rect_filled(rect, 1.0, theme::BG_RAISED);
+                            let fill = meter_frac(meter.level());
+                            if fill > 0.0 {
+                                let db = 20.0 * meter.level().max(1e-6).log10();
+                                let color = if db > -3.0 {
+                                    Color32::from_rgb(220, 70, 60)
+                                } else if db > -12.0 {
+                                    Color32::from_rgb(232, 200, 64)
+                                } else {
+                                    Color32::from_rgb(64, 180, 90)
+                                };
+                                painter.rect_filled(
+                                    Rect::from_min_max(
+                                        rect.min,
+                                        Pos2::new(
+                                            rect.min.x + rect.width() * fill,
+                                            rect.max.y,
+                                        ),
+                                    ),
+                                    1.0,
+                                    color,
+                                );
+                            }
+                            let hold_fill = meter_frac(meter.hold());
+                            if hold_fill > 0.0 {
+                                let hold_x = rect.min.x + rect.width() * hold_fill;
+                                painter.line_segment(
+                                    [
+                                        Pos2::new(hold_x, rect.min.y),
+                                        Pos2::new(hold_x, rect.max.y),
+                                    ],
+                                    Stroke::new(1.5, Color32::WHITE),
+                                );
+                            }
+                        }
+                    }
                     let mut volume_db = media::gain_to_db(control.volume) as f32;
                     ui.horizontal(|ui| {
                         let width = (ui.available_width() - 104.0).max(80.0);
