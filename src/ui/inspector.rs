@@ -1577,7 +1577,7 @@ impl KadrixApp {
         if running {
             ui.ctx().request_repaint();
         }
-        ui.label(egui::RichText::new("Уровень мастера (живой)").strong());
+        ui.label(egui::RichText::new(self.t("sound.master_level")).strong());
         let painter = ui.painter().clone();
         let mut scale_rect: Option<Rect> = None;
         for (caption, meter) in [("L", self.meter_peak_l), ("R", self.meter_peak_r)] {
@@ -1633,7 +1633,8 @@ impl KadrixApp {
         ui.add_space(12.0);
         ui.label(
             egui::RichText::new(format!(
-                "Пик: L {}  ·  R {}",
+                "{} L {}  ·  R {}",
+                self.t("sound.peak_label"),
                 media::format_db(self.meter_peak_l.hold() as f64),
                 media::format_db(self.meter_peak_r.hold() as f64)
             ))
@@ -1643,7 +1644,7 @@ impl KadrixApp {
         if !running {
             ui.label(
                 egui::RichText::new(
-                    "Метр работает во время воспроизведения: сигнал после микса и лимитера.",
+                    self.t("sound.meter_hint"),
                 )
                 .size(12.0)
                 .color(theme::TEXT_SECONDARY),
@@ -1660,16 +1661,16 @@ impl KadrixApp {
     /// мастера берёт пики из аудио-движка, фиктивных индикаторов нет.
     fn draw_sound_workspace_ui(&mut self, ui: &mut egui::Ui, selected: Option<usize>) {
         self.draw_master_meter(ui);
-        ui.label(egui::RichText::new("Микшер дорожек").strong());
+        ui.label(egui::RichText::new(self.t("sound.mixer")).strong());
         ui.label(
             egui::RichText::new(
-                "Громкость дорожек и мастер действуют в предпросмотре и экспорте, сохраняются в проекте и участвуют в отмене.",
+                self.t("sound.mixer_hint"),
             )
             .size(12.0)
             .color(theme::TEXT_SECONDARY),
         );
         ui.add_space(6.0);
-        egui::CollapsingHeader::new(egui::RichText::new("Мастер").strong())
+        egui::CollapsingHeader::new(egui::RichText::new(self.t("sound.master")).strong())
             .default_open(true)
             .show(ui, |ui| {
                 let mut master_db = media::gain_to_db(self.master_volume) as f32;
@@ -1682,7 +1683,7 @@ impl KadrixApp {
                                 &mut master_db,
                                 media::DB_SLIDER_MIN as f32..=media::DB_SLIDER_MAX as f32,
                             )
-                            .text("Мастер, дБ"),
+                            .text(self.t("sound.master_db")),
                         )
                         .changed()
                     {
@@ -1698,14 +1699,14 @@ impl KadrixApp {
                             )
                             .sense(Sense::click()),
                         )
-                        .on_hover_text("Двойной клик — сбросить на 0 дБ");
+                        .on_hover_text(self.t("sound.reset_0db_hover"));
                     if readout.double_clicked() {
                         self.remember_edit();
                         self.master_volume = 1.0;
                     }
                 });
                 if (self.master_volume - 1.0).abs() > f64::EPSILON
-                    && ui.button("Мастер 0 дБ").clicked()
+                    && ui.button(self.t("sound.master_0db")).clicked()
                 {
                     self.remember_edit();
                     self.master_volume = 1.0;
@@ -1714,7 +1715,7 @@ impl KadrixApp {
         let total_tracks = self.video_tracks + self.audio_tracks;
         self.tracks =
             media::normalize_track_controls(std::mem::take(&mut self.tracks), total_tracks);
-        egui::CollapsingHeader::new(egui::RichText::new("Дорожки").strong())
+        egui::CollapsingHeader::new(egui::RichText::new(self.t("sound.tracks")).strong())
             .default_open(true)
             .show(ui, |ui| {
                 let track_peaks: std::collections::HashMap<i32, (f32, f32)> = self
@@ -1741,7 +1742,7 @@ impl KadrixApp {
                                         .fill(lock_fill)
                                         .min_size(Vec2::new(28.0, 28.0)),
                                 )
-                                .on_hover_text("Заблокировать/разблокировать правки клипов дорожки")
+                                .on_hover_text(self.t("sound.lock_hover"))
                                 .clicked()
                             {
                                 self.remember_edit();
@@ -1758,7 +1759,7 @@ impl KadrixApp {
                                         .fill(solo_fill)
                                         .min_size(Vec2::new(28.0, 28.0)),
                                 )
-                                .on_hover_text("Соло дорожки")
+                                .on_hover_text(self.t("sound.solo_hover"))
                                 .clicked()
                             {
                                 self.remember_edit();
@@ -1775,7 +1776,7 @@ impl KadrixApp {
                                         .fill(mute_fill)
                                         .min_size(Vec2::new(28.0, 28.0)),
                                 )
-                                .on_hover_text("Звук дорожки вкл/выкл (предпросмотр и экспорт)")
+                                .on_hover_text(self.t("sound.mute_hover"))
                                 .clicked()
                             {
                                 self.remember_edit();
@@ -1842,7 +1843,7 @@ impl KadrixApp {
                                     &mut volume_db,
                                     media::DB_SLIDER_MIN as f32..=media::DB_SLIDER_MAX as f32,
                                 )
-                                .text("Громкость, дБ"),
+                                .text(self.t("sound.volume_db")),
                             )
                             .changed()
                         {
@@ -1860,7 +1861,7 @@ impl KadrixApp {
                                 )
                                 .sense(Sense::click()),
                             )
-                            .on_hover_text("Двойной клик — сбросить на 0 дБ");
+                            .on_hover_text(self.t("sound.reset_0db_hover"));
                         if readout.double_clicked() {
                             self.remember_edit();
                             self.tracks[track].volume = 1.0;
@@ -1872,7 +1873,7 @@ impl KadrixApp {
                         if ui
                             .add_sized(
                                 [width, 18.0],
-                                egui::Slider::new(&mut pan, -1.0..=1.0).text("Панорама"),
+                                egui::Slider::new(&mut pan, -1.0..=1.0).text(self.t("sound.pan")),
                             )
                             .changed()
                         {
@@ -1888,7 +1889,7 @@ impl KadrixApp {
                                 )
                                 .sense(Sense::click()),
                             )
-                            .on_hover_text("Двойной клик — вернуть в центр");
+                            .on_hover_text(self.t("sound.pan_center_hover"));
                         if readout.double_clicked() {
                             self.remember_edit();
                             self.tracks[track].pan = 0.0;
@@ -1897,20 +1898,20 @@ impl KadrixApp {
                     ui.separator();
                 }
             });
-        egui::CollapsingHeader::new(egui::RichText::new("Выбранный клип").strong())
+        egui::CollapsingHeader::new(egui::RichText::new(self.t("sound.selected_clip")).strong())
             .default_open(true)
             .show(ui, |ui| {
                 let Some(index) = selected else {
                     ui.label(
                         egui::RichText::new(
-                            "Выберите клип на таймлайне — здесь появятся его громкость и итоговая слышимость.",
+                            self.t("sound.select_clip_hint"),
                         )
                         .size(12.0)
                         .color(theme::TEXT_SECONDARY),
                     );
                     return;
                 };
-                self.clip_db_slider(index, ui, "Громкость клипа, дБ", |clip| clip.volume, |clip, v| {
+                self.clip_db_slider(index, ui, self.t("sound.clip_volume_db"), |clip| clip.volume, |clip, v| {
                     clip.volume = v
                 });
                 let clip = &self.clips[index];
@@ -1918,9 +1919,13 @@ impl KadrixApp {
                 let effective = media::audible_volume(clip, &self.tracks, self.master_volume);
                 ui.label(
                     egui::RichText::new(format!(
-                        "Итог: клип {} × дорожка {} × мастер {} = {}",
+                        "{} {} {} × {} {} × {} {} = {}",
+                        self.t("sound.total_label"),
+                        self.t("sound.clip_label"),
                         media::format_gain_db(clip.volume),
+                        self.t("sound.track_label"),
                         media::format_gain_db(track_volume),
+                        self.t("sound.master_label"),
                         media::format_gain_db(self.master_volume),
                         media::format_gain_db(effective),
                     ))

@@ -274,7 +274,7 @@ impl KadrixApp {
                         },
                     );
                     ui.menu_button(
-                        egui::RichText::new(format!("{}  Настройки", icons::GEAR))
+                        egui::RichText::new(format!("{}  {}", icons::GEAR, self.t("settings.title")))
                             .size(13.5)
                             .strong()
                             .color(theme::TEXT_PRIMARY),

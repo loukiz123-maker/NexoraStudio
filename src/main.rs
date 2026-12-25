@@ -1,4 +1,5 @@
 mod audio_engine;
+mod i18n;
 mod media;
 mod ui;
 mod user_settings;
@@ -4561,6 +4562,16 @@ impl KadrixApp {
                 }
                 changed |= ui.checkbox(&mut self.editor_settings.single_viewer, "Один viewer: переключать «Источник» / «Монтаж»").changed();
                 ui.label(egui::RichText::new("Перетаскивайте вкладки, чтобы стыковать панели; вынесите вкладку за область редактора, чтобы сделать её плавающей. Компоновка сохраняется.").small().color(Color32::GRAY));
+                ui.horizontal(|ui| {
+                    ui.label(self.t("settings.language"));
+                    for (code, label) in [("ru", "Русский"), ("en", "English")] {
+                        let selected = self.editor_settings.language == code;
+                        if ui.selectable_label(selected, label).clicked() && !selected {
+                            self.editor_settings.language = code.to_owned();
+                            changed = true;
+                        }
+                    }
+                });
                 ui.horizontal(|ui| {
                     ui.label("Масштаб интерфейса");
                     changed |= ui.add(egui::Slider::new(&mut self.editor_settings.ui_scale, 0.8..=2.0).show_value(true)).changed();

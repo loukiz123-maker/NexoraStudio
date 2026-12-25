@@ -70,6 +70,9 @@ pub struct EditorSettings {
     pub inspector_width: f32,
     #[serde(default = "default_ui_scale")]
     pub ui_scale: f32,
+    /// Язык интерфейса: "ru" (по умолчанию) или "en" (модуль i18n).
+    #[serde(default = "default_language")]
+    pub language: String,
     #[serde(default = "default_preview_quality")]
     pub preview_quality: String,
     #[serde(default = "default_workspace")]
@@ -97,6 +100,7 @@ impl Default for EditorSettings {
             media_width: default_media_width(),
             inspector_width: default_inspector_width(),
             ui_scale: default_ui_scale(),
+            language: default_language(),
             preview_quality: default_preview_quality(),
             active_workspace: default_workspace(),
             active_shortcut_preset: default_preset_name(),
@@ -615,6 +619,10 @@ fn default_media_width() -> f32 {
 fn default_inspector_width() -> f32 {
     340.0
 }
+fn default_language() -> String {
+    "ru".to_owned()
+}
+
 fn default_ui_scale() -> f32 {
     1.0
 }
