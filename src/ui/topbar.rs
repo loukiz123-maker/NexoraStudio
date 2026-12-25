@@ -36,12 +36,18 @@ impl KadrixApp {
                     }
                     ui.separator();
                     ui.menu_button(
-                        egui::RichText::new(format!("{}  {}", icons::FILE, self.t("top.menu_file")))
-                            .size(13.5)
-                            .strong()
-                            .color(theme::TEXT_PRIMARY),
+                        egui::RichText::new(format!(
+                            "{}  {}",
+                            icons::FILE,
+                            self.t("top.menu_file")
+                        ))
+                        .size(13.5)
+                        .strong()
+                        .color(theme::TEXT_PRIMARY),
                         |ui| {
-                            if ui.button(format!("{}  {}", icons::FOLDER, self.t("top.projects"))).clicked()
+                            if ui
+                                .button(format!("{}  {}", icons::FOLDER, self.t("top.projects")))
+                                .clicked()
                             {
                                 self.return_to_projects(ctx);
                                 ui.close_menu();
@@ -59,7 +65,11 @@ impl KadrixApp {
                             ));
                             ui.separator();
                             if ui
-                                .button(format!("{}  {}", icons::FOLDER_PLUS, self.t("top.import_media")))
+                                .button(format!(
+                                    "{}  {}",
+                                    icons::FOLDER_PLUS,
+                                    self.t("top.import_media")
+                                ))
                                 .clicked()
                             {
                                 self.choose_media();
@@ -87,7 +97,11 @@ impl KadrixApp {
                                         && !self.exporting
                                         && !self.export_choosing
                                         && self.pending_export_path.is_none(),
-                                    egui::Button::new(format!("{}  {}", icons::EXPORT, self.t("top.export_mp4"))),
+                                    egui::Button::new(format!(
+                                        "{}  {}",
+                                        icons::EXPORT,
+                                        self.t("top.export_mp4")
+                                    )),
                                 )
                                 .on_hover_text(if can_export {
                                     self.t("top.export_hover_ok")
@@ -102,18 +116,21 @@ impl KadrixApp {
                                 ui.separator();
                                 if ui.button(self.t("export.cancel")).clicked() {
                                     self.export_cancel.store(true, Ordering::Release);
-                                    self.status =
-                                        self.t("export.cancel_status").into();
+                                    self.status = self.t("export.cancel_status").into();
                                     ui.close_menu();
                                 }
                             }
                         },
                     );
                     ui.menu_button(
-                        egui::RichText::new(format!("{}  {}", icons::ARROW_COUNTER_CLOCKWISE, self.t("top.menu_edit")))
-                            .size(13.5)
-                            .strong()
-                            .color(theme::TEXT_PRIMARY),
+                        egui::RichText::new(format!(
+                            "{}  {}",
+                            icons::ARROW_COUNTER_CLOCKWISE,
+                            self.t("top.menu_edit")
+                        ))
+                        .size(13.5)
+                        .strong()
+                        .color(theme::TEXT_PRIMARY),
                         |ui| {
                             if ui.button(self.t("top.undo")).clicked() {
                                 self.undo();
@@ -126,14 +143,17 @@ impl KadrixApp {
                         },
                     );
                     ui.menu_button(
-                        egui::RichText::new(format!("{}  {}", icons::SCISSORS, self.t("top.menu_montage")))
-                            .size(13.5)
-                            .strong()
-                            .color(theme::TEXT_PRIMARY),
+                        egui::RichText::new(format!(
+                            "{}  {}",
+                            icons::SCISSORS,
+                            self.t("top.menu_montage")
+                        ))
+                        .size(13.5)
+                        .strong()
+                        .color(theme::TEXT_PRIMARY),
                         |ui| {
                             ui.menu_button(self.t("top.timeline_tools"), |ui| {
-                                if ui.button(self.t("top.split_clip")).clicked()
-                                {
+                                if ui.button(self.t("top.split_clip")).clicked() {
                                     self.split_selected();
                                     ui.close_menu();
                                 }
@@ -141,8 +161,7 @@ impl KadrixApp {
                                     self.delete_selected();
                                     ui.close_menu();
                                 }
-                                if ui.button(self.t("top.ripple_delete_clip")).clicked()
-                                {
+                                if ui.button(self.t("top.ripple_delete_clip")).clicked() {
                                     self.ripple_delete_selected();
                                     ui.close_menu();
                                 }
@@ -158,8 +177,7 @@ impl KadrixApp {
                                     self.snapping = !self.snapping;
                                     ui.close_menu();
                                 }
-                                if ui.button(self.t("top.fit_timeline")).clicked()
-                                {
+                                if ui.button(self.t("top.fit_timeline")).clicked() {
                                     self.timeline_offset = 0.0;
                                     let duration = self.timeline_duration().max(1.0);
                                     self.zoom = (8.0 / duration as f32).clamp(0.25, 20.0);
@@ -184,17 +202,24 @@ impl KadrixApp {
                                     ui.close_menu();
                                 }
                                 if ui
-                                    .button(format!("{} {}", icons::ARROW_LEFT, self.t("top.frame_back")))
+                                    .button(format!(
+                                        "{} {}",
+                                        icons::ARROW_LEFT,
+                                        self.t("top.frame_back")
+                                    ))
                                     .clicked()
                                 {
                                     self.stop_playback();
-                                    self.playhead =
-                                        (self.playhead - 1.0 / self.fps).max(0.0);
+                                    self.playhead = (self.playhead - 1.0 / self.fps).max(0.0);
                                     self.seek_timeline();
                                     ui.close_menu();
                                 }
                                 if ui
-                                    .button(format!("{} {}", icons::ARROW_RIGHT, self.t("top.frame_fwd")))
+                                    .button(format!(
+                                        "{} {}",
+                                        icons::ARROW_RIGHT,
+                                        self.t("top.frame_fwd")
+                                    ))
                                     .clicked()
                                 {
                                     self.stop_playback();
@@ -206,10 +231,14 @@ impl KadrixApp {
                         },
                     );
                     ui.menu_button(
-                        egui::RichText::new(format!("{}  {}", icons::SIDEBAR, self.t("top.menu_view")))
-                            .size(13.5)
-                            .strong()
-                            .color(theme::TEXT_PRIMARY),
+                        egui::RichText::new(format!(
+                            "{}  {}",
+                            icons::SIDEBAR,
+                            self.t("top.menu_view")
+                        ))
+                        .size(13.5)
+                        .strong()
+                        .color(theme::TEXT_PRIMARY),
                         |ui| {
                             let mut changed = false;
                             let mut media_visible = self.workspace == Workspace::Montage
@@ -219,7 +248,10 @@ impl KadrixApp {
                             if ui
                                 .add_enabled(
                                     self.workspace != Workspace::Montage,
-                                    egui::Checkbox::new(&mut media_visible, self.t("top.media_pool")),
+                                    egui::Checkbox::new(
+                                        &mut media_visible,
+                                        self.t("top.media_pool"),
+                                    ),
                                 )
                                 .on_hover_text(self.t("top.media_pool_montage_hover"))
                                 .changed()
@@ -238,7 +270,10 @@ impl KadrixApp {
                                 self.dock_state.as_ref().is_some_and(|state| {
                                     state.find_tab(&EditorDockTab::Inspector).is_some()
                                 });
-                            if ui.checkbox(&mut inspector_visible, self.t("insp.ws_inspector")).changed() {
+                            if ui
+                                .checkbox(&mut inspector_visible, self.t("insp.ws_inspector"))
+                                .changed()
+                            {
                                 let state = self.dock_state.get_or_insert_with(|| {
                                     default_editor_dock_state(
                                         &self.editor_settings,
@@ -275,17 +310,20 @@ impl KadrixApp {
                         },
                     );
                     ui.menu_button(
-                        egui::RichText::new(format!("{}  {}", icons::GEAR, self.t("settings.title")))
-                            .size(13.5)
-                            .strong()
-                            .color(theme::TEXT_PRIMARY),
+                        egui::RichText::new(format!(
+                            "{}  {}",
+                            icons::GEAR,
+                            self.t("settings.title")
+                        ))
+                        .size(13.5)
+                        .strong()
+                        .color(theme::TEXT_PRIMARY),
                         |ui| {
                             if ui.button(self.t("top.hotkeys")).clicked() {
                                 self.settings_window_open = true;
                                 ui.close_menu();
                             }
-                            if ui.button(self.t("top.workspace_scale")).clicked()
-                            {
+                            if ui.button(self.t("top.workspace_scale")).clicked() {
                                 self.settings_window_open = true;
                                 ui.close_menu();
                             }
@@ -296,10 +334,14 @@ impl KadrixApp {
                         },
                     );
                     ui.menu_button(
-                        egui::RichText::new(format!("{}  {}", icons::INFO, self.t("top.menu_help")))
-                            .size(13.5)
-                            .strong()
-                            .color(theme::TEXT_PRIMARY),
+                        egui::RichText::new(format!(
+                            "{}  {}",
+                            icons::INFO,
+                            self.t("top.menu_help")
+                        ))
+                        .size(13.5)
+                        .strong()
+                        .color(theme::TEXT_PRIMARY),
                         |ui| {
                             ui.label(self.t("top.app_tagline"));
                             ui.label(self.t("top.help_hotkeys_note"));

@@ -232,7 +232,8 @@ impl KadrixApp {
                 ui.separator();
                 ui.label(
                     egui::RichText::new(format!(
-                        "{} {}", self.t("vw.cursor_label"),
+                        "{} {}",
+                        self.t("vw.cursor_label"),
                         format_timecode(self.playhead, self.fps)
                     ))
                     .color(Color32::from_gray(170)),
@@ -351,25 +352,25 @@ impl KadrixApp {
                         .any(|clip| clip.id == e.left_id || clip.id == e.right_id)
             })
         };
-        let program_black_overlay: Option<(&str, u32)> = if program_frame_black
-            && active_video_online
-            && !fade_explains_black
-        {
-            Some((self.t("vw.black_frame_overlay"), 12))
-        } else {
-            None
-        };
+        let program_black_overlay: Option<(&str, u32)> =
+            if program_frame_black && active_video_online && !fade_explains_black {
+                Some((self.t("vw.black_frame_overlay"), 12))
+            } else {
+                None
+            };
         let source_total = source_media
             .as_ref()
             .map(|asset| asset.duration)
             .unwrap_or(0.0);
         let source_title = format!(
-            "{} · {} / {}", self.t("vw.source_title_label"),
+            "{} · {} / {}",
+            self.t("vw.source_title_label"),
             format_duration(self.source_playhead),
             format_duration(source_total)
         );
         let program_title = format!(
-            "{} · {} / {}", self.t("vw.program_title_label"),
+            "{} · {} / {}",
+            self.t("vw.program_title_label"),
             format_timecode(self.playhead, self.fps),
             format_timecode(self.timeline_duration(), self.fps)
         );
@@ -433,7 +434,13 @@ impl KadrixApp {
                     "{} · {} {}",
                     self.project_name,
                     self.clips.len(),
-                    i18n::plural(lang, self.clips.len() as u64, ("клип", "клипа", "клипов"), "clip", "clips")
+                    i18n::plural(
+                        lang,
+                        self.clips.len() as u64,
+                        ("клип", "клипа", "клипов"),
+                        "clip",
+                        "clips"
+                    )
                 ))
                 .strong(),
             );
@@ -449,7 +456,14 @@ impl KadrixApp {
                 self.project_dirty = true;
                 self.seek_timeline();
             }
-            if transport(ui, self.t("tl.one_frame_back"), self.t("vw.frame_back_hover"), 62.0).clicked() {
+            if transport(
+                ui,
+                self.t("tl.one_frame_back"),
+                self.t("vw.frame_back_hover"),
+                62.0,
+            )
+            .clicked()
+            {
                 self.stop_playback();
                 self.playhead = (self.playhead - 1.0 / self.fps).max(0.0);
                 self.project_dirty = true;
@@ -474,14 +488,20 @@ impl KadrixApp {
             {
                 self.toggle_playback();
             }
-            if transport(ui, self.t("tl.one_frame_fwd"), self.t("vw.frame_fwd_hover"), 62.0).clicked() {
+            if transport(
+                ui,
+                self.t("tl.one_frame_fwd"),
+                self.t("vw.frame_fwd_hover"),
+                62.0,
+            )
+            .clicked()
+            {
                 self.stop_playback();
                 self.playhead += 1.0 / self.fps;
                 self.project_dirty = true;
                 self.seek_timeline();
             }
-            if transport(ui, icons::SKIP_FORWARD, self.t("vw.go_end_hover"), 42.0).clicked()
-            {
+            if transport(ui, icons::SKIP_FORWARD, self.t("vw.go_end_hover"), 42.0).clicked() {
                 self.stop_playback();
                 self.playhead = self.timeline_duration();
                 self.project_dirty = true;
@@ -562,7 +582,10 @@ impl KadrixApp {
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
-                    .selectable_label(self.editor_settings.show_safe_zones, self.t("vw.safe_zones"))
+                    .selectable_label(
+                        self.editor_settings.show_safe_zones,
+                        self.t("vw.safe_zones"),
+                    )
                     .on_hover_text(self.t("vw.safe_zones_hover"))
                     .clicked()
                 {
