@@ -1359,7 +1359,7 @@ impl KadrixApp {
                 .iter()
                 .find(|asset| asset.id == clip.media_id)
                 .map(|asset| asset.name())
-                .unwrap_or_else(|| "исходник не найден".to_string());
+                .unwrap_or_else(|| self.t("insp.source_not_found").to_string());
             (name, clip.track)
         };
         ui.label(
@@ -1372,29 +1372,29 @@ impl KadrixApp {
         );
         ui.label(
             egui::RichText::new(
-                "Коррекция выбранного клипа. Предпросмотр и экспорт выполняет системный FFmpeg; параметры сохраняются в проекте.",
+                self.t("col.intro"),
             )
             .size(12.0)
             .color(theme::TEXT_SECONDARY),
         );
         ui.add_space(6.0);
-        draw_frame_scopes(ui, self.timeline_rgba.as_deref(), &mut self.waveform_parade);
+        draw_frame_scopes(ui, self.timeline_rgba.as_deref(), &mut self.waveform_parade, self.lang());
         ui.add_space(6.0);
-        egui::CollapsingHeader::new(egui::RichText::new("Кривые").strong())
+        egui::CollapsingHeader::new(egui::RichText::new(self.t("col.curves")).strong())
             .default_open(true)
             .show(ui, |ui| {
                 ui.label(
                     egui::RichText::new(
-                        "Перетаскивание двигает точку, двойной клик добавляет, правый клик по полю убирает ближайшую. Кривые применяются после яркости/контраста и баланса в превью и экспорте.",
+                        self.t("col.curves_hint"),
                     )
                     .size(12.0)
                     .color(theme::TEXT_SECONDARY),
                 );
                 for (name, which, color) in [
-                    ("Мастер", 0u8, Color32::WHITE),
-                    ("Красный", 1u8, Color32::from_rgb(255, 90, 90)),
-                    ("Зелёный", 2u8, Color32::from_rgb(110, 220, 120)),
-                    ("Синий", 3u8, Color32::from_rgb(100, 140, 255)),
+                    (self.t("col.curve_master"), 0u8, Color32::WHITE),
+                    (self.t("col.curve_red"), 1u8, Color32::from_rgb(255, 90, 90)),
+                    (self.t("col.curve_green"), 2u8, Color32::from_rgb(110, 220, 120)),
+                    (self.t("col.curve_blue"), 3u8, Color32::from_rgb(100, 140, 255)),
                 ] {
                     let mut working = self.clips[index]
                         .curves
@@ -1410,7 +1410,7 @@ impl KadrixApp {
                         ui.label(egui::RichText::new(name).strong());
                         if working != vec![(0.0, 0.0), (1.0, 1.0)]
                             && ui
-                                .add_enabled(!clip_locked, egui::Button::new("Сбросить"))
+                                .add_enabled(!clip_locked, egui::Button::new(self.t("col.reset")))
                                 .clicked()
                         {
                             self.remember_edit();
@@ -1442,12 +1442,12 @@ impl KadrixApp {
                     }
                 }
             });
-        egui::CollapsingHeader::new(egui::RichText::new("LUT (.cube)").strong())
+        egui::CollapsingHeader::new(egui::RichText::new(self.t("col.lut_title")).strong())
             .default_open(true)
             .show(ui, |ui| {
                 ui.label(
                     egui::RichText::new(
-                        "LUT применяется после кривых в превью и экспорте. Файл должен оставаться на месте — в проекте хранится только путь к нему.",
+                        self.t("col.lut_hint"),
                     )
                     .size(12.0)
                     .color(theme::TEXT_SECONDARY),
@@ -1459,17 +1459,17 @@ impl KadrixApp {
                             .file_name()
                             .map(|name| name.to_string_lossy().into_owned())
                             .unwrap_or_else(|| lut.path.clone());
-                        ui.label(format!("Файл: {file_name}"));
+                        ui.label(format!("{} {file_name}", self.t("col.lut_file_label")));
                         if !lut.title.is_empty() {
-                            ui.label(format!("Название: {}", lut.title));
+                            ui.label(format!("{} {}", self.t("col.lut_name_label"), lut.title));
                         }
-                        ui.label(format!("Размер таблицы: {}³", lut.size));
+                        ui.label(format!("{} {}³", self.t("col.lut_size_label"), lut.size));
                         ui.horizontal(|ui| {
-                            ui.label("Интерполяция:");
+                            ui.label(self.t("col.interp_label"));
                             for (label, value) in [
-                                ("Ближайшая", media::LutInterp::Nearest),
-                                ("Трилинейная", media::LutInterp::Trilinear),
-                                ("Тетраэдральная", media::LutInterp::Tetrahedral),
+                                (self.t("col.interp_nearest"), media::LutInterp::Nearest),
+                                (self.t("col.interp_trilinear"), media::LutInterp::Trilinear),
+                                (self.t("col.interp_tetra"), media::LutInterp::Tetrahedral),
                             ] {
                                 let selected = lut.interp == value;
                                 if ui
@@ -1491,7 +1491,7 @@ impl KadrixApp {
                         self.clip_slider(
                             index,
                             ui,
-                            "Сила LUT",
+                            self.t("col.lut_strength"),
                             0.0..=1.0,
                             |clip| {
                                 clip.lut.as_ref().map(|lut| lut.strength).unwrap_or(1.0)
@@ -1505,13 +1505,13 @@ impl KadrixApp {
                         if !std::path::Path::new(&lut.path).is_file() {
                             ui.label(
                                 egui::RichText::new(
-                                    "Файл не найден — LUT пропущен при рендере.",
+                                    self.t("col.lut_missing"),
                                 )
                                 .color(egui::Color32::from_rgb(230, 170, 60)),
                             );
                         }
                         if ui
-                            .add_enabled(!clip_locked, egui::Button::new("Сбросить LUT"))
+                            .add_enabled(!clip_locked, egui::Button::new(self.t("col.lut_reset")))
                             .clicked()
                         {
                             self.remember_edit();
@@ -1520,19 +1520,19 @@ impl KadrixApp {
                         }
                     }
                     None => {
-                        ui.label("LUT не выбран.");
+                        ui.label(self.t("col.lut_none"));
                     }
                 }
                 if ui
-                    .add_enabled(!clip_locked, egui::Button::new("Выбрать .cube…"))
+                    .add_enabled(!clip_locked, egui::Button::new(self.t("col.lut_choose")))
                     .clicked()
                 {
                     let picked = rfd::FileDialog::new()
-                        .add_filter("LUT (.cube)", &["cube"])
+                        .add_filter(self.t("col.lut_title"), &["cube"])
                         .pick_file();
                     if let Some(path) = picked {
                         let parsed = std::fs::read_to_string(&path)
-                            .map_err(|error| format!("не удалось прочитать файл: {error}"))
+                            .map_err(|error| format!("{} {error}", self.t("col.lut_read_error_label")))
                             .and_then(|text| media::parse_cube_lut(&text));
                         match parsed {
                             Ok((size, title)) => {
@@ -1551,13 +1551,13 @@ impl KadrixApp {
                     }
                 }
             });
-        egui::CollapsingHeader::new(egui::RichText::new("Коррекция").strong())
+        egui::CollapsingHeader::new(egui::RichText::new(self.t("col.correction")).strong())
             .default_open(true)
             .show(ui, |ui| {
                 self.clip_slider(
                     index,
                     ui,
-                    "Яркость",
+                    self.t("col.brightness"),
                     -1.0..=1.0,
                     |clip| clip.brightness,
                     |clip, v| clip.brightness = v,
@@ -1565,7 +1565,7 @@ impl KadrixApp {
                 self.clip_slider(
                     index,
                     ui,
-                    "Контраст",
+                    self.t("col.contrast"),
                     0.0..=3.0,
                     |clip| clip.contrast,
                     |clip, v| clip.contrast = v,
@@ -1573,14 +1573,14 @@ impl KadrixApp {
                 self.clip_slider(
                     index,
                     ui,
-                    "Насыщенность",
+                    self.t("col.saturation"),
                     0.0..=3.0,
                     |clip| clip.saturation,
                     |clip, v| clip.saturation = v,
                 );
             });
         egui::CollapsingHeader::new(
-            egui::RichText::new("Тонирование · тени, средние тона и света").strong(),
+            egui::RichText::new(self.t("col.toning")).strong(),
         )
         .default_open(true)
         .show(ui, |ui| {
@@ -1606,13 +1606,13 @@ impl KadrixApp {
             });
             ui.label(
                 egui::RichText::new(
-                    "Колесо задаёт оттенок области; маркер в центре — нейтральный тон.",
+                    self.t("col.wheel_hint"),
                 )
                 .size(12.0)
                 .color(theme::TEXT_SECONDARY),
             );
         });
-        egui::CollapsingHeader::new(egui::RichText::new("Эффект").strong())
+        egui::CollapsingHeader::new(egui::RichText::new(self.t("col.effect")).strong())
             .default_open(true)
             .show(ui, |ui| {
                 self.draw_effect_controls(ui, index, clip_id, clip_locked);

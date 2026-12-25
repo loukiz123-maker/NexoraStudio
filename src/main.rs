@@ -8882,8 +8882,13 @@ fn vectorscope_bins(rgba: &[u8], size: usize) -> Vec<u32> {
 /// Скопы Color по текущему кадру Program: гистограмма яркости и
 /// RGB-парад, ниже — waveform (яркость или RGB-парад по режиму)
 /// и вектроскоп цветности.
-fn draw_frame_scopes(ui: &mut egui::Ui, rgba: Option<&[u8]>, waveform_parade: &mut bool) {
-    ui.label(egui::RichText::new("Гистограмма программы").strong());
+fn draw_frame_scopes(
+    ui: &mut egui::Ui,
+    rgba: Option<&[u8]>,
+    waveform_parade: &mut bool,
+    lang: i18n::Lang,
+) {
+    ui.label(egui::RichText::new(i18n::tr(lang, "col.scope_histogram")).strong());
     let (rect, _) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), 118.0), egui::Sense::hover());
     let painter = ui.painter();
@@ -8892,12 +8897,12 @@ fn draw_frame_scopes(ui: &mut egui::Ui, rgba: Option<&[u8]>, waveform_parade: &m
         painter.text(
             rect.center(),
             Align2::CENTER_CENTER,
-            "Нет кадра программы — подвигайте курсор по таймлайну.",
+            i18n::tr(lang, "col.scope_no_frame"),
             FontId::proportional(12.0),
             theme::TEXT_SECONDARY,
         );
         ui.add_space(4.0);
-        ui.label(egui::RichText::new("Волна (waveform)").strong());
+        ui.label(egui::RichText::new(i18n::tr(lang, "col.scope_waveform")).strong());
         let (wave_rect, _) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), 150.0), egui::Sense::hover());
         // Свежий painter: прежний заимствовал ui до виджетных вызовов выше.
@@ -8906,12 +8911,12 @@ fn draw_frame_scopes(ui: &mut egui::Ui, rgba: Option<&[u8]>, waveform_parade: &m
         painter.text(
             wave_rect.center(),
             Align2::CENTER_CENTER,
-            "Нет кадра программы — подвигайте курсор по таймлайну.",
+            i18n::tr(lang, "col.scope_no_frame"),
             FontId::proportional(12.0),
             theme::TEXT_SECONDARY,
         );
         ui.add_space(4.0);
-        ui.label(egui::RichText::new("Вектороскоп (vectorscope)").strong());
+        ui.label(egui::RichText::new(i18n::tr(lang, "col.scope_vectorscope")).strong());
         let (vec_rect, _) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), 170.0), egui::Sense::hover());
         let painter = ui.painter();
@@ -8919,7 +8924,7 @@ fn draw_frame_scopes(ui: &mut egui::Ui, rgba: Option<&[u8]>, waveform_parade: &m
         painter.text(
             vec_rect.center(),
             Align2::CENTER_CENTER,
-            "Нет кадра программы — подвигайте курсор по таймлайну.",
+            i18n::tr(lang, "col.scope_no_frame"),
             FontId::proportional(12.0),
             theme::TEXT_SECONDARY,
         );
@@ -8968,18 +8973,18 @@ fn draw_frame_scopes(ui: &mut egui::Ui, rgba: Option<&[u8]>, waveform_parade: &m
     }
     ui.label(
         egui::RichText::new(
-            "Слева — яркость, справа — каналы RGB. Прозрачные области не учитываются.",
+            i18n::tr(lang, "col.scope_parade_hint"),
         )
         .size(12.0)
         .color(theme::TEXT_SECONDARY),
     );
     ui.add_space(4.0);
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("Волна (waveform)").strong());
-        if ui.selectable_label(!*waveform_parade, "Яркость").clicked() {
+        ui.label(egui::RichText::new(i18n::tr(lang, "col.scope_waveform")).strong());
+        if ui.selectable_label(!*waveform_parade, i18n::tr(lang, "col.scope_luma")).clicked() {
             *waveform_parade = false;
         }
-        if ui.selectable_label(*waveform_parade, "RGB-парад").clicked() {
+        if ui.selectable_label(*waveform_parade, i18n::tr(lang, "col.scope_parade")).clicked() {
             *waveform_parade = true;
         }
     });
@@ -9080,13 +9085,13 @@ fn draw_frame_scopes(ui: &mut egui::Ui, rgba: Option<&[u8]>, waveform_parade: &m
     }
     ui.label(
         egui::RichText::new(
-            "Горизонталь — позиция в кадре, вертикаль — яркость (0–100 IRE). Режим «RGB-парад» показывает волну каждого канала отдельно.",
+            i18n::tr(lang, "col.scope_waveform_hint"),
         )
         .size(12.0)
         .color(theme::TEXT_SECONDARY),
     );
     ui.add_space(4.0);
-    ui.label(egui::RichText::new("Вектороскоп (vectorscope)").strong());
+    ui.label(egui::RichText::new(i18n::tr(lang, "col.scope_vectorscope")).strong());
     let (vec_rect, _) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), 170.0), egui::Sense::hover());
     // Свежий painter: прежний заимствовал ui до виджетных вызовов выше.
@@ -9179,7 +9184,7 @@ fn draw_frame_scopes(ui: &mut egui::Ui, rgba: Option<&[u8]>, waveform_parade: &m
     }
     ui.label(
         egui::RichText::new(
-            "Вектороскоп: цветность кадра — Cb по горизонтали, Cr по вертикали; центр — серый, окружности 50% и 100%, тёплая линия — телесный тон.",
+            i18n::tr(lang, "col.scope_vectorscope_hint"),
         )
         .size(12.0)
         .color(theme::TEXT_SECONDARY),
