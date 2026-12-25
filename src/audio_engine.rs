@@ -37,6 +37,78 @@ pub(crate) fn channel_peaks(samples: &[i16], channels: usize) -> (f32, f32) {
     (left.min(1.0), right.min(1.0))
 }
 
+/// Баллистика пикового метра одного канала: мгновенная атака,
+/// спад уровня 24 дБ/с, удержание пика 1 с, затем медленный спад
+/// удержания 8 дБ/с. Чистая логика по времени (dt в секундах),
+/// тестируемая без аудиоустройства.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PeakHoldMeter {
+    level: f32,
+    hold: f32,
+    hold_age: f64,
+}
+
+impl PeakHoldMeter {
+    pub const HOLD_SECS: f64 = 1.0;
+    const RELEASE_DB_PER_SEC: f64 = 24.0;
+    const HOLD_FALL_DB_PER_SEC: f64 = 8.0;
+
+    pub fn update(&mut self, dt: f64, sample: f32) {
+        let dt = if dt.is_finite() && dt > 0.0 { dt } else { 0.0 };
+        let sample = if sample.is_finite() {
+            sample.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if sample >= self.level {
+            self.level = sample;
+        } else {
+            self.level = decay_db(self.level, dt * Self::RELEASE_DB_PER_SEC);
+        }
+        if sample >= self.hold {
+            self.hold = sample;
+            self.hold_age = 0.0;
+        } else {
+            self.hold_age += dt;
+            if self.hold_age > Self::HOLD_SECS {
+                self.hold = decay_db(self.hold, dt * Self::HOLD_FALL_DB_PER_SEC);
+            }
+        }
+        if self.hold < self.level {
+            self.hold = self.level;
+        }
+    }
+
+    /// Текущий уровень бара (с быстрым спадом).
+    pub fn level(self) -> f32 {
+        self.level
+    }
+
+    /// Удерживаемый пик (маркер и числовое чтение метра).
+    pub fn hold(self) -> f32 {
+        self.hold
+    }
+
+    pub fn reset(&mut self) {
+        self.level = 0.0;
+        self.hold = 0.0;
+        self.hold_age = 0.0;
+    }
+}
+
+/// Линейное значение после спада на `db` децибел; ниже 1e-4 — тишина.
+fn decay_db(value: f32, db: f64) -> f32 {
+    if value <= 0.0 || db <= 0.0 {
+        return value;
+    }
+    let decayed = value as f64 * 10f64.powf(-db / 20.0);
+    if decayed < 1e-4 {
+        0.0
+    } else {
+        decayed as f32
+    }
+}
+
 /// Позиция таймлайна по аудиочасам: старт плюс отыгранные сэмплы.
 pub(crate) fn clock_position(from: f64, played_frames: u64, sample_rate: u32) -> f64 {
     from.max(0.0) + played_frames as f64 / sample_rate.max(1) as f64
@@ -317,6 +389,43 @@ mod tests {
         assert!((super::clock_position(2.5, 48000, 48000) - 3.5).abs() < 1e-9);
         assert!((super::clock_position(0.0, 24000, 48000) - 0.5).abs() < 1e-9);
         assert_eq!(super::clock_position(-1.0, 0, 48000), 0.0);
+    }
+
+    #[test]
+    fn peak_hold_meter_attack_release_and_hold() {
+        use super::PeakHoldMeter;
+        let mut meter = PeakHoldMeter::default();
+        // Мгновенная атака: уровень и удержание равны сэмплу.
+        meter.update(0.016, 0.5);
+        assert_eq!(meter.level(), 0.5);
+        assert_eq!(meter.hold(), 0.5);
+        // Тишина 0.5 с: уровень упал (~12 дБ → ≈0.126), пик удержан.
+        for _ in 0..30 {
+            meter.update(1.0 / 60.0, 0.0);
+        }
+        assert!(meter.level() < 0.2, "level={}", meter.level());
+        assert_eq!(meter.hold(), 0.5);
+        // Ещё 1.0 с: удержание падало 0.5 с из 1.0 (8 дБ/с ≈ −4 дБ → ≈0.32).
+        for _ in 0..60 {
+            meter.update(1.0 / 60.0, 0.0);
+        }
+        assert!(meter.hold() < 0.36, "hold={}", meter.hold());
+        assert!(meter.hold() > 0.25, "hold={}", meter.hold());
+        assert!(meter.level() < 0.02, "level={}", meter.level());
+        // Новый пик выше обновляет удержание и сбрасывает таймер.
+        meter.update(0.016, 0.8);
+        assert_eq!(meter.hold(), 0.8);
+        for _ in 0..30 {
+            meter.update(1.0 / 60.0, 0.0);
+        }
+        assert_eq!(meter.hold(), 0.8);
+        // NaN/Inf сэмплы не ломают метр и трактуются как тишина.
+        meter.update(0.016, f32::NAN);
+        meter.update(0.016, f32::INFINITY);
+        assert!(meter.level() < 0.8 && meter.hold() >= meter.level());
+        meter.reset();
+        assert_eq!(meter.level(), 0.0);
+        assert_eq!(meter.hold(), 0.0);
     }
 
     #[test]

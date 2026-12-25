@@ -1559,9 +1559,12 @@ impl KadrixApp {
     fn draw_master_meter(&mut self, ui: &mut egui::Ui) {
         let running = self.audio_engine.is_running();
         let (raw_l, raw_r) = self.audio_engine.output_levels();
-        let decay = if running { 0.94 } else { 0.80 };
-        self.meter_peak_l = raw_l.max(self.meter_peak_l * decay);
-        self.meter_peak_r = raw_r.max(self.meter_peak_r * decay);
+        let dt = ui
+            .ctx()
+            .input(|input| input.predicted_dt)
+            .clamp(0.001, 0.25) as f64;
+        self.meter_peak_l.update(dt, raw_l);
+        self.meter_peak_r.update(dt, raw_r);
         if running {
             ui.ctx().request_repaint();
         }
@@ -1575,7 +1578,8 @@ impl KadrixApp {
         };
         let painter = ui.painter().clone();
         let mut scale_rect: Option<Rect> = None;
-        for (caption, peak) in [("L", self.meter_peak_l), ("R", self.meter_peak_r)] {
+        for (caption, meter) in [("L", self.meter_peak_l), ("R", self.meter_peak_r)] {
+            let peak = meter.level();
             ui.horizontal(|ui| {
                 ui.label(
                     egui::RichText::new(caption)
@@ -1601,10 +1605,13 @@ impl KadrixApp {
                         Pos2::new(rect.min.x + rect.width() * fill, rect.max.y),
                     );
                     painter.rect_filled(filled, 2.0, color);
-                    let tick_x = rect.min.x + rect.width() * fill;
+                }
+                let hold_fill = frac(meter.hold());
+                if hold_fill > 0.0 {
+                    let hold_x = rect.min.x + rect.width() * hold_fill;
                     painter.line_segment(
-                        [Pos2::new(tick_x, rect.min.y), Pos2::new(tick_x, rect.max.y)],
-                        Stroke::new(1.5, Color32::WHITE),
+                        [Pos2::new(hold_x, rect.min.y), Pos2::new(hold_x, rect.max.y)],
+                        Stroke::new(2.0, Color32::WHITE),
                     );
                 }
             });
@@ -1625,8 +1632,8 @@ impl KadrixApp {
         ui.label(
             egui::RichText::new(format!(
                 "Пик: L {}  ·  R {}",
-                media::format_db(self.meter_peak_l as f64),
-                media::format_db(self.meter_peak_r as f64)
+                media::format_db(self.meter_peak_l.hold() as f64),
+                media::format_db(self.meter_peak_r.hold() as f64)
             ))
             .size(12.0)
             .color(theme::TEXT_SECONDARY),
