@@ -669,6 +669,103 @@ pub fn color_curves_filter(clip: &Clip) -> String {
     }
 }
 
+/// LUT клипа: только путь к `.cube` и метаданные импорта. Сами данные
+/// таблицы хранятся в файле и читаются FFmpeg при рендере (как
+/// исходники медиа хранятся по путям в проекте).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ClipLut {
+    pub path: String,
+    pub title: String,
+    pub size: u32,
+}
+
+/// Разбор заголовка `.cube` (Adobe/Iridas): TITLE, LUT_3D_SIZE и
+/// строки данных (три конечных числа). Возвращает (размер, название).
+/// Ошибки — человекочитаемые, для статуса UI.
+pub fn parse_cube_lut(text: &str) -> Result<(u32, String), String> {
+    let mut size: Option<u32> = None;
+    let mut title = String::new();
+    let mut data_rows = 0usize;
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("TITLE") {
+            if title.is_empty() {
+                title = rest.trim().trim_matches('"').to_string();
+            }
+            continue;
+        }
+        if line.starts_with("LUT_1D_SIZE") {
+            return Err("поддерживаются только 3D LUT (LUT_3D_SIZE)".to_string());
+        }
+        if let Some(rest) = line.strip_prefix("LUT_3D_SIZE") {
+            let n: u32 = rest
+                .trim()
+                .parse()
+                .map_err(|_| "неверный размер LUT_3D_SIZE".to_string())?;
+            if !(2..=256).contains(&n) {
+                return Err(format!("размер LUT вне диапазона 2..=256: {n}"));
+            }
+            size = Some(n);
+            continue;
+        }
+        if line.starts_with("LUT_3D_DATA")
+            || line.starts_with("DOMAIN_MIN")
+            || line.starts_with("DOMAIN_MAX")
+        {
+            continue;
+        }
+        let mut values = line.split_whitespace();
+        let parsed = (0..3)
+            .map(|_| values.next())
+            .collect::<Option<Vec<_>>>();
+        let Some(parts) = parsed else {
+            return Err(format!("нечисловая строка данных: {line}"));
+        };
+        let mut ok = true;
+        for token in parts {
+            match token.parse::<f64>() {
+                Ok(v) if v.is_finite() => {}
+                _ => {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if !ok {
+            return Err(format!("нечисловая строка данных: {line}"));
+        }
+        data_rows += 1;
+    }
+    let Some(size) = size else {
+        return Err("не найдена строка LUT_3D_SIZE".to_string());
+    };
+    let expected = (size as usize).pow(3);
+    if data_rows != expected {
+        return Err(format!(
+            "ожидалось {expected} строк данных для LUT {size}^3, найдено {data_rows}"
+        ));
+    }
+    Ok((size, title))
+}
+
+/// Фильтр LUT для графа клипа: `,lut3d=file='…'` при наличии LUT и
+/// существующем файле; иначе пусто (отсутствующий файл молча
+/// пропускается — как тождественные кривые). Порядок в цепочке:
+/// eq → colorbalance → curves → lut3d → эффекты/титры.
+pub fn clip_lut_filter(clip: &Clip) -> String {
+    let Some(lut) = &clip.lut else {
+        return String::new();
+    };
+    if !std::path::Path::new(&lut.path).is_file() {
+        return String::new();
+    }
+    let escaped = lut.path.replace('\\', "\\\\").replace('\'', "\\'");
+    format!(",lut3d=file='{escaped}'")
+}
+
 /// Вставить точку кривой: список остаётся отсортированным по x,
 /// существующая точка в пределах 1e-6 по x заменяется новой.
 pub fn curve_insert_point(points: &[(f64, f64)], x: f64, y: f64) -> Vec<(f64, f64)> {
@@ -749,6 +846,10 @@ pub struct Clip {
     /// RGB-кривые коррекции; `None` — кривых нет (прежняя картинка).
     #[serde(default)]
     pub curves: Option<ColorCurves>,
+    /// LUT `.cube`; `None` у старых проектов. Отсутствующий файл
+    /// фильтр пропускает (см. `clip_lut_filter`).
+    #[serde(default)]
+    pub lut: Option<ClipLut>,
     #[serde(default)]
     pub transition_in: bool,
     #[serde(default = "default_transition_duration")]
@@ -2399,6 +2500,7 @@ pub fn compose_preview_frame(
             layer.clip.lift[0], layer.clip.lift[1], layer.clip.lift[2], layer.clip.gamma[0], layer.clip.gamma[1], layer.clip.gamma[2], layer.clip.gain[0], layer.clip.gain[1], layer.clip.gain[2]
         );
         let curves = color_curves_filter(&layer.clip);
+        let lut = clip_lut_filter(&layer.clip);
         let mut alpha_scale =
             (layer.transition_gain * opacity_at(&layer.clip, layer.elapsed)).clamp(0.0, 1.0);
         let mut blend_filter = String::new();
@@ -2509,7 +2611,7 @@ pub fn compose_preview_frame(
         let layer_label = format!("preview_layer{index}");
         let composite_label = format!("preview_composite{index}");
         graph.push_str(&format!(
-            "[{input_id}:v:0]scale={canvas_w}:{canvas_h}:force_original_aspect_ratio=decrease,pad={canvas_w}:{canvas_h}:(ow-iw)/2:(oh-ih)/2,{framing}{rotation},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{curves}{effect_filter}{title_filter}{blend_filter},format=rgba{transition_filter},format=rgba[{layer_label}];[{output_label}][{layer_label}]overlay=x={overlay_x}:y=0:eof_action=pass:shortest=1:repeatlast=0,format=rgba[{composite_label}];",
+            "[{input_id}:v:0]scale={canvas_w}:{canvas_h}:force_original_aspect_ratio=decrease,pad={canvas_w}:{canvas_h}:(ow-iw)/2:(oh-ih)/2,{framing}{rotation},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{curves}{lut}{effect_filter}{title_filter}{blend_filter},format=rgba{transition_filter},format=rgba[{layer_label}];[{output_label}][{layer_label}]overlay=x={overlay_x}:y=0:eof_action=pass:shortest=1:repeatlast=0,format=rgba[{composite_label}];",
             layer.clip.brightness, layer.clip.contrast, layer.clip.saturation
         ));
         output_label = composite_label;
@@ -2640,6 +2742,7 @@ pub fn start_playback_decoder(
                 layer.clip.lift[0], layer.clip.lift[1], layer.clip.lift[2], layer.clip.gamma[0], layer.clip.gamma[1], layer.clip.gamma[2], layer.clip.gain[0], layer.clip.gain[1], layer.clip.gain[2]
             );
             let curves = color_curves_filter(&layer.clip);
+            let lut = clip_lut_filter(&layer.clip);
             let paired_xfade = match (layer.blend_in, prev_blend_out) {
                 (Some(blend_in), Some(blend_out)) => {
                     blend_in.kind == blend_out.kind
@@ -2702,7 +2805,7 @@ pub fn start_playback_decoder(
             let layer_label = format!("playback_layer{index}");
             let composite_label = format!("playback_composite{index}");
             graph.push_str(&format!(
-                "[{}:v:0]setpts=(PTS-STARTPTS)/{speed:.4},fps={fps:.3},scale={canvas_w}:{canvas_h}:force_original_aspect_ratio=decrease,pad={canvas_w}:{canvas_h}:(ow-iw)/2:(oh-ih)/2,{framing}{rotation},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{curves}{effect_filter}{title_filter},format=rgba{opacity_filter}{transition_filter},format=rgba[{layer_label}];",
+                "[{}:v:0]setpts=(PTS-STARTPTS)/{speed:.4},fps={fps:.3},scale={canvas_w}:{canvas_h}:force_original_aspect_ratio=decrease,pad={canvas_w}:{canvas_h}:(ow-iw)/2:(oh-ih)/2,{framing}{rotation},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{curves}{lut}{effect_filter}{title_filter},format=rgba{opacity_filter}{transition_filter},format=rgba[{layer_label}];",
                 index, layer.clip.brightness, layer.clip.contrast, layer.clip.saturation
             ));
             if paired_xfade {
@@ -3073,6 +3176,7 @@ mod tests {
             title_size: 64,
             text_style: None,
             curves: None,
+            lut: None,
             transition_in: false,
             transition_kind: None,
             transition_duration: 0.5,
@@ -3248,6 +3352,7 @@ mod tests {
             title_size: 64,
             text_style: None,
             curves: None,
+            lut: None,
             transition_in: false,
             transition_kind: None,
             transition_duration: 0.0,
@@ -3474,6 +3579,7 @@ mod tests {
             title_size: 64,
             text_style: None,
             curves: None,
+            lut: None,
             transition_in: false,
             transition_kind: None,
             transition_duration: 0.0,
@@ -3978,6 +4084,7 @@ mod tests {
             title_size: 64,
             text_style: None,
             curves: None,
+            lut: None,
             transition_in: false,
             transition_kind: None,
             transition_duration: 0.5,
@@ -4119,6 +4226,7 @@ mod tests {
             title_size: 64,
             text_style: None,
             curves: None,
+            lut: None,
             transition_in: false,
             transition_kind: None,
             transition_duration: 0.0,
@@ -4325,6 +4433,7 @@ mod tests {
             title_size: 64,
             text_style: None,
             curves: None,
+            lut: None,
             transition_in: false,
             transition_kind: None,
             transition_duration: 0.5,
@@ -5022,6 +5131,155 @@ mod tests {
         value.as_object_mut().unwrap().remove("curves");
         let loaded: super::Clip = serde_json::from_value(value).unwrap();
         assert_eq!(loaded.curves, None);
+    }
+
+    #[test]
+    fn cube_lut_parsing_validates_structure() {
+        let rows = "0.0 0.0 0.0\n1.0 0.0 0.0\n0.0 1.0 0.0\n1.0 1.0 0.0\n"
+            .repeat(2);
+        let text = format!(
+            "# комментарий\nTITLE \"Test LUT\"\nLUT_3D_SIZE 2\nDOMAIN_MIN 0.0 0.0 0.0\nDOMAIN_MAX 1.0 1.0 1.0\nLUT_3D_DATA\n{rows}"
+        );
+        let (size, title) = super::parse_cube_lut(&text).unwrap();
+        assert_eq!(size, 2);
+        assert_eq!(title, "Test LUT");
+        // Усечённые данные — ошибка с ожидаемым числом строк.
+        let short = format!("LUT_3D_SIZE 2\n{}", "0.0 0.0 0.0\n".repeat(7));
+        let error = super::parse_cube_lut(&short).unwrap_err();
+        assert!(error.contains("ожидалось 8"), "{error}");
+        // NaN в данных — ошибка.
+        let nan = text.replace("0.0 1.0 0.0", "nan 1.0 0.0");
+        let error = super::parse_cube_lut(&nan).unwrap_err();
+        assert!(error.contains("нечисловая"), "{error}");
+        // 1D LUT явно не поддерживается.
+        let error = super::parse_cube_lut("LUT_1D_SIZE 4\n0.0 0.0 0.0\n").unwrap_err();
+        assert!(error.contains("3D"), "{error}");
+        // Без размера — ошибка.
+        let error = super::parse_cube_lut("0.0 0.0 0.0\n").unwrap_err();
+        assert!(error.contains("LUT_3D_SIZE"), "{error}");
+        // Размер вне диапазона.
+        let error = super::parse_cube_lut("LUT_3D_SIZE 1\n").unwrap_err();
+        assert!(error.contains("2..=256"), "{error}");
+    }
+
+    #[test]
+    fn clip_lut_filter_uses_existing_file_only() {
+        let mut clip = test_clip(1, 0, 0.0, 1);
+        assert_eq!(super::clip_lut_filter(&clip), "");
+        clip.lut = Some(super::ClipLut {
+            path: "/nonexistent/nope.cube".to_string(),
+            title: String::new(),
+            size: 2,
+        });
+        assert_eq!(super::clip_lut_filter(&clip), "");
+        let dir =
+            std::env::temp_dir().join(format!("nexora-lut-filter-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let cube = dir.join("tiny.cube");
+        std::fs::write(&cube, "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n")
+            .unwrap();
+        let lut = super::ClipLut {
+            path: cube.to_string_lossy().into_owned(),
+            title: "tiny".to_string(),
+            size: 2,
+        };
+        clip.lut = Some(lut.clone());
+        let filter = super::clip_lut_filter(&clip);
+        assert!(
+            filter.starts_with(",lut3d=file='") && filter.ends_with("tiny.cube'"),
+            "{filter}"
+        );
+        // Round-trip через JSON; легаси без поля — None.
+        let loaded: super::Clip =
+            serde_json::from_value(serde_json::to_value(&clip).unwrap()).unwrap();
+        assert_eq!(loaded.lut, Some(lut));
+        let mut value = serde_json::to_value(&clip).unwrap();
+        value.as_object_mut().unwrap().remove("lut");
+        let loaded: super::Clip = serde_json::from_value(value).unwrap();
+        assert_eq!(loaded.lut, None);
+    }
+
+    #[test]
+    fn synthetic_lut_turns_gray_frame_red() {
+        use std::sync::atomic::AtomicBool;
+        use std::sync::{Arc, Mutex};
+        let dir = std::env::temp_dir().join(format!("nexora-synth-lut-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let cube = dir.join("all-red.cube");
+        std::fs::write(&cube, "LUT_3D_SIZE 2\n1.0 0.0 0.0\n".repeat(1) + &"1.0 0.0 0.0\n".repeat(7))
+            .unwrap();
+        let gray = dir.join("gray.mp4");
+        let status = std::process::Command::new("ffmpeg")
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=0x808080:s=640x360:r=25:d=1",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                &gray.to_string_lossy(),
+            ])
+            .status();
+        let Ok(status) = status else {
+            eprintln!("::warning title=LUTTEST::ffmpeg unavailable, skipped");
+            return;
+        };
+        assert!(status.success(), "lavfi gray generation failed");
+        let media = vec![super::Media {
+            id: 1,
+            path: gray,
+            duration: 1.0,
+            width: 640,
+            height: 360,
+            fps: 25.0,
+            has_video: true,
+            has_audio: false,
+            favorite: false,
+            is_image: false,
+        }];
+        let mut clip = test_clip(1, 0, 0.0, 1);
+        clip.duration = 1.0;
+        clip.lut = Some(super::ClipLut {
+            path: cube.to_string_lossy().into_owned(),
+            title: "all red".to_string(),
+            size: 2,
+        });
+        let tracks = vec![
+            super::TrackControl::default(),
+            super::TrackControl::default(),
+        ];
+        let out = dir.join("lut-red.mp4");
+        let rendered = super::render_mp4(
+            &[clip],
+            &media,
+            640,
+            360,
+            25.0,
+            1,
+            1,
+            &tracks,
+            1.0,
+            super::RenderProfile::Fast,
+            false,
+            &out,
+            Arc::new(Mutex::new(None)),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(|_| {}),
+        );
+        assert!(rendered.is_ok(), "render failed: {rendered:?}");
+        let frame = super::decode_frame(&out, 0.5).unwrap();
+        let i = (180 * 640 + 320) * 4;
+        let (r, g, b) = (frame[i] as i32, frame[i + 1] as i32, frame[i + 2] as i32);
+        assert!(
+            r > 200 && g < 80 && b < 80,
+            "LUT should turn gray frame red: r={r} g={g} b={b}"
+        );
     }
 
     #[test]
@@ -6051,6 +6309,7 @@ pub fn render_mp4(
             clip.lift[0], clip.lift[1], clip.lift[2], clip.gamma[0], clip.gamma[1], clip.gamma[2], clip.gain[0], clip.gain[1], clip.gain[2]
         );
         let curves = color_curves_filter(clip);
+        let lut = clip_lut_filter(clip);
         let effect_filter = clip.effect.ffmpeg_filter(clip.effect_intensity);
         let title_filter = if clip.title.trim().is_empty() {
             String::new()
@@ -6073,7 +6332,7 @@ pub fn render_mp4(
             format!(",fps={fps:.3},format=yuv420p[{video_label}];")
         };
         graph.push_str(&format!(
-            "[{input_id}:v:0]trim=start={:.4}:duration={:.4},setpts=(PTS-STARTPTS)/{:.4},scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,{framing}{rotation},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{curves}{effect_filter}{title_filter}{video_tail}",
+            "[{input_id}:v:0]trim=start={:.4}:duration={:.4},setpts=(PTS-STARTPTS)/{:.4},scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,{framing}{rotation},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{curves}{lut}{effect_filter}{title_filter}{video_tail}",
             trim_start, ext_dur * clip.speed, clip.speed, clip.brightness, clip.contrast, clip.saturation
         ));
         if asset.has_audio {
@@ -6255,6 +6514,7 @@ pub fn render_mp4(
                     clip.lift[0], clip.lift[1], clip.lift[2], clip.gamma[0], clip.gamma[1], clip.gamma[2], clip.gain[0], clip.gain[1], clip.gain[2]
                 );
                 let curves = color_curves_filter(clip);
+                let lut = clip_lut_filter(clip);
                 let rotation = if has_transform {
                     transform_block(
                         width,
@@ -6300,7 +6560,7 @@ pub fn render_mp4(
                 };
                 let label = format!("video_overlay{seg}");
                 graph.push_str(&format!(
-                    "[{input_id}:v:0]trim=start={trim_start:.4}:duration={source_duration:.4},setpts=(PTS-STARTPTS)/{speed:.4},format=rgba{opacity_filter},{framing}{rotation},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{curves}{effect_filter}{title_filter},fps={fps:.3},format=yuva420p[{label}];",
+                    "[{input_id}:v:0]trim=start={trim_start:.4}:duration={source_duration:.4},setpts=(PTS-STARTPTS)/{speed:.4},format=rgba{opacity_filter},{framing}{rotation},setsar=1,eq=brightness={:.4}:contrast={:.4}:saturation={:.4},{balance}{curves}{lut}{effect_filter}{title_filter},fps={fps:.3},format=yuva420p[{label}];",
                     clip.brightness, clip.contrast, clip.saturation
                 ));
                 entries.push(OvEntry {

@@ -1304,6 +1304,75 @@ impl KadrixApp {
                     }
                 }
             });
+        egui::CollapsingHeader::new(egui::RichText::new("LUT (.cube)").strong())
+            .default_open(true)
+            .show(ui, |ui| {
+                ui.label(
+                    egui::RichText::new(
+                        "LUT применяется после кривых в превью и экспорте. Файл должен оставаться на месте — в проекте хранится только путь к нему.",
+                    )
+                    .size(12.0)
+                    .color(theme::TEXT_SECONDARY),
+                );
+                let current_lut = self.clips[index].lut.clone();
+                match &current_lut {
+                    Some(lut) => {
+                        let file_name = std::path::Path::new(&lut.path)
+                            .file_name()
+                            .map(|name| name.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| lut.path.clone());
+                        ui.label(format!("Файл: {file_name}"));
+                        if !lut.title.is_empty() {
+                            ui.label(format!("Название: {}", lut.title));
+                        }
+                        ui.label(format!("Размер таблицы: {}³", lut.size));
+                        if !std::path::Path::new(&lut.path).is_file() {
+                            ui.label(
+                                egui::RichText::new(
+                                    "Файл не найден — LUT пропущен при рендере.",
+                                )
+                                .color(egui::Color32::from_rgb(230, 170, 60)),
+                            );
+                        }
+                        if ui
+                            .add_enabled(!clip_locked, egui::Button::new("Сбросить LUT"))
+                            .clicked()
+                        {
+                            self.remember_edit();
+                            self.clips[index].lut = None;
+                            self.seek_timeline();
+                        }
+                    }
+                    None => {
+                        ui.label("LUT не выбран.");
+                    }
+                }
+                if ui
+                    .add_enabled(!clip_locked, egui::Button::new("Выбрать .cube…"))
+                    .clicked()
+                {
+                    let picked = rfd::FileDialog::new()
+                        .add_filter("LUT (.cube)", &["cube"])
+                        .pick_file();
+                    if let Some(path) = picked {
+                        let parsed = std::fs::read_to_string(&path)
+                            .map_err(|error| format!("не удалось прочитать файл: {error}"))
+                            .and_then(|text| media::parse_cube_lut(&text));
+                        match parsed {
+                            Ok((size, title)) => {
+                                self.remember_edit();
+                                self.clips[index].lut = Some(media::ClipLut {
+                                    path: path.to_string_lossy().into_owned(),
+                                    title,
+                                    size,
+                                });
+                                self.seek_timeline();
+                            }
+                            Err(error) => self.status = format!("LUT: {error}"),
+                        }
+                    }
+                }
+            });
         egui::CollapsingHeader::new(egui::RichText::new("Коррекция").strong())
             .default_open(true)
             .show(ui, |ui| {
