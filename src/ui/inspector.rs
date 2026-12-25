@@ -381,12 +381,7 @@ impl KadrixApp {
                 let fonts: Vec<(String, String)> = self
                     .title_fonts()
                     .iter()
-                    .map(|font| {
-                        (
-                            font.name.clone(),
-                            font.path.to_string_lossy().into_owned(),
-                        )
-                    })
+                    .map(|font| (font.name.clone(), font.path.to_string_lossy().into_owned()))
                     .collect();
                 let selected_text = match &style.font {
                     Some(path) => std::path::Path::new(path)

@@ -5637,8 +5637,9 @@ impl KadrixApp {
     /// результат кешируется до конца сессии.
     fn title_fonts(&mut self) -> &[media::TitleFont] {
         if self.title_fonts_cache.is_none() {
-            self.title_fonts_cache =
-                Some(media::discover_title_fonts(&media::default_title_font_roots()));
+            self.title_fonts_cache = Some(media::discover_title_fonts(
+                &media::default_title_font_roots(),
+            ));
         }
         self.title_fonts_cache.as_ref().unwrap()
     }

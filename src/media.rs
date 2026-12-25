@@ -479,7 +479,7 @@ fn text_default_beat_strength() -> f32 {
 /// на канвасе другой высоты умножаются на h/360 и не меняют смысла
 /// старых проектов. `Default` — прежний вид титра (белый на тёмной
 /// подложке), поэтому проекты без стиля выглядят как раньше.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TextStyle {
     #[serde(default = "text_default_white")]
     pub color: [u8; 3],
@@ -578,6 +578,7 @@ impl TextStyle {
             depth_step: finite(self.depth_step, 2.0).clamp(0.0, 12.0),
             depth_angle: finite(self.depth_angle, 45.0),
             beat_strength: finite(self.beat_strength, 0.25).clamp(0.0, 0.6),
+            font: self.font.clone(),
             ..*self
         }
     }
@@ -5500,7 +5501,10 @@ mod tests {
                     || (px[2] as i32 - 128).abs() > 25
             })
             .count();
-        assert!(changed > 100, "title glyphs should mark the frame: {changed}");
+        assert!(
+            changed > 100,
+            "title glyphs should mark the frame: {changed}"
+        );
     }
 
     #[test]
