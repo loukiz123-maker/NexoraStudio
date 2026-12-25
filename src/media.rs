@@ -806,10 +806,7 @@ pub fn clip_lut_chain(clip: &Clip, orig: &str, lut_branch: &str, mix: &str) -> S
         return String::new();
     }
     let escaped = escape_filter_path(&lut.path);
-    let lut3d = format!(
-        "lut3d=file='{escaped}':interp={}",
-        lut.interp.ffmpeg_name()
-    );
+    let lut3d = format!("lut3d=file='{escaped}':interp={}", lut.interp.ffmpeg_name());
     if strength >= 1.0 {
         format!(",{lut3d}")
     } else {
@@ -5274,7 +5271,8 @@ mod tests {
         clip.lut.as_mut().unwrap().strength = 0.5;
         let partial = super::clip_lut_chain(&clip, "oa", "lb", "mc");
         assert!(
-            partial.starts_with(",split[oa][lb];[lb]lut3d=") && partial.contains("[oa][mc]blend=all_opacity=0.5000"),
+            partial.starts_with(",split[oa][lb];[lb]lut3d=")
+                && partial.contains("[oa][mc]blend=all_opacity=0.5000"),
             "{partial}"
         );
         clip.lut.as_mut().unwrap().strength = 0.0;
@@ -5376,12 +5374,14 @@ mod tests {
     fn synthetic_lut_strength_mixes_with_original() {
         use std::sync::atomic::AtomicBool;
         use std::sync::{Arc, Mutex};
-        let dir =
-            std::env::temp_dir().join(format!("nexora-synth-lut-mix-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("nexora-synth-lut-mix-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let cube = dir.join("all-red.cube");
-        std::fs::write(&cube, "LUT_3D_SIZE 2\n".to_string() + &"1.0 0.0 0.0\n".repeat(8))
-            .unwrap();
+        std::fs::write(
+            &cube,
+            "LUT_3D_SIZE 2\n".to_string() + &"1.0 0.0 0.0\n".repeat(8),
+        )
+        .unwrap();
         let gray = dir.join("gray.mp4");
         let status = std::process::Command::new("ffmpeg")
             .args([
@@ -5462,12 +5462,14 @@ mod tests {
     fn synthetic_overlay_lut_strength_mixes() {
         use std::sync::atomic::AtomicBool;
         use std::sync::{Arc, Mutex};
-        let dir =
-            std::env::temp_dir().join(format!("nexora-synth-lut-ov-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("nexora-synth-lut-ov-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let cube = dir.join("all-red.cube");
-        std::fs::write(&cube, "LUT_3D_SIZE 2\n".to_string() + &"1.0 0.0 0.0\n".repeat(8))
-            .unwrap();
+        std::fs::write(
+            &cube,
+            "LUT_3D_SIZE 2\n".to_string() + &"1.0 0.0 0.0\n".repeat(8),
+        )
+        .unwrap();
         let gray = dir.join("gray.mp4");
         let status = std::process::Command::new("ffmpeg")
             .args([
