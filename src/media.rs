@@ -1609,7 +1609,7 @@ impl Clip {
     /// Запрошенный переход этого клипа (он является правым клипом стыка).
     /// Эффективный стиль титра: сохранённый или дефолтный прежний вид.
     pub fn resolved_text_style(&self) -> TextStyle {
-        self.text_style.unwrap_or_default()
+        self.text_style.clone().unwrap_or_default()
     }
 
     pub fn transition(&self) -> Option<ClipTransition> {
