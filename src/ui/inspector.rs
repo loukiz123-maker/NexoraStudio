@@ -374,6 +374,57 @@ impl KadrixApp {
                 });
         });
         ui.horizontal(|ui| {
+            ui.label("Шрифт");
+            if clip_locked {
+                ui.label("По умолчанию");
+            } else {
+                let fonts: Vec<(String, String)> = self
+                    .title_fonts()
+                    .iter()
+                    .map(|font| {
+                        (
+                            font.name.clone(),
+                            font.path.to_string_lossy().into_owned(),
+                        )
+                    })
+                    .collect();
+                let selected_text = match &style.font {
+                    Some(path) => std::path::Path::new(path)
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| path.clone()),
+                    None => "По умолчанию".to_string(),
+                };
+                egui::ComboBox::from_id_salt("text-font")
+                    .selected_text(selected_text)
+                    .show_ui(ui, |ui| {
+                        if ui
+                            .selectable_label(style.font.is_none(), "По умолчанию")
+                            .clicked()
+                        {
+                            style.font = None;
+                            changed = true;
+                        }
+                        for (name, path) in &fonts {
+                            let selected = style.font.as_deref() == Some(path.as_str());
+                            if ui.selectable_label(selected, name).clicked() {
+                                style.font = Some(path.clone());
+                                changed = true;
+                            }
+                        }
+                    });
+            }
+        });
+        if let Some(path) = &style.font {
+            if !std::path::Path::new(path).is_file() {
+                ui.label(
+                    egui::RichText::new("Файл шрифта не найден — используется стандартный.")
+                        .size(12.0)
+                        .color(egui::Color32::from_rgb(230, 170, 60)),
+                );
+            }
+        }
+        ui.horizontal(|ui| {
             if ui
                 .add_enabled(
                     !clip_locked,

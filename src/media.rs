@@ -526,6 +526,10 @@ pub struct TextStyle {
     pub beat_sync: bool,
     #[serde(default = "text_default_beat_strength")]
     pub beat_strength: f32,
+    /// Файл шрифта титра (абсолютный путь); `None` — стандартный
+    /// (`title_font_prefix`). Отсутствующий файл — фолбэк туда же.
+    #[serde(default)]
+    pub font: Option<String>,
 }
 
 impl Default for TextStyle {
@@ -552,6 +556,7 @@ impl Default for TextStyle {
             depth_angle: text_default_depth_angle(),
             beat_sync: false,
             beat_strength: text_default_beat_strength(),
+            font: None,
         }
     }
 }
@@ -1134,6 +1139,92 @@ pub fn title_font_prefix() -> String {
     .find(|candidate| Path::new(candidate).exists())
     .map(|font| format!("fontfile='{font}':"))
     .unwrap_or_default()
+}
+
+/// Найденный файл шрифта: имя файла для UI и путь для drawtext.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TitleFont {
+    pub name: String,
+    pub path: PathBuf,
+}
+
+/// Стандартные корни поиска шрифтов: системные и пользовательские.
+pub fn default_title_font_roots() -> Vec<PathBuf> {
+    let mut roots = vec![
+        PathBuf::from("/usr/share/fonts"),
+        PathBuf::from("/usr/local/share/fonts"),
+    ];
+    if let Some(home) = std::env::var_os("HOME") {
+        let home = PathBuf::from(home);
+        roots.push(home.join(".fonts"));
+        roots.push(home.join(".local/share/fonts"));
+    }
+    roots
+}
+
+/// Рекурсивный поиск шрифтов (ttf/otf/ttc, глубина ≤6, до 1000 штук)
+/// по корням; сортировка по имени файла, дубли путей убираются.
+pub fn discover_title_fonts(roots: &[PathBuf]) -> Vec<TitleFont> {
+    let mut found: Vec<TitleFont> = Vec::new();
+    let mut stack: Vec<(PathBuf, u32)> = roots.iter().map(|root| (root.clone(), 0)).collect();
+    while let Some((dir, depth)) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if depth < 6 {
+                    stack.push((path, depth + 1));
+                }
+                continue;
+            }
+            let is_font = path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .map(|ext| {
+                    ext.eq_ignore_ascii_case("ttf")
+                        || ext.eq_ignore_ascii_case("otf")
+                        || ext.eq_ignore_ascii_case("ttc")
+                })
+                .unwrap_or(false);
+            if !is_font {
+                continue;
+            }
+            let name = path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            if !name.is_empty() {
+                found.push(TitleFont { name, path });
+                if found.len() >= 1000 {
+                    break;
+                }
+            }
+        }
+        if found.len() >= 1000 {
+            break;
+        }
+    }
+    found.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.path.cmp(&b.path))
+    });
+    found.dedup_by(|a, b| a.path == b.path);
+    found
+}
+
+/// Префикс шрифта для графа клипа: выбранный файл шрифта при его
+/// существовании, иначе стандартный `title_font_prefix`.
+pub fn resolved_title_font_prefix(clip: &Clip) -> String {
+    if let Some(font) = &clip.resolved_text_style().font {
+        if Path::new(font).is_file() {
+            return format!("fontfile='{}':", escape_filter_path(font));
+        }
+    }
+    title_font_prefix()
 }
 
 fn text_hex(color: [u8; 3]) -> String {
@@ -2656,7 +2747,7 @@ pub fn compose_preview_frame(
             let path = escape_filter_path(&title_path.to_string_lossy());
             title_chain(
                 &path,
-                &title_font_prefix(),
+                &resolved_title_font_prefix(&layer.clip),
                 &layer.clip,
                 canvas_h,
                 layer.elapsed,
@@ -2846,7 +2937,7 @@ pub fn start_playback_decoder(
                 let path = escape_filter_path(&title_path.to_string_lossy());
                 title_chain(
                     &path,
-                    &title_font_prefix(),
+                    &resolved_title_font_prefix(&layer.clip),
                     &layer.clip,
                     canvas_h,
                     layer.elapsed,
@@ -5283,6 +5374,136 @@ mod tests {
     }
 
     #[test]
+    fn title_font_discovery_and_prefix_resolution() {
+        let dir = std::env::temp_dir().join(format!("nexora-fonts-{}", std::process::id()));
+        let nested = dir.join("sub/deep");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(dir.join("bFont.ttf"), b"x").unwrap();
+        std::fs::write(nested.join("AFont.OTF"), b"x").unwrap();
+        std::fs::write(dir.join("skip.txt"), b"x").unwrap();
+        std::fs::write(dir.join("noext"), b"x").unwrap();
+        let fonts = super::discover_title_fonts(&[dir.clone(), dir.clone()]);
+        let names: Vec<&str> = fonts.iter().map(|font| font.name.as_str()).collect();
+        assert_eq!(names, vec!["AFont.OTF", "bFont.ttf"]);
+        // Резолвер: существующий файл, отсутствующий, по умолчанию.
+        let mut clip = test_clip(1, 0, 0.0, 1);
+        let mut style = super::TextStyle::default();
+        style.font = Some(dir.join("bFont.ttf").to_string_lossy().into_owned());
+        clip.text_style = Some(style);
+        let prefix = super::resolved_title_font_prefix(&clip);
+        assert!(
+            prefix.starts_with("fontfile='") && prefix.contains("bFont.ttf"),
+            "{prefix}"
+        );
+        clip.text_style.as_mut().unwrap().font = Some("/nonexistent/font.ttf".to_string());
+        assert_eq!(
+            super::resolved_title_font_prefix(&clip),
+            super::title_font_prefix()
+        );
+        clip.text_style = None;
+        assert_eq!(
+            super::resolved_title_font_prefix(&clip),
+            super::title_font_prefix()
+        );
+        // Легаси-стиль без поля font.
+        let mut value = serde_json::to_value(super::TextStyle::default()).unwrap();
+        value.as_object_mut().unwrap().remove("font");
+        let loaded: super::TextStyle = serde_json::from_value(value).unwrap();
+        assert_eq!(loaded.font, None);
+    }
+
+    #[test]
+    fn synthetic_title_renders_with_chosen_font_file() {
+        use std::sync::atomic::AtomicBool;
+        use std::sync::{Arc, Mutex};
+        let default_prefix = super::title_font_prefix();
+        let Some(font_path) = default_prefix
+            .strip_prefix("fontfile='")
+            .and_then(|rest| rest.strip_suffix("':"))
+        else {
+            eprintln!("::warning title=TITLEFONTTEST::no system font, skipped");
+            return;
+        };
+        let dir =
+            std::env::temp_dir().join(format!("nexora-synth-titlefont-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let gray = dir.join("gray.mp4");
+        let status = std::process::Command::new("ffmpeg")
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=0x808080:s=640x360:r=25:d=1",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                &gray.to_string_lossy(),
+            ])
+            .status();
+        let Ok(status) = status else {
+            eprintln!("::warning title=TITLEFONTTEST::ffmpeg unavailable, skipped");
+            return;
+        };
+        assert!(status.success(), "lavfi gray generation failed");
+        let media = vec![super::Media {
+            id: 1,
+            path: gray,
+            duration: 1.0,
+            width: 640,
+            height: 360,
+            fps: 25.0,
+            has_video: true,
+            has_audio: false,
+            favorite: false,
+            is_image: false,
+        }];
+        let mut clip = test_clip(1, 0, 0.0, 1);
+        clip.duration = 1.0;
+        clip.title = "TEST".to_string();
+        let mut style = super::TextStyle::default();
+        style.font = Some(font_path.to_string());
+        clip.text_style = Some(style);
+        let tracks = vec![
+            super::TrackControl::default(),
+            super::TrackControl::default(),
+        ];
+        let out = dir.join("title-font.mp4");
+        let rendered = super::render_mp4(
+            &[clip],
+            &media,
+            640,
+            360,
+            25.0,
+            1,
+            1,
+            &tracks,
+            1.0,
+            super::RenderProfile::Fast,
+            false,
+            &out,
+            Arc::new(Mutex::new(None)),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(|_| {}),
+        );
+        assert!(rendered.is_ok(), "render failed: {rendered:?}");
+        let frame = super::decode_frame(&out, 0.5).unwrap();
+        let changed = frame
+            .chunks_exact(4)
+            .filter(|px| {
+                (px[0] as i32 - 128).abs() > 25
+                    || (px[1] as i32 - 128).abs() > 25
+                    || (px[2] as i32 - 128).abs() > 25
+            })
+            .count();
+        assert!(changed > 100, "title glyphs should mark the frame: {changed}");
+    }
+
+    #[test]
     fn synthetic_lut_turns_gray_frame_red() {
         use std::sync::atomic::AtomicBool;
         use std::sync::{Arc, Mutex};
@@ -6591,7 +6812,14 @@ pub fn render_mp4(
             temp_files.0.push(title_path.clone());
             let path = escape_filter_path(&title_path.to_string_lossy());
             let beats = clip_beats_local(clip, &asset.path);
-            title_chain(&path, &title_font_prefix(), clip, height, -ext_in, &beats)
+            title_chain(
+                &path,
+                &resolved_title_font_prefix(clip),
+                clip,
+                height,
+                -ext_in,
+                &beats,
+            )
         };
         let opacity = clip.opacity.clamp(0.0, 1.0);
         let video_tail = if opacity < 0.999 {
@@ -6822,7 +7050,7 @@ pub fn render_mp4(
                     let beats = clip_beats_local(clip, &asset.path);
                     title_chain(
                         &path,
-                        &title_font_prefix(),
+                        &resolved_title_font_prefix(clip),
                         clip,
                         height,
                         clip.start - ext_start,

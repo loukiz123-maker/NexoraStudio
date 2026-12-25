@@ -2388,6 +2388,8 @@ struct KadrixApp {
     create_preset: usize,
     /// Переопределение частоты экспорта (None — как в проекте).
     export_fps_override: Option<f64>,
+    /// Кэш найденных системных шрифтов для выбора шрифта титра.
+    title_fonts_cache: Option<Vec<media::TitleFont>>,
     create_fps: f64,
     rename_project: Option<PathBuf>,
     rename_value: String,
@@ -2753,6 +2755,7 @@ impl Default for KadrixApp {
             create_preset: 0,
             create_fps: 24.0,
             export_fps_override: None,
+            title_fonts_cache: None,
             rename_project: None,
             rename_value: String::new(),
             delete_project: None,
@@ -5628,6 +5631,16 @@ impl KadrixApp {
         if let Some(path) = dialog.pick_folder() {
             self.open_browser_folder(path);
         }
+    }
+
+    /// Список шрифтов титров: ленивый поиск по стандартным корням,
+    /// результат кешируется до конца сессии.
+    fn title_fonts(&mut self) -> &[media::TitleFont] {
+        if self.title_fonts_cache.is_none() {
+            self.title_fonts_cache =
+                Some(media::discover_title_fonts(&media::default_title_font_roots()));
+        }
+        self.title_fonts_cache.as_ref().unwrap()
     }
 
     fn request_thumbnail(&mut self, id: u64, path: PathBuf, duration: f64) {
