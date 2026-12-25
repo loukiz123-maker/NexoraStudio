@@ -1794,10 +1794,7 @@ impl KadrixApp {
                             .get(&(track as i32))
                             .copied()
                             .unwrap_or((0.0, 0.0));
-                        let meters = self
-                            .track_meters
-                            .entry(track as i32)
-                            .or_default();
+                        let meters = self.track_meters.entry(track as i32).or_default();
                         meters.0.update(dt, raw_l);
                         meters.1.update(dt, raw_r);
                         let painter = ui.painter().clone();
@@ -1819,10 +1816,7 @@ impl KadrixApp {
                                 painter.rect_filled(
                                     Rect::from_min_max(
                                         rect.min,
-                                        Pos2::new(
-                                            rect.min.x + rect.width() * fill,
-                                            rect.max.y,
-                                        ),
+                                        Pos2::new(rect.min.x + rect.width() * fill, rect.max.y),
                                     ),
                                     1.0,
                                     color,
@@ -1832,10 +1826,7 @@ impl KadrixApp {
                             if hold_fill > 0.0 {
                                 let hold_x = rect.min.x + rect.width() * hold_fill;
                                 painter.line_segment(
-                                    [
-                                        Pos2::new(hold_x, rect.min.y),
-                                        Pos2::new(hold_x, rect.max.y),
-                                    ],
+                                    [Pos2::new(hold_x, rect.min.y), Pos2::new(hold_x, rect.max.y)],
                                     Stroke::new(1.5, Color32::WHITE),
                                 );
                             }

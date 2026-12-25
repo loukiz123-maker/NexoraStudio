@@ -128,11 +128,8 @@ impl TrackTaps {
             return None;
         }
         let serial = TAP_COUNTER.fetch_add(1, Ordering::AcqRel);
-        let dir = std::env::temp_dir().join(format!(
-            "nexora-taps-{}-{}",
-            std::process::id(),
-            serial
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("nexora-taps-{}-{}", std::process::id(), serial));
         std::fs::create_dir_all(&dir).ok()?;
         let mut entries: Vec<(i32, PathBuf)> = Vec::new();
         for track in tracks {

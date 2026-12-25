@@ -2404,7 +2404,8 @@ struct KadrixApp {
     meter_peak_l: audio_engine::PeakHoldMeter,
     meter_peak_r: audio_engine::PeakHoldMeter,
     /// Баллистика индивидуальных метров дорожек (индекс дорожки → L, R).
-    track_meters: std::collections::HashMap<i32, (audio_engine::PeakHoldMeter, audio_engine::PeakHoldMeter)>,
+    track_meters:
+        std::collections::HashMap<i32, (audio_engine::PeakHoldMeter, audio_engine::PeakHoldMeter)>,
     last_coalesced_edit: Option<Instant>,
     project_name: String,
     screen: AppScreen,
@@ -5918,7 +5919,10 @@ impl KadrixApp {
                 asset.path.display(),
                 at.max(0.0)
             ));
-            if let Err(error) = self.audio_engine.start(args, at.max(0.0), true, vec![desc], None) {
+            if let Err(error) = self
+                .audio_engine
+                .start(args, at.max(0.0), true, vec![desc], None)
+            {
                 self.log_audio(format!("source audio недоступен: {error}"));
             }
         }
