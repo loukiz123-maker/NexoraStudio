@@ -461,7 +461,8 @@ impl KadrixApp {
             if ui
                 .add_enabled(
                     !clip_locked,
-                    egui::Slider::new(&mut style.outline_width, 0.0..=20.0).text(self.t("insp.txt_outline")),
+                    egui::Slider::new(&mut style.outline_width, 0.0..=20.0)
+                        .text(self.t("insp.txt_outline")),
                 )
                 .changed()
             {
@@ -477,7 +478,10 @@ impl KadrixApp {
             }
         });
         if ui
-            .add_enabled(!clip_locked, egui::Checkbox::new(&mut style.shadow, self.t("insp.txt_shadow")))
+            .add_enabled(
+                !clip_locked,
+                egui::Checkbox::new(&mut style.shadow, self.t("insp.txt_shadow")),
+            )
             .changed()
         {
             changed = true;
@@ -486,7 +490,8 @@ impl KadrixApp {
             if ui
                 .add_enabled(
                     !clip_locked,
-                    egui::Slider::new(&mut style.shadow_offset, 0.0..=24.0).text(self.t("insp.txt_shadow_offset")),
+                    egui::Slider::new(&mut style.shadow_offset, 0.0..=24.0)
+                        .text(self.t("insp.txt_shadow_offset")),
                 )
                 .changed()
             {
@@ -495,7 +500,8 @@ impl KadrixApp {
             if ui
                 .add_enabled(
                     !clip_locked,
-                    egui::Slider::new(&mut style.shadow_alpha, 0.0..=1.0).text(self.t("insp.txt_shadow_alpha")),
+                    egui::Slider::new(&mut style.shadow_alpha, 0.0..=1.0)
+                        .text(self.t("insp.txt_shadow_alpha")),
                 )
                 .changed()
             {
@@ -515,7 +521,8 @@ impl KadrixApp {
             if ui
                 .add_enabled(
                     !clip_locked,
-                    egui::Slider::new(&mut style.box_alpha, 0.0..=1.0).text(self.t("insp.txt_box_alpha")),
+                    egui::Slider::new(&mut style.box_alpha, 0.0..=1.0)
+                        .text(self.t("insp.txt_box_alpha")),
                 )
                 .changed()
             {
@@ -524,7 +531,8 @@ impl KadrixApp {
             if ui
                 .add_enabled(
                     !clip_locked,
-                    egui::Slider::new(&mut style.box_border, 0.0..=32.0).text(self.t("insp.txt_box_border")),
+                    egui::Slider::new(&mut style.box_border, 0.0..=32.0)
+                        .text(self.t("insp.txt_box_border")),
                 )
                 .changed()
             {
@@ -608,7 +616,8 @@ impl KadrixApp {
             if ui
                 .add_enabled(
                     !clip_locked,
-                    egui::Slider::new(&mut style.depth_step, 0.0..=6.0).text(self.t("insp.txt_depth_step")),
+                    egui::Slider::new(&mut style.depth_step, 0.0..=6.0)
+                        .text(self.t("insp.txt_depth_step")),
                 )
                 .changed()
             {
@@ -638,7 +647,8 @@ impl KadrixApp {
             if ui
                 .add_enabled(
                     !clip_locked,
-                    egui::Slider::new(&mut style.beat_strength, 0.0..=0.6).text(self.t("insp.txt_beat_strength")),
+                    egui::Slider::new(&mut style.beat_strength, 0.0..=0.6)
+                        .text(self.t("insp.txt_beat_strength")),
                 )
                 .changed()
             {
@@ -664,9 +674,13 @@ impl KadrixApp {
                         .map(|bpm| format!(" · ≈{bpm:.0} BPM"))
                         .unwrap_or_default();
                     ui.label(
-                        egui::RichText::new(format!("{} {}{tempo}", self.t("insp.txt_beats_found_label"), beats.len()))
-                            .size(12.0)
-                            .color(theme::TEXT_SECONDARY),
+                        egui::RichText::new(format!(
+                            "{} {}{tempo}",
+                            self.t("insp.txt_beats_found_label"),
+                            beats.len()
+                        ))
+                        .size(12.0)
+                        .color(theme::TEXT_SECONDARY),
                     );
                 }
                 None => {
@@ -688,7 +702,11 @@ impl KadrixApp {
                     let tempo = media::beat_tempo_bpm(&beats)
                         .map(|bpm| format!(" · ≈{bpm:.0} BPM"))
                         .unwrap_or_default();
-                    format!("{} {}{tempo}.", self.t("insp.txt_beat_found_status_label"), beats.len())
+                    format!(
+                        "{} {}{tempo}.",
+                        self.t("insp.txt_beat_found_status_label"),
+                        beats.len()
+                    )
                 };
             }
         }
