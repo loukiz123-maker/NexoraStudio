@@ -766,6 +766,68 @@ static CATALOG: &[(&str, &str, &str)] = &[
     ),
     ("tl.seconds_suffix", "сек", "sec"),
     ("tl.preparing_media", "Подготовка медиа…", "Preparing media…"),
+    ("insp.ws_inspector", "Инспектор", "Inspector"),
+    ("insp.ws_color", "Цвет · Грейд", "Color · Grade"),
+    ("insp.ws_sound", "Звук · Микшер", "Sound · Mixer"),
+    ("insp.ws_export", "Экспорт", "Export"),
+    ("insp.select_clip", "Выберите клип на таймлайне.", "Select a clip on the timeline."),
+    (
+        "insp.track_locked_suffix",
+        "заблокирована — правки клипа отключены.",
+        "is locked — clip editing is disabled.",
+    ),
+    (
+        "insp.source_duration_label",
+        "Длительность источника:",
+        "Source duration:",
+    ),
+    ("insp.proxy_title", "Прокси (предпросмотр)", "Proxy (preview)"),
+    ("insp.proxy_ready_label", "Готовый прокси в кэше:", "Proxy ready in cache:"),
+    (
+        "insp.proxy_none",
+        "Прокси нет — предпросмотр использует оригинал",
+        "No proxy — preview uses the original",
+    ),
+    (
+        "insp.use_proxies",
+        "Использовать прокси, если есть",
+        "Use proxy if available",
+    ),
+    ("insp.proxy_generating_label", "Генерация прокси:", "Generating proxy:"),
+    ("insp.proxy_cancel", "Отменить генерацию прокси", "Cancel proxy generation"),
+    (
+        "insp.proxy_cancel_status",
+        "Останавливаем генерацию прокси; временный файл будет удалён.",
+        "Stopping proxy generation; the temporary file will be deleted.",
+    ),
+    ("insp.proxy_recreate", "Пересоздать прокси", "Recreate proxy"),
+    (
+        "insp.proxy_create",
+        "Создать прокси (854px, в кэш)",
+        "Create proxy (854px, into cache)",
+    ),
+    ("insp.transform", "Преобразование", "Transform"),
+    ("insp.source_start", "Начало источника", "Source start"),
+    ("insp.position_label", "Позиция:", "Position:"),
+    ("insp.length_label", "Длина:", "Length:"),
+    ("insp.speed", "Скорость", "Speed"),
+    ("insp.text_title", "Текстовый титр", "Text title"),
+    ("insp.title_size", "Размер титра", "Title size"),
+    (
+        "insp.title_hint",
+        "Введите текст выше — появятся настройки стиля, объёма 2.5D и «Авто бит».",
+        "Enter text above — style, 2.5D extrusion and Auto-beat controls will appear.",
+    ),
+    (
+        "insp.linked_note",
+        "Связанная пара видео/аудио: перемещение, триммы, разрезание, удаление и скорость применяются к обоим клипам.",
+        "Linked video/audio pair: move, trims, split, delete and speed apply to both clips.",
+    ),
+    (
+        "insp.remove_audio_note",
+        "Убрать аудио (видео останется без звука)",
+        "Remove audio (video stays silent)",
+    ),
 ];
 
 impl crate::KadrixApp {

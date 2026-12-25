@@ -129,10 +129,10 @@ impl KadrixApp {
     pub(crate) fn draw_inspector_ui(&mut self, ui: &mut egui::Ui) {
         ui.spacing_mut().item_spacing.x = 4.0;
         let title = match self.workspace {
-            Workspace::Montage => "Инспектор",
-            Workspace::Color => "Цвет · Грейд",
-            Workspace::Sound => "Звук · Микшер",
-            Workspace::Export => "Экспорт",
+            Workspace::Montage => self.t("insp.ws_inspector"),
+            Workspace::Color => self.t("insp.ws_color"),
+            Workspace::Sound => self.t("insp.ws_sound"),
+            Workspace::Export => self.t("insp.ws_export"),
         };
         ui.label(egui::RichText::new(title).size(14.0).strong());
         ui.separator();
@@ -148,7 +148,7 @@ impl KadrixApp {
             return;
         }
         let Some(clip_id) = self.selected_clip else {
-            ui.label("Выберите клип на таймлайне.");
+            ui.label(self.t("insp.select_clip"));
             return;
         };
         let Some(index) = self.clips.iter().position(|clip| clip.id == clip_id) else {
@@ -159,8 +159,10 @@ impl KadrixApp {
             ui.colored_label(
                 theme::WARNING,
                 format!(
-                    "Дорожка {} заблокирована — правки клипа отключены.",
-                    track_label(self.clips[index].track, self.video_tracks)
+                    "{} {} {}",
+                    self.t("tl.track_status_label"),
+                    track_label(self.clips[index].track, self.video_tracks),
+                    self.t("insp.track_locked_suffix")
                 ),
             );
         }
@@ -172,20 +174,20 @@ impl KadrixApp {
             .cloned();
         if let Some(asset) = asset {
             ui.label(egui::RichText::new(asset.name()).strong());
-            ui.label(format!("Длительность источника: {:.2} сек", asset.duration));
+            ui.label(format!("{} {:.2} {}", self.t("insp.source_duration_label"), asset.duration, self.t("tl.seconds_suffix")));
             if asset.has_video {
                 ui.separator();
-                ui.label(egui::RichText::new("Прокси (предпросмотр)").strong());
+                ui.label(egui::RichText::new(self.t("insp.proxy_title")).strong());
                 let proxy_path = media::proxy_path(&asset.path);
                 let proxy_exists = proxy_path.is_file();
                 ui.label(if proxy_exists {
-                    format!("Готовый прокси в кэше: {}", proxy_path.display())
+                    format!("{} {}", self.t("insp.proxy_ready_label"), proxy_path.display())
                 } else {
-                    "Прокси нет — предпросмотр использует оригинал".to_string()
+                    self.t("insp.proxy_none").to_string()
                 });
                 let mut use_proxies = self.use_proxies;
                 if ui
-                    .checkbox(&mut use_proxies, "Использовать прокси, если есть")
+                    .checkbox(&mut use_proxies, self.t("insp.use_proxies"))
                     .changed()
                 {
                     self.use_proxies = use_proxies;
@@ -200,21 +202,21 @@ impl KadrixApp {
                         .lock()
                         .map(|progress| *progress)
                         .unwrap_or(0.0);
-                    ui.label(format!("Генерация прокси: {:.0}%", fraction * 100.0));
+                    ui.label(format!("{} {:.0}%", self.t("insp.proxy_generating_label"), fraction * 100.0));
                     ui.add(
                         egui::ProgressBar::new(fraction.clamp(0.0, 1.0) as f32)
                             .desired_width(180.0),
                     );
-                    if ui.button("Отменить генерацию прокси").clicked() {
+                    if ui.button(self.t("insp.proxy_cancel")).clicked() {
                         self.proxy_cancel.store(true, Ordering::Release);
                         self.status =
-                            "Останавливаем генерацию прокси; временный файл будет удалён.".into();
+                            self.t("insp.proxy_cancel_status").into();
                     }
                 } else if ui
                     .button(if proxy_exists {
-                        "Пересоздать прокси"
+                        self.t("insp.proxy_recreate")
                     } else {
-                        "Создать прокси (854px, в кэш)"
+                        self.t("insp.proxy_create")
                     })
                     .clicked()
                 {
@@ -227,10 +229,10 @@ impl KadrixApp {
             return;
         }
         ui.separator();
-        ui.label(egui::RichText::new("Преобразование").strong());
+        ui.label(egui::RichText::new(self.t("insp.transform")).strong());
         self.draw_transform_controls(ui, index, clip_locked);
         ui.separator();
-        ui.label(egui::RichText::new("Эффекты клипа").strong());
+        ui.label(egui::RichText::new(self.t("media.clip_effects")).strong());
         self.draw_effect_controls(ui, index, clip_id, clip_locked);
         ui.separator();
         self.draw_layer_composite_controls(ui, index, clip_id, clip_locked);
@@ -248,7 +250,7 @@ impl KadrixApp {
             .add_enabled(
                 !clip_locked,
                 egui::Slider::new(&mut start, 0.0..=(source_duration - 0.05).max(0.0) as f32)
-                    .text("Начало источника"),
+                    .text(self.t("insp.source_start")),
             )
             .changed()
         {
@@ -258,13 +260,13 @@ impl KadrixApp {
                 Err(error) => self.status = error,
             }
         }
-        ui.label(format!("Позиция: {:.2} сек", self.clips[index].start));
-        ui.label(format!("Длина: {:.2} сек", self.clips[index].duration));
+        ui.label(format!("{} {:.2} {}", self.t("insp.position_label"), self.clips[index].start, self.t("tl.seconds_suffix")));
+        ui.label(format!("{} {:.2} {}", self.t("insp.length_label"), self.clips[index].duration, self.t("tl.seconds_suffix")));
         let mut speed = self.clips[index].speed as f32;
         if ui
             .add_enabled(
                 !clip_locked,
-                egui::Slider::new(&mut speed, 0.25..=4.0).text("Скорость"),
+                egui::Slider::new(&mut speed, 0.25..=4.0).text(self.t("insp.speed")),
             )
             .changed()
         {
@@ -275,7 +277,7 @@ impl KadrixApp {
             }
         }
         ui.separator();
-        ui.label(egui::RichText::new("Текстовый титр").strong());
+        ui.label(egui::RichText::new(self.t("insp.text_title")).strong());
         let mut title = self.clips[index].title.clone();
         if ui
             .add_enabled(!clip_locked, egui::TextEdit::singleline(&mut title))
@@ -289,7 +291,7 @@ impl KadrixApp {
         if ui
             .add_enabled(
                 !clip_locked,
-                egui::Slider::new(&mut title_size, 16.0..=120.0).text("Размер титра"),
+                egui::Slider::new(&mut title_size, 16.0..=120.0).text(self.t("insp.title_size")),
             )
             .changed()
         {
@@ -300,7 +302,7 @@ impl KadrixApp {
         if self.clips[index].title.trim().is_empty() {
             ui.label(
                 egui::RichText::new(
-                    "Введите текст выше — появятся настройки стиля, объёма 2.5D и «Авто бит».",
+                    self.t("insp.title_hint"),
                 )
                 .size(12.0)
                 .color(theme::TEXT_SECONDARY),
@@ -310,17 +312,18 @@ impl KadrixApp {
         }
         if linked_counterpart(&self.clips, &self.clips[index], self.video_tracks).is_some() {
             ui.separator();
-            ui.label(format!("{} Связанная пара видео/аудио: перемещение, триммы, разрезание, удаление и скорость применяются к обоим клипам.", icons::LINK));
+            ui.label(format!("{} {}", icons::LINK, self.t("insp.linked_note")));
             if ui
-                .button(format!("{} Разорвать связь", icons::LINK_BREAK))
+                .button(format!("{} {}", icons::LINK_BREAK, self.t("tl.unlink")))
                 .clicked()
             {
                 self.unlink_clip(clip_id);
             }
             if ui
                 .button(format!(
-                    "{} Убрать аудио (видео останется без звука)",
-                    icons::SPEAKER_X
+                    "{} {}",
+                    icons::SPEAKER_X,
+                    self.t("insp.remove_audio_note")
                 ))
                 .clicked()
             {
