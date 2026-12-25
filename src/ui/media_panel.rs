@@ -48,12 +48,22 @@ impl KadrixApp {
         let lang = self.lang();
         ui.spacing_mut().item_spacing.x = 4.0;
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(self.t("media.title")).size(14.0).strong());
+            ui.label(
+                egui::RichText::new(self.t("media.title"))
+                    .size(14.0)
+                    .strong(),
+            );
             ui.label(
                 egui::RichText::new(format!(
                     "{} {}",
                     self.media.len(),
-                    i18n::plural(lang, self.media.len() as u64, ("файл", "файла", "файлов"), "file", "files")
+                    i18n::plural(
+                        lang,
+                        self.media.len() as u64,
+                        ("файл", "файла", "файлов"),
+                        "file",
+                        "files"
+                    )
                 ))
                 .size(12.0)
                 .color(theme::TEXT_SECONDARY),
@@ -61,9 +71,7 @@ impl KadrixApp {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
                     .add(egui::Button::new(icons::FOLDER_PLUS).min_size(Vec2::new(28.0, 28.0)))
-                    .on_hover_text(
-                        self.t("media.import_folder_hover"),
-                    )
+                    .on_hover_text(self.t("media.import_folder_hover"))
                     .clicked()
                 {
                     self.choose_media_folder();
@@ -89,13 +97,17 @@ impl KadrixApp {
                 self.browser_tab = false;
                 self.show_transitions_tab = false;
             }
-            let explorer = egui::Button::new(format!("{} {}", icons::FOLDER, self.t("media.tab_explorer")))
-                .fill(if self.browser_tab {
-                    theme::ACCENT
-                } else {
-                    Color32::TRANSPARENT
-                })
-                .min_size(Vec2::new(0.0, 28.0));
+            let explorer = egui::Button::new(format!(
+                "{} {}",
+                icons::FOLDER,
+                self.t("media.tab_explorer")
+            ))
+            .fill(if self.browser_tab {
+                theme::ACCENT
+            } else {
+                Color32::TRANSPARENT
+            })
+            .min_size(Vec2::new(0.0, 28.0));
             if ui.add(explorer).clicked() {
                 self.browser_tab = true;
                 self.show_transitions_tab = false;
@@ -206,7 +218,10 @@ impl KadrixApp {
                     .width((ui.available_width() - 58.0).max(60.0))
                     .show_ui(ui, |ui| {
                         if ui
-                            .selectable_label(self.active_bin.is_none(), self.t("media.all_materials"))
+                            .selectable_label(
+                                self.active_bin.is_none(),
+                                self.t("media.all_materials"),
+                            )
                             .clicked()
                         {
                             self.active_bin = None;
@@ -223,8 +238,7 @@ impl KadrixApp {
                             }
                         }
                         ui.separator();
-                        if ui.button(self.t("media.new_bin_from_filter")).clicked()
-                        {
+                        if ui.button(self.t("media.new_bin_from_filter")).clicked() {
                             let query = self.material_search.trim().to_lowercase();
                             let category = self.material_category;
                             let media_ids: Vec<u64> = self
@@ -351,7 +365,13 @@ impl KadrixApp {
                         .map(|bin| bin.name.clone())
                         .unwrap_or_default();
                     ui.horizontal(|ui| {
-                        ui.label(format!("{}{}{}{}", self.t("media.delete_bin_label"), self.t("media.quote_open"), name, self.t("media.delete_bin_suffix")));
+                        ui.label(format!(
+                            "{}{}{}{}",
+                            self.t("media.delete_bin_label"),
+                            self.t("media.quote_open"),
+                            name,
+                            self.t("media.delete_bin_suffix")
+                        ));
                         if ui.button(self.t("media.delete")).clicked() {
                             if let Some(index) = self.active_bin.filter(|i| *i < self.bins.len()) {
                                 self.remember_edit();
@@ -375,13 +395,22 @@ impl KadrixApp {
                         format!("{} {}", icons::HOUSE, self.t("media.home")),
                         std::env::var_os("HOME").map(PathBuf::from),
                     ),
-                    (format!("{} {}", icons::VIDEO_CAMERA, self.t("media.videos_dir")), dirs_video()),
+                    (
+                        format!("{} {}", icons::VIDEO_CAMERA, self.t("media.videos_dir")),
+                        dirs_video(),
+                    ),
                     (
                         format!("{} {}", icons::DOWNLOAD_SIMPLE, self.t("media.downloads")),
                         dirs_downloads(),
                     ),
-                    (format!("{} {}", icons::MUSIC_NOTES, self.t("media.music")), dirs_music()),
-                    (format!("{} {}", icons::IMAGE, self.t("media.images")), dirs_pictures()),
+                    (
+                        format!("{} {}", icons::MUSIC_NOTES, self.t("media.music")),
+                        dirs_music(),
+                    ),
+                    (
+                        format!("{} {}", icons::IMAGE, self.t("media.images")),
+                        dirs_pictures(),
+                    ),
                     (
                         format!("{} {}", icons::FOLDER_OPEN, self.t("media.projects_folder")),
                         Some(projects_root()),
@@ -491,9 +520,12 @@ impl KadrixApp {
                             }
                         });
                     }
-                    if let Some(hint) =
-                        browser_empty_hint(&self.browser_path, shown, self.browser_scan_in_flight, lang)
-                    {
+                    if let Some(hint) = browser_empty_hint(
+                        &self.browser_path,
+                        shown,
+                        self.browser_scan_in_flight,
+                        lang,
+                    ) {
                         ui.label(
                             egui::RichText::new(hint)
                                 .size(12.0)
@@ -538,9 +570,12 @@ impl KadrixApp {
                             }
                         }
                     }
-                    if let Some(hint) =
-                        browser_empty_hint(&self.browser_path, shown, self.browser_scan_in_flight, lang)
-                    {
+                    if let Some(hint) = browser_empty_hint(
+                        &self.browser_path,
+                        shown,
+                        self.browser_scan_in_flight,
+                        lang,
+                    ) {
                         ui.label(
                             egui::RichText::new(hint)
                                 .size(12.0)
@@ -553,35 +588,27 @@ impl KadrixApp {
         match self.material_category {
             MaterialCategory::Video => {
                 ui.label(
-                    egui::RichText::new(
-                        self.t("media.hint_video"),
-                    )
-                    .size(12.0)
-                    .color(theme::TEXT_SECONDARY),
+                    egui::RichText::new(self.t("media.hint_video"))
+                        .size(12.0)
+                        .color(theme::TEXT_SECONDARY),
                 );
             }
             MaterialCategory::Audio => {
                 ui.label(
-                    egui::RichText::new(
-                        self.t("media.hint_audio"),
-                    )
-                    .size(12.0)
-                    .color(theme::TEXT_SECONDARY),
+                    egui::RichText::new(self.t("media.hint_audio"))
+                        .size(12.0)
+                        .color(theme::TEXT_SECONDARY),
                 );
             }
             MaterialCategory::Graphics => {
                 ui.label(
-                    egui::RichText::new(
-                        self.t("media.hint_graphics"),
-                    )
-                    .size(12.0)
-                    .color(theme::TEXT_SECONDARY),
+                    egui::RichText::new(self.t("media.hint_graphics"))
+                        .size(12.0)
+                        .color(theme::TEXT_SECONDARY),
                 );
             }
             MaterialCategory::Titles => {
-                ui.label(
-                    self.t("media.hint_titles"),
-                );
+                ui.label(self.t("media.hint_titles"));
             }
             MaterialCategory::TransitionsEffects => self.draw_material_effects(ui),
             MaterialCategory::ColorLut => {
@@ -835,7 +862,11 @@ impl KadrixApp {
                         format_duration(asset.duration)
                     )
                 } else {
-                    format!("{}  ·  {}", self.t("media.audio_label"), format_duration(asset.duration))
+                    format!(
+                        "{}  ·  {}",
+                        self.t("media.audio_label"),
+                        format_duration(asset.duration)
+                    )
                 };
                 ui.painter().text(
                     Pos2::new(info_x, name_y + 16.0),
@@ -882,7 +913,11 @@ impl KadrixApp {
                         format_duration(asset.duration)
                     )
                 } else {
-                    format!("{}  ·  {}", self.t("media.audio_label"), format_duration(asset.duration))
+                    format!(
+                        "{}  ·  {}",
+                        self.t("media.audio_label"),
+                        format_duration(asset.duration)
+                    )
                 };
                 ui.painter().text(
                     Pos2::new(info_x, card.top() + 39.0),
@@ -1079,7 +1114,12 @@ impl KadrixApp {
                 }
                 for (index, name, member) in bin_states {
                     let label = if member {
-                        format!("{} {} — {}", icons::CHECK, name, self.t("media.bin_remove_suffix"))
+                        format!(
+                            "{} {} — {}",
+                            icons::CHECK,
+                            name,
+                            self.t("media.bin_remove_suffix")
+                        )
                     } else {
                         format!("{} — {}", name, self.t("media.bin_add_suffix"))
                     };
@@ -1154,7 +1194,8 @@ impl KadrixApp {
             if ui
                 .add_enabled(
                     effect != media::EffectPreset::None,
-                    egui::Slider::new(&mut intensity, 0.0..=1.0).text(self.t("media.effect_strength")),
+                    egui::Slider::new(&mut intensity, 0.0..=1.0)
+                        .text(self.t("media.effect_strength")),
                 )
                 .changed()
             {
@@ -1165,7 +1206,11 @@ impl KadrixApp {
         } else {
             ui.label(self.t("media.select_video_clip_hint"));
         }
-        ui.label(egui::RichText::new(self.t("media.effects_note")).size(12.0).color(theme::TEXT_SECONDARY));
+        ui.label(
+            egui::RichText::new(self.t("media.effects_note"))
+                .size(12.0)
+                .color(theme::TEXT_SECONDARY),
+        );
         ui.separator();
         ui.label(egui::RichText::new(self.t("media.tab_transitions")).strong());
         let next_clip = self.selected_clip.and_then(|selected| {
@@ -1195,11 +1240,9 @@ impl KadrixApp {
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(50));
         ui.label(
-            egui::RichText::new(
-                self.t("media.transitions_tab_hint"),
-            )
-            .size(12.0)
-            .color(theme::TEXT_SECONDARY),
+            egui::RichText::new(self.t("media.transitions_tab_hint"))
+                .size(12.0)
+                .color(theme::TEXT_SECONDARY),
         );
         ui.add_space(4.0);
         let time = ui.ctx().input(|input| input.time);

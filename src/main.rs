@@ -11841,17 +11841,17 @@ mod project_tests {
     fn browser_empty_hint_distinguishes_missing_file_and_empty_states() {
         let root = temp_project_path().with_extension("пустая папка");
         std::fs::create_dir_all(&root).unwrap();
-        let hint = browser_empty_hint(&root, 0, false, i18n::Lang::Ru).unwrap();
+        let hint = browser_empty_hint(&root, 0, false, crate::i18n::Lang::Ru).unwrap();
         assert!(hint.contains("нет медиафайлов"));
-        assert!(browser_empty_hint(&root, 3, false, i18n::Lang::Ru).is_none());
-        assert!(browser_empty_hint(&root, 0, true, i18n::Lang::Ru).is_none());
+        assert!(browser_empty_hint(&root, 3, false, crate::i18n::Lang::Ru).is_none());
+        assert!(browser_empty_hint(&root, 0, true, crate::i18n::Lang::Ru).is_none());
         let missing = root.join("нет такой папки");
-        assert!(browser_empty_hint(&missing, 0, false, i18n::Lang::Ru)
+        assert!(browser_empty_hint(&missing, 0, false, crate::i18n::Lang::Ru)
             .unwrap()
             .contains("не существует"));
         let file = root.join("файл.txt");
         std::fs::write(&file, b"x").unwrap();
-        assert!(browser_empty_hint(&file, 0, false, i18n::Lang::Ru)
+        assert!(browser_empty_hint(&file, 0, false, crate::i18n::Lang::Ru)
             .unwrap()
             .contains("не папка"));
         let _ = std::fs::remove_dir_all(&root);
