@@ -888,9 +888,12 @@ impl KadrixApp {
             {
                 let effective = media::scale_at(&self.clips[index], local_time);
                 ui.label(
-                    egui::RichText::new(format!("{} ×{effective:.2}", self.t("insp.keys_now_label")))
-                        .size(12.0)
-                        .color(theme::TEXT_SECONDARY),
+                    egui::RichText::new(format!(
+                        "{} ×{effective:.2}",
+                        self.t("insp.keys_now_label")
+                    ))
+                    .size(12.0)
+                    .color(theme::TEXT_SECONDARY),
                 );
             }
             if ui
@@ -979,7 +982,10 @@ impl KadrixApp {
             if has_keys {
                 let (now_x, now_y) =
                     media::transform_position_at(&self.clips[index], clip_local_time);
-                ui.label(format!("{} X {now_x:.0} · Y {now_y:.0}", self.t("insp.now_position_label")));
+                ui.label(format!(
+                    "{} X {now_x:.0} · Y {now_y:.0}",
+                    self.t("insp.now_position_label")
+                ));
             }
         });
         if has_keys {
@@ -1013,10 +1019,16 @@ impl KadrixApp {
                         ));
                     }
                     if let Some(value) = key_scale {
-                        suffix.push_str(&format!(" · {} ×{value:.2}", self.t("insp.key_scale_suffix")));
+                        suffix.push_str(&format!(
+                            " · {} ×{value:.2}",
+                            self.t("insp.key_scale_suffix")
+                        ));
                     }
                     if let Some(value) = key_rotation {
-                        suffix.push_str(&format!(" · {} {value:.0}°", self.t("insp.key_rotation_suffix")));
+                        suffix.push_str(&format!(
+                            " · {} {value:.0}°",
+                            self.t("insp.key_rotation_suffix")
+                        ));
                     }
                     ui.label(format!(
                         "{} {key_time:.2}{}: X {key_x:.0} · Y {key_y:.0}{suffix}",
@@ -1041,11 +1053,9 @@ impl KadrixApp {
                 });
             }
             ui.label(
-                egui::RichText::new(
-                    self.t("insp.keys_hint"),
-                )
-                .size(12.0)
-                .color(theme::TEXT_SECONDARY),
+                egui::RichText::new(self.t("insp.keys_hint"))
+                    .size(12.0)
+                    .color(theme::TEXT_SECONDARY),
             );
         }
         let mut rotation = self.clips[index].rotation as f32;
@@ -1070,9 +1080,12 @@ impl KadrixApp {
             {
                 let effective = media::rotation_at(&self.clips[index], local_time);
                 ui.label(
-                    egui::RichText::new(format!("{} {effective:.0}°", self.t("insp.keys_now_label")))
-                        .size(12.0)
-                        .color(theme::TEXT_SECONDARY),
+                    egui::RichText::new(format!(
+                        "{} {effective:.0}°",
+                        self.t("insp.keys_now_label")
+                    ))
+                    .size(12.0)
+                    .color(theme::TEXT_SECONDARY),
                 );
             }
             if ui
@@ -1229,10 +1242,7 @@ impl KadrixApp {
                         );
                     }
                     if ui
-                        .add_enabled(
-                            !clip_locked,
-                            egui::Button::new(self.t("insp.key_opacity")),
-                        )
+                        .add_enabled(!clip_locked, egui::Button::new(self.t("insp.key_opacity")))
                         .clicked()
                     {
                         self.remember_edit();
@@ -1267,7 +1277,10 @@ impl KadrixApp {
                     );
                     if self.clips[index].opacity < 0.999
                         && ui
-                            .add_enabled(!clip_locked, egui::Button::new(self.t("insp.opacity_100")))
+                            .add_enabled(
+                                !clip_locked,
+                                egui::Button::new(self.t("insp.opacity_100")),
+                            )
                             .clicked()
                     {
                         self.remember_edit();
