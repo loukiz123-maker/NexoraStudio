@@ -80,11 +80,11 @@ jobs:
               text = text[:5200]
               enc = text.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
               print(f"::error title={title}::{enc}")
-          emit('DIAGFMTLEN', f"fmt_len={len(fmt)} clip_blocks={len(blocks)}")
-          emit('DIAGFMT', fmt)
+          chunks = [fmt[i:i+3000] for i in range(0, max(len(fmt), 1), 3000)]
+          emit('DIAGFMTLEN', f"fmt_len={len(fmt)} clip_blocks={len(blocks)} chunks={len(chunks)}")
+          for ci, part in enumerate(chunks):
+              emit(f'DIAGFMT{ci}', part)
           emit('DIAGCLIP', clip)
-          clip2 = "\n---\n".join("\n".join(b) for b in blocks[6:14])
-          emit('DIAGCLIP2', clip2)
           EOF
       - name: Install clippy
         run: rustup component add clippy
