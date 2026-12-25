@@ -718,9 +718,7 @@ pub fn parse_cube_lut(text: &str) -> Result<(u32, String), String> {
             continue;
         }
         let mut values = line.split_whitespace();
-        let parsed = (0..3)
-            .map(|_| values.next())
-            .collect::<Option<Vec<_>>>();
+        let parsed = (0..3).map(|_| values.next()).collect::<Option<Vec<_>>>();
         let Some(parts) = parsed else {
             return Err(format!("нечисловая строка данных: {line}"));
         };
@@ -5135,8 +5133,7 @@ mod tests {
 
     #[test]
     fn cube_lut_parsing_validates_structure() {
-        let rows = "0.0 0.0 0.0\n1.0 0.0 0.0\n0.0 1.0 0.0\n1.0 1.0 0.0\n"
-            .repeat(2);
+        let rows = "0.0 0.0 0.0\n1.0 0.0 0.0\n0.0 1.0 0.0\n1.0 1.0 0.0\n".repeat(2);
         let text = format!(
             "# комментарий\nTITLE \"Test LUT\"\nLUT_3D_SIZE 2\nDOMAIN_MIN 0.0 0.0 0.0\nDOMAIN_MAX 1.0 1.0 1.0\nLUT_3D_DATA\n{rows}"
         );
@@ -5172,12 +5169,14 @@ mod tests {
             size: 2,
         });
         assert_eq!(super::clip_lut_filter(&clip), "");
-        let dir =
-            std::env::temp_dir().join(format!("nexora-lut-filter-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("nexora-lut-filter-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let cube = dir.join("tiny.cube");
-        std::fs::write(&cube, "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n")
-            .unwrap();
+        std::fs::write(
+            &cube,
+            "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n",
+        )
+        .unwrap();
         let lut = super::ClipLut {
             path: cube.to_string_lossy().into_owned(),
             title: "tiny".to_string(),
@@ -5206,8 +5205,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("nexora-synth-lut-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let cube = dir.join("all-red.cube");
-        std::fs::write(&cube, "LUT_3D_SIZE 2\n1.0 0.0 0.0\n".repeat(1) + &"1.0 0.0 0.0\n".repeat(7))
-            .unwrap();
+        std::fs::write(
+            &cube,
+            "LUT_3D_SIZE 2\n1.0 0.0 0.0\n".repeat(1) + &"1.0 0.0 0.0\n".repeat(7),
+        )
+        .unwrap();
         let gray = dir.join("gray.mp4");
         let status = std::process::Command::new("ffmpeg")
             .args([
