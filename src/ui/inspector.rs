@@ -1326,6 +1326,30 @@ impl KadrixApp {
                             ui.label(format!("Название: {}", lut.title));
                         }
                         ui.label(format!("Размер таблицы: {}³", lut.size));
+                        ui.horizontal(|ui| {
+                            ui.label("Интерполяция:");
+                            for (label, value) in [
+                                ("Ближайшая", media::LutInterp::Nearest),
+                                ("Трилинейная", media::LutInterp::Trilinear),
+                                ("Тетраэдральная", media::LutInterp::Tetrahedral),
+                            ] {
+                                let selected = lut.interp == value;
+                                if ui
+                                    .add_enabled(
+                                        !clip_locked,
+                                        egui::Button::new(label).selected(selected),
+                                    )
+                                    .clicked()
+                                    && !selected
+                                {
+                                    self.remember_edit();
+                                    if let Some(current) = &mut self.clips[index].lut {
+                                        current.interp = value;
+                                    }
+                                    self.seek_timeline();
+                                }
+                            }
+                        });
                         if !std::path::Path::new(&lut.path).is_file() {
                             ui.label(
                                 egui::RichText::new(
@@ -1365,6 +1389,7 @@ impl KadrixApp {
                                     path: path.to_string_lossy().into_owned(),
                                     title,
                                     size,
+                                    interp: media::LutInterp::Trilinear,
                                 });
                                 self.seek_timeline();
                             }

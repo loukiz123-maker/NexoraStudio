@@ -669,6 +669,30 @@ pub fn color_curves_filter(clip: &Clip) -> String {
     }
 }
 
+/// Режим интерполяции таблицы lut3d в FFmpeg.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LutInterp {
+    Nearest,
+    Trilinear,
+    Tetrahedral,
+}
+
+impl Default for LutInterp {
+    fn default() -> Self {
+        Self::Trilinear
+    }
+}
+
+impl LutInterp {
+    pub fn ffmpeg_name(self) -> &'static str {
+        match self {
+            Self::Nearest => "nearest",
+            Self::Trilinear => "trilinear",
+            Self::Tetrahedral => "tetrahedral",
+        }
+    }
+}
+
 /// LUT клипа: только путь к `.cube` и метаданные импорта. Сами данные
 /// таблицы хранятся в файле и читаются FFmpeg при рендере (как
 /// исходники медиа хранятся по путям в проекте).
@@ -677,6 +701,9 @@ pub struct ClipLut {
     pub path: String,
     pub title: String,
     pub size: u32,
+    /// Режим интерполяции; у проектов без поля — trilinear.
+    #[serde(default)]
+    pub interp: LutInterp,
 }
 
 /// Разбор заголовка `.cube` (Adobe/Iridas): TITLE, LUT_3D_SIZE и
@@ -761,7 +788,10 @@ pub fn clip_lut_filter(clip: &Clip) -> String {
         return String::new();
     }
     let escaped = lut.path.replace('\\', "\\\\").replace('\'', "\\'");
-    format!(",lut3d=file='{escaped}'")
+    format!(
+        ",lut3d=file='{escaped}':interp={}",
+        lut.interp.ffmpeg_name()
+    )
 }
 
 /// Вставить точку кривой: список остаётся отсортированным по x,
@@ -5167,6 +5197,7 @@ mod tests {
             path: "/nonexistent/nope.cube".to_string(),
             title: String::new(),
             size: 2,
+            interp: LutInterp::Trilinear,
         });
         assert_eq!(super::clip_lut_filter(&clip), "");
         let dir = std::env::temp_dir().join(format!("nexora-lut-filter-{}", std::process::id()));
@@ -5181,11 +5212,13 @@ mod tests {
             path: cube.to_string_lossy().into_owned(),
             title: "tiny".to_string(),
             size: 2,
+            interp: LutInterp::Trilinear,
         };
         clip.lut = Some(lut.clone());
         let filter = super::clip_lut_filter(&clip);
         assert!(
-            filter.starts_with(",lut3d=file='") && filter.ends_with("tiny.cube'"),
+            filter.starts_with(",lut3d=file='")
+                && filter.ends_with("tiny.cube':interp=trilinear"),
             "{filter}"
         );
         // Round-trip через JSON; легаси без поля — None.
@@ -5196,6 +5229,12 @@ mod tests {
         value.as_object_mut().unwrap().remove("lut");
         let loaded: super::Clip = serde_json::from_value(value).unwrap();
         assert_eq!(loaded.lut, None);
+        // Легаси-ClipLut без поля interp — trilinear по умолчанию.
+        let legacy: super::ClipLut =
+            serde_json::from_str(r#"{"path":"x.cube","title":"","size":2}"#).unwrap();
+        assert_eq!(legacy.interp, super::LutInterp::default());
+        clip.lut.as_mut().unwrap().interp = super::LutInterp::Tetrahedral;
+        assert!(super::clip_lut_filter(&clip).contains("interp=tetrahedral"));
     }
 
     #[test]
@@ -5251,6 +5290,7 @@ mod tests {
             path: cube.to_string_lossy().into_owned(),
             title: "all red".to_string(),
             size: 2,
+            interp: LutInterp::Tetrahedral,
         });
         let tracks = vec![
             super::TrackControl::default(),
