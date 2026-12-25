@@ -366,7 +366,7 @@ impl KadrixApp {
         let mut style = self.clips[index].resolved_text_style().sanitized();
         let mut changed = false;
         ui.horizontal(|ui| {
-            ui.label("Цвет текста");
+            ui.label(self.t("insp.txt_color"));
             let mut color = style.color;
             let picked = self.text_rgb_button(ui, &mut color);
             if !clip_locked && picked {
@@ -377,26 +377,31 @@ impl KadrixApp {
         if ui
             .add_enabled(
                 !clip_locked,
-                egui::Slider::new(&mut style.y_pos, 0.05..=0.95).text("По вертикали"),
+                egui::Slider::new(&mut style.y_pos, 0.05..=0.95).text(self.t("insp.txt_vertical")),
             )
             .changed()
         {
             changed = true;
         }
         ui.horizontal(|ui| {
-            ui.label("Выравнивание");
+            ui.label(self.t("insp.txt_align"));
+            let (align_left, align_center, align_right) = (
+                self.t("insp.txt_align_left"),
+                self.t("insp.txt_align_center"),
+                self.t("insp.txt_align_right"),
+            );
             let align_label = match style.align {
-                media::TextAlign::Left => "Слева",
-                media::TextAlign::Center => "По центру",
-                media::TextAlign::Right => "Справа",
+                media::TextAlign::Left => align_left,
+                media::TextAlign::Center => align_center,
+                media::TextAlign::Right => align_right,
             };
             egui::ComboBox::from_id_salt("text-align")
                 .selected_text(align_label)
                 .show_ui(ui, |ui| {
                     for (value, label) in [
-                        (media::TextAlign::Left, "Слева"),
-                        (media::TextAlign::Center, "По центру"),
-                        (media::TextAlign::Right, "Справа"),
+                        (media::TextAlign::Left, align_left),
+                        (media::TextAlign::Center, align_center),
+                        (media::TextAlign::Right, align_right),
                     ] {
                         if ui.selectable_label(style.align == value, label).clicked() {
                             style.align = value;
@@ -406,9 +411,10 @@ impl KadrixApp {
                 });
         });
         ui.horizontal(|ui| {
-            ui.label("Шрифт");
+            ui.label(self.t("insp.txt_font"));
+            let font_default = self.t("insp.txt_font_default");
             if clip_locked {
-                ui.label("По умолчанию");
+                ui.label(font_default);
             } else {
                 let fonts: Vec<(String, String)> = self
                     .title_fonts()
@@ -420,13 +426,13 @@ impl KadrixApp {
                         .file_name()
                         .map(|name| name.to_string_lossy().into_owned())
                         .unwrap_or_else(|| path.clone()),
-                    None => "По умолчанию".to_string(),
+                    None => font_default.to_string(),
                 };
                 egui::ComboBox::from_id_salt("text-font")
                     .selected_text(selected_text)
                     .show_ui(ui, |ui| {
                         if ui
-                            .selectable_label(style.font.is_none(), "По умолчанию")
+                            .selectable_label(style.font.is_none(), font_default)
                             .clicked()
                         {
                             style.font = None;
@@ -445,7 +451,7 @@ impl KadrixApp {
         if let Some(path) = &style.font {
             if !std::path::Path::new(path).is_file() {
                 ui.label(
-                    egui::RichText::new("Файл шрифта не найден — используется стандартный.")
+                    egui::RichText::new(self.t("insp.txt_font_missing"))
                         .size(12.0)
                         .color(egui::Color32::from_rgb(230, 170, 60)),
                 );
@@ -455,7 +461,7 @@ impl KadrixApp {
             if ui
                 .add_enabled(
                     !clip_locked,
-                    egui::Slider::new(&mut style.outline_width, 0.0..=20.0).text("Обводка"),
+                    egui::Slider::new(&mut style.outline_width, 0.0..=20.0).text(self.t("insp.txt_outline")),
                 )
                 .changed()
             {
@@ -471,7 +477,7 @@ impl KadrixApp {
             }
         });
         if ui
-            .add_enabled(!clip_locked, egui::Checkbox::new(&mut style.shadow, "Тень"))
+            .add_enabled(!clip_locked, egui::Checkbox::new(&mut style.shadow, self.t("insp.txt_shadow")))
             .changed()
         {
             changed = true;
@@ -480,7 +486,7 @@ impl KadrixApp {
             if ui
                 .add_enabled(
                     !clip_locked,
-                    egui::Slider::new(&mut style.shadow_offset, 0.0..=24.0).text("Смещение тени"),
+                    egui::Slider::new(&mut style.shadow_offset, 0.0..=24.0).text(self.t("insp.txt_shadow_offset")),
                 )
                 .changed()
             {
@@ -489,7 +495,7 @@ impl KadrixApp {
             if ui
                 .add_enabled(
                     !clip_locked,
-                    egui::Slider::new(&mut style.shadow_alpha, 0.0..=1.0).text("Прозрачность тени"),
+                    egui::Slider::new(&mut style.shadow_alpha, 0.0..=1.0).text(self.t("insp.txt_shadow_alpha")),
                 )
                 .changed()
             {
@@ -499,7 +505,7 @@ impl KadrixApp {
         if ui
             .add_enabled(
                 !clip_locked,
-                egui::Checkbox::new(&mut style.box_enabled, "Подложка"),
+                egui::Checkbox::new(&mut style.box_enabled, self.t("insp.txt_box")),
             )
             .changed()
         {
@@ -509,7 +515,7 @@ impl KadrixApp {
             if ui
                 .add_enabled(
                     !clip_locked,
-                    egui::Slider::new(&mut style.box_alpha, 0.0..=1.0).text("Плотность подложки"),
+                    egui::Slider::new(&mut style.box_alpha, 0.0..=1.0).text(self.t("insp.txt_box_alpha")),
                 )
                 .changed()
             {
@@ -518,7 +524,7 @@ impl KadrixApp {
             if ui
                 .add_enabled(
                     !clip_locked,
-                    egui::Slider::new(&mut style.box_border, 0.0..=32.0).text("Поля подложки"),
+                    egui::Slider::new(&mut style.box_border, 0.0..=32.0).text(self.t("insp.txt_box_border")),
                 )
                 .changed()
             {
@@ -526,21 +532,27 @@ impl KadrixApp {
             }
         }
         ui.horizontal(|ui| {
-            ui.label("Появление");
+            ui.label(self.t("insp.txt_in_label"));
+            let (anim_none, anim_fade, anim_pop, anim_rise) = (
+                self.t("insp.txt_anim_none"),
+                self.t("insp.txt_anim_fade"),
+                self.t("insp.txt_anim_pop"),
+                self.t("insp.txt_anim_rise"),
+            );
             let in_label = match style.in_anim {
-                media::TextInAnim::None => "Нет",
-                media::TextInAnim::Fade => "Затухание",
-                media::TextInAnim::Pop => "Поп («прыжок»)",
-                media::TextInAnim::Rise => "Подъём снизу",
+                media::TextInAnim::None => anim_none,
+                media::TextInAnim::Fade => anim_fade,
+                media::TextInAnim::Pop => anim_pop,
+                media::TextInAnim::Rise => anim_rise,
             };
             egui::ComboBox::from_id_salt("text-in-anim")
                 .selected_text(in_label)
                 .show_ui(ui, |ui| {
                     for (value, label) in [
-                        (media::TextInAnim::None, "Нет"),
-                        (media::TextInAnim::Fade, "Затухание"),
-                        (media::TextInAnim::Pop, "Поп («прыжок»)"),
-                        (media::TextInAnim::Rise, "Подъём снизу"),
+                        (media::TextInAnim::None, anim_none),
+                        (media::TextInAnim::Fade, anim_fade),
+                        (media::TextInAnim::Pop, anim_pop),
+                        (media::TextInAnim::Rise, anim_rise),
                     ] {
                         if ui.selectable_label(style.in_anim == value, label).clicked() {
                             style.in_anim = value;
@@ -548,16 +560,16 @@ impl KadrixApp {
                         }
                     }
                 });
-            ui.label("Уход");
+            ui.label(self.t("insp.txt_out_label"));
             egui::ComboBox::from_id_salt("text-out-anim")
                 .selected_text(match style.out_anim {
-                    media::TextOutAnim::None => "Нет",
-                    media::TextOutAnim::Fade => "Затухание",
+                    media::TextOutAnim::None => anim_none,
+                    media::TextOutAnim::Fade => anim_fade,
                 })
                 .show_ui(ui, |ui| {
                     for (value, label) in [
-                        (media::TextOutAnim::None, "Нет"),
-                        (media::TextOutAnim::Fade, "Затухание"),
+                        (media::TextOutAnim::None, anim_none),
+                        (media::TextOutAnim::Fade, anim_fade),
                     ] {
                         if ui
                             .selectable_label(style.out_anim == value, label)
@@ -574,7 +586,7 @@ impl KadrixApp {
                 .add_enabled(
                     !clip_locked,
                     egui::Slider::new(&mut style.anim_duration, 0.1..=2.0)
-                        .text("Длительность анимации, с"),
+                        .text(self.t("insp.txt_anim_duration")),
                 )
                 .changed()
             {
@@ -585,7 +597,7 @@ impl KadrixApp {
         if ui
             .add_enabled(
                 !clip_locked,
-                egui::Slider::new(&mut depth, 0.0..=12.0).text("Объём 2.5D: слои экструзии"),
+                egui::Slider::new(&mut depth, 0.0..=12.0).text(self.t("insp.txt_depth_layers")),
             )
             .changed()
         {
@@ -596,7 +608,7 @@ impl KadrixApp {
             if ui
                 .add_enabled(
                     !clip_locked,
-                    egui::Slider::new(&mut style.depth_step, 0.0..=6.0).text("Шаг экструзии, px"),
+                    egui::Slider::new(&mut style.depth_step, 0.0..=6.0).text(self.t("insp.txt_depth_step")),
                 )
                 .changed()
             {
@@ -606,7 +618,7 @@ impl KadrixApp {
                 .add_enabled(
                     !clip_locked,
                     egui::Slider::new(&mut style.depth_angle, 0.0..=360.0)
-                        .text("Направление объёма, °"),
+                        .text(self.t("insp.txt_depth_angle")),
                 )
                 .changed()
             {
@@ -616,7 +628,7 @@ impl KadrixApp {
         if ui
             .add_enabled(
                 !clip_locked,
-                egui::Checkbox::new(&mut style.beat_sync, "Пульс по биту («Авто бит»)"),
+                egui::Checkbox::new(&mut style.beat_sync, self.t("insp.txt_beat_sync")),
             )
             .changed()
         {
@@ -626,7 +638,7 @@ impl KadrixApp {
             if ui
                 .add_enabled(
                     !clip_locked,
-                    egui::Slider::new(&mut style.beat_strength, 0.0..=0.6).text("Сила пульса"),
+                    egui::Slider::new(&mut style.beat_strength, 0.0..=0.6).text(self.t("insp.txt_beat_strength")),
                 )
                 .changed()
             {
@@ -652,31 +664,31 @@ impl KadrixApp {
                         .map(|bpm| format!(" · ≈{bpm:.0} BPM"))
                         .unwrap_or_default();
                     ui.label(
-                        egui::RichText::new(format!("Битов найдено: {}{tempo}", beats.len()))
+                        egui::RichText::new(format!("{} {}{tempo}", self.t("insp.txt_beats_found_label"), beats.len()))
                             .size(12.0)
                             .color(theme::TEXT_SECONDARY),
                     );
                 }
                 None => {
                     ui.label(
-                        egui::RichText::new("Биты ещё не проанализированы для этого диапазона.")
+                        egui::RichText::new(self.t("insp.txt_beats_not_analyzed"))
                             .size(12.0)
                             .color(theme::TEXT_SECONDARY),
                     );
                 }
             }
-            if !clip_locked && ui.button("Найти биты клипа").clicked() {
+            if !clip_locked && ui.button(self.t("insp.txt_find_beats")).clicked() {
                 let beats = {
                     let clip = self.clips[index].clone();
                     self.clip_beats_for(&clip)
                 };
                 self.status = if beats.is_empty() {
-                    "Авто бит: биты не найдены (нет звука или ровный тон).".into()
+                    self.t("insp.txt_beat_none_status").into()
                 } else {
                     let tempo = media::beat_tempo_bpm(&beats)
                         .map(|bpm| format!(" · ≈{bpm:.0} BPM"))
                         .unwrap_or_default();
-                    format!("Авто бит: найдено битов {}{tempo}.", beats.len())
+                    format!("{} {}{tempo}.", self.t("insp.txt_beat_found_status_label"), beats.len())
                 };
             }
         }
