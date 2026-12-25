@@ -1643,11 +1643,9 @@ impl KadrixApp {
         );
         if !running {
             ui.label(
-                egui::RichText::new(
-                    self.t("sound.meter_hint"),
-                )
-                .size(12.0)
-                .color(theme::TEXT_SECONDARY),
+                egui::RichText::new(self.t("sound.meter_hint"))
+                    .size(12.0)
+                    .color(theme::TEXT_SECONDARY),
             );
         }
         ui.add_space(6.0);
@@ -1663,11 +1661,9 @@ impl KadrixApp {
         self.draw_master_meter(ui);
         ui.label(egui::RichText::new(self.t("sound.mixer")).strong());
         ui.label(
-            egui::RichText::new(
-                self.t("sound.mixer_hint"),
-            )
-            .size(12.0)
-            .color(theme::TEXT_SECONDARY),
+            egui::RichText::new(self.t("sound.mixer_hint"))
+                .size(12.0)
+                .color(theme::TEXT_SECONDARY),
         );
         ui.add_space(6.0);
         egui::CollapsingHeader::new(egui::RichText::new(self.t("sound.master")).strong())
@@ -1903,17 +1899,19 @@ impl KadrixApp {
             .show(ui, |ui| {
                 let Some(index) = selected else {
                     ui.label(
-                        egui::RichText::new(
-                            self.t("sound.select_clip_hint"),
-                        )
-                        .size(12.0)
-                        .color(theme::TEXT_SECONDARY),
+                        egui::RichText::new(self.t("sound.select_clip_hint"))
+                            .size(12.0)
+                            .color(theme::TEXT_SECONDARY),
                     );
                     return;
                 };
-                self.clip_db_slider(index, ui, self.t("sound.clip_volume_db"), |clip| clip.volume, |clip, v| {
-                    clip.volume = v
-                });
+                self.clip_db_slider(
+                    index,
+                    ui,
+                    self.t("sound.clip_volume_db"),
+                    |clip| clip.volume,
+                    |clip, v| clip.volume = v,
+                );
                 let clip = &self.clips[index];
                 let track_volume = media::control_for(&self.tracks, clip.track).volume;
                 let effective = media::audible_volume(clip, &self.tracks, self.master_volume);
