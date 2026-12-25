@@ -61,14 +61,22 @@ impl KadrixApp {
             let scroll_left = ui
                 .add_enabled(
                     self.timeline_offset > 0.0,
-                    egui::Button::new(format!("{}10{}", icons::ARROW_LEFT, self.t("tl.seconds_short"))),
+                    egui::Button::new(format!(
+                        "{}10{}",
+                        icons::ARROW_LEFT,
+                        self.t("tl.seconds_short")
+                    )),
                 )
                 .on_hover_text(self.t("tl.scroll_left_hover"));
             if scroll_left.clicked() {
                 self.timeline_offset = (self.timeline_offset - 10.0).max(0.0);
             }
             if ui
-                .small_button(format!("10{}{}", self.t("tl.seconds_short"), icons::ARROW_RIGHT))
+                .small_button(format!(
+                    "10{}{}",
+                    self.t("tl.seconds_short"),
+                    icons::ARROW_RIGHT
+                ))
                 .on_hover_text(self.t("tl.scroll_right_hover"))
                 .clicked()
             {
@@ -85,34 +93,44 @@ impl KadrixApp {
                 (92.0, 68.0) => self.t("tl.height_large"),
                 _ => self.t("tl.height_custom"),
             };
-            ui.menu_button(format!("{} {track_height_label}", self.t("tl.heights_label")), |ui| {
-                for (label, vh, ah) in [
-                    (self.t("tl.height_standard_px"), 72.0, 56.0),
-                    (self.t("tl.height_compact_px"), 52.0, 40.0),
-                    (self.t("tl.height_large_px"), 92.0, 68.0),
-                ] {
-                    if ui
-                        .selectable_label(video_h == vh && audio_h == ah, label)
-                        .clicked()
-                    {
-                        self.editor_settings.video_track_height = vh;
-                        self.editor_settings.audio_track_height = ah;
-                        self.mark_editor_settings_changed();
-                        ui.close_menu();
+            ui.menu_button(
+                format!("{} {track_height_label}", self.t("tl.heights_label")),
+                |ui| {
+                    for (label, vh, ah) in [
+                        (self.t("tl.height_standard_px"), 72.0, 56.0),
+                        (self.t("tl.height_compact_px"), 52.0, 40.0),
+                        (self.t("tl.height_large_px"), 92.0, 68.0),
+                    ] {
+                        if ui
+                            .selectable_label(video_h == vh && audio_h == ah, label)
+                            .clicked()
+                        {
+                            self.editor_settings.video_track_height = vh;
+                            self.editor_settings.audio_track_height = ah;
+                            self.mark_editor_settings_changed();
+                            ui.close_menu();
+                        }
                     }
-                }
-            })
+                },
+            )
             .response
             .on_hover_text(self.t("tl.heights_hover"));
         });
         ui.horizontal(|ui| {
             ui.label(self.t("tl.edit_label"));
-            ui.label(self.t("tl.place_label")).on_hover_text(self.t("tl.place_hover"));
+            ui.label(self.t("tl.place_label"))
+                .on_hover_text(self.t("tl.place_hover"));
             for mode in [EditMode::Overwrite, EditMode::Insert] {
-                if ui.selectable_label(self.edit_mode == mode, mode.label()).on_hover_text(match mode {
-                    EditMode::Overwrite => self.t("tl.mode_overwrite_hover"),
-                    EditMode::Insert => self.t("tl.mode_insert_hover"),
-                }).clicked() { self.edit_mode = mode; }
+                if ui
+                    .selectable_label(self.edit_mode == mode, mode.label())
+                    .on_hover_text(match mode {
+                        EditMode::Overwrite => self.t("tl.mode_overwrite_hover"),
+                        EditMode::Insert => self.t("tl.mode_insert_hover"),
+                    })
+                    .clicked()
+                {
+                    self.edit_mode = mode;
+                }
             }
             ui.separator();
             ui.label(self.t("tl.tool_label"));
@@ -124,32 +142,98 @@ impl KadrixApp {
                 TrimTool::Hand,
                 TrimTool::Zoom,
             ] {
-                if ui.selectable_label(self.trim_tool == tool, tool.label_for(lang)).on_hover_text(match tool {
-                    TrimTool::Selection => self.t("tl.tool_selection_hover"),
-                    TrimTool::Roll => self.t("tl.tool_roll_hover"),
-                    TrimTool::Slip => self.t("tl.tool_slip_hover"),
-                    TrimTool::Slide => self.t("tl.tool_slide_hover"),
-                    TrimTool::Hand => self.t("tl.tool_hand_hover"),
-                    TrimTool::Zoom => self.t("tl.tool_zoom_hover"),
-                }).clicked() { self.trim_tool = tool; }
+                if ui
+                    .selectable_label(self.trim_tool == tool, tool.label_for(lang))
+                    .on_hover_text(match tool {
+                        TrimTool::Selection => self.t("tl.tool_selection_hover"),
+                        TrimTool::Roll => self.t("tl.tool_roll_hover"),
+                        TrimTool::Slip => self.t("tl.tool_slip_hover"),
+                        TrimTool::Slide => self.t("tl.tool_slide_hover"),
+                        TrimTool::Hand => self.t("tl.tool_hand_hover"),
+                        TrimTool::Zoom => self.t("tl.tool_zoom_hover"),
+                    })
+                    .clicked()
+                {
+                    self.trim_tool = tool;
+                }
             }
-            if matches!(self.trim_tool, TrimTool::Roll | TrimTool::Slip | TrimTool::Slide) {
+            if matches!(
+                self.trim_tool,
+                TrimTool::Roll | TrimTool::Slip | TrimTool::Slide
+            ) {
                 let kind = self.trim_tool;
-                if ui.button(self.t("tl.one_frame_back")).on_hover_text(format!("{} {} {}", self.t("tl.apply_tool"), kind.label_for(lang), self.t("tl.trim_back_suffix"))).clicked() { self.apply_trim_delta(kind, -1); }
-                if ui.button(self.t("tl.one_frame_fwd")).on_hover_text(format!("{} {} {}", self.t("tl.apply_tool"), kind.label_for(lang), self.t("tl.trim_fwd_suffix"))).clicked() { self.apply_trim_delta(kind, 1); }
+                if ui
+                    .button(self.t("tl.one_frame_back"))
+                    .on_hover_text(format!(
+                        "{} {} {}",
+                        self.t("tl.apply_tool"),
+                        kind.label_for(lang),
+                        self.t("tl.trim_back_suffix")
+                    ))
+                    .clicked()
+                {
+                    self.apply_trim_delta(kind, -1);
+                }
+                if ui
+                    .button(self.t("tl.one_frame_fwd"))
+                    .on_hover_text(format!(
+                        "{} {} {}",
+                        self.t("tl.apply_tool"),
+                        kind.label_for(lang),
+                        self.t("tl.trim_fwd_suffix")
+                    ))
+                    .clicked()
+                {
+                    self.apply_trim_delta(kind, 1);
+                }
             }
-            let split = ui.add_enabled(has_selected_clip, egui::Button::new(format!("{} {}", icons::SCISSORS, self.t("tl.split_button"))))
+            let split = ui
+                .add_enabled(
+                    has_selected_clip,
+                    egui::Button::new(format!("{} {}", icons::SCISSORS, self.t("tl.split_button"))),
+                )
                 .on_hover_text(self.t("tl.split_hover"));
-            if split.clicked() { self.split_selected(); }
-            let ripple = ui.add_enabled(has_selected_clip, egui::Button::new(format!("{} {}", icons::ARROW_FAT_DOWN, self.t("tl.ripple_button"))))
+            if split.clicked() {
+                self.split_selected();
+            }
+            let ripple = ui
+                .add_enabled(
+                    has_selected_clip,
+                    egui::Button::new(format!(
+                        "{} {}",
+                        icons::ARROW_FAT_DOWN,
+                        self.t("tl.ripple_button")
+                    )),
+                )
                 .on_hover_text(self.t("tl.ripple_hover"));
-            if ripple.clicked() { self.ripple_delete_selected(); }
-            let delete = ui.add_enabled(has_selected_clip, egui::Button::new(format!("{} {}", icons::TRASH, self.t("tl.delete"))))
+            if ripple.clicked() {
+                self.ripple_delete_selected();
+            }
+            let delete = ui
+                .add_enabled(
+                    has_selected_clip,
+                    egui::Button::new(format!("{} {}", icons::TRASH, self.t("tl.delete"))),
+                )
                 .on_hover_text(self.t("tl.delete_hover"));
-            if delete.clicked() { self.delete_selected(); }
-            if ui.button(self.t("tl.add_marker")).on_hover_text(self.t("tl.add_marker_hover")).clicked() { self.add_marker(); }
-            let snap = ui.selectable_label(self.snapping, format!("{} {}", icons::MAGNET, self.t("tl.snap_button"))).on_hover_text(self.t("tl.snap_hover"));
-            if snap.clicked() { self.snapping = !self.snapping; }
+            if delete.clicked() {
+                self.delete_selected();
+            }
+            if ui
+                .button(self.t("tl.add_marker"))
+                .on_hover_text(self.t("tl.add_marker_hover"))
+                .clicked()
+            {
+                self.add_marker();
+            }
+            let snap = ui
+                .selectable_label(
+                    self.snapping,
+                    format!("{} {}", icons::MAGNET, self.t("tl.snap_button")),
+                )
+                .on_hover_text(self.t("tl.snap_hover"));
+            if snap.clicked() {
+                self.snapping = !self.snapping;
+            }
         });
         let (rect, response) = ui.allocate_exact_size(
             Vec2::new(ui.available_width(), (height - 54.0).max(120.0)),
@@ -378,7 +462,11 @@ impl KadrixApp {
             } else {
                 format!("A{}", track - self.video_tracks + 1)
             };
-            let kind = if is_video { self.t("tl.kind_video") } else { self.t("tl.kind_audio") };
+            let kind = if is_video {
+                self.t("tl.kind_video")
+            } else {
+                self.t("tl.kind_audio")
+            };
             painter.text(
                 Pos2::new(rect.left() + 18.0, y + 13.0),
                 Align2::LEFT_CENTER,
@@ -454,7 +542,11 @@ impl KadrixApp {
                 "S",
                 control.solo,
                 Color32::from_rgb(170, 60, 50),
-                format!("{}: {}", track_label(track, self.video_tracks), self.t("tl.solo_hover_suffix")),
+                format!(
+                    "{}: {}",
+                    track_label(track, self.video_tracks),
+                    self.t("tl.solo_hover_suffix")
+                ),
             ) {
                 track_action = Some((track, 2));
             }
@@ -649,12 +741,24 @@ impl KadrixApp {
                         .get(index)
                         .is_some_and(|bin| bin.media_ids.contains(&media_id))
                     {
-                        self.status = format!("{} {}{}{}.", self.t("tl.bin_already_label"), i18n::tr(lang, "media.quote_open"), name, self.t("tl.quote_close"));
+                        self.status = format!(
+                            "{} {}{}{}.",
+                            self.t("tl.bin_already_label"),
+                            i18n::tr(lang, "media.quote_open"),
+                            name,
+                            self.t("tl.quote_close")
+                        );
                     } else {
                         self.remember_edit();
                         add_media_to_bin(&mut self.bins, index, media_id);
                         self.project_dirty = true;
-                        self.status = format!("{} {}{}{}.", self.t("tl.bin_added_label"), i18n::tr(lang, "media.quote_open"), name, self.t("tl.quote_close"));
+                        self.status = format!(
+                            "{} {}{}{}.",
+                            self.t("tl.bin_added_label"),
+                            i18n::tr(lang, "media.quote_open"),
+                            name,
+                            self.t("tl.quote_close")
+                        );
                     }
                 } else if rect.contains(pointer)
                     && pointer.x >= left
@@ -939,13 +1043,20 @@ impl KadrixApp {
                 }
                 if clip.transition().is_some()
                     && ui
-                        .button(format!("{} {}", icons::LINK_BREAK, self.t("tl.remove_transition")))
+                        .button(format!(
+                            "{} {}",
+                            icons::LINK_BREAK,
+                            self.t("tl.remove_transition")
+                        ))
                         .clicked()
                 {
                     clip_action = Some((clip.id, 12));
                     ui.close_menu();
                 }
-                if ui.button(format!("{} {}", icons::COPY, self.t("tl.duplicate"))).clicked() {
+                if ui
+                    .button(format!("{} {}", icons::COPY, self.t("tl.duplicate")))
+                    .clicked()
+                {
                     clip_action = Some((clip.id, 3));
                     ui.close_menu();
                 }
@@ -975,7 +1086,10 @@ impl KadrixApp {
                     clip_action = Some((clip.id, 9));
                     ui.close_menu();
                 }
-                if ui.button(format!("{} {}", icons::TRASH, self.t("tl.delete"))).clicked() {
+                if ui
+                    .button(format!("{} {}", icons::TRASH, self.t("tl.delete")))
+                    .clicked()
+                {
                     clip_action = Some((clip.id, 6));
                     ui.close_menu();
                 }
@@ -999,7 +1113,11 @@ impl KadrixApp {
                 }
                 if clip_audio_removable {
                     if ui
-                        .button(format!("{} {}", icons::SPEAKER_X, self.t("tl.remove_audio")))
+                        .button(format!(
+                            "{} {}",
+                            icons::SPEAKER_X,
+                            self.t("tl.remove_audio")
+                        ))
                         .clicked()
                     {
                         clip_action = Some((clip.id, 11));
@@ -1113,7 +1231,8 @@ impl KadrixApp {
                         .map(|t| t.duration)
                         .unwrap_or(0.5);
                     self.apply_transition_to_junction(right_id, kind, duration, true);
-                    self.status = self.transition_added_status(right_id, self.t("tl.transition_applied"));
+                    self.status =
+                        self.transition_added_status(right_id, self.t("tl.transition_applied"));
                 }
             } else {
                 self.transition_drag = None;
@@ -1197,7 +1316,10 @@ impl KadrixApp {
                         } as f64
                             / 100.0;
                         match self.apply_clip_speed(id, new_speed, false) {
-                            Ok(()) => self.status = format!("{} {:.2}×", self.t("tl.clip_speed_label"), new_speed),
+                            Ok(()) => {
+                                self.status =
+                                    format!("{} {:.2}×", self.t("tl.clip_speed_label"), new_speed)
+                            }
                             Err(error) => self.status = error,
                         }
                         self.seek_timeline();
@@ -1248,7 +1370,11 @@ impl KadrixApp {
                 painter.text(
                     Pos2::new(left + 6.0, rect.top() + ruler_h + 10.0),
                     Align2::LEFT_CENTER,
-                    format!("{} {}", self.t("tl.tool_label"), self.trim_tool.label_for(lang)),
+                    format!(
+                        "{} {}",
+                        self.t("tl.tool_label"),
+                        self.trim_tool.label_for(lang)
+                    ),
                     FontId::proportional(10.0),
                     highlight,
                 );
@@ -1499,9 +1625,7 @@ impl KadrixApp {
                                 self.video_tracks,
                                 &self.tracks,
                             ),
-                            None => {
-                                Err(self.t("tl.roll_drag_error").into())
-                            }
+                            None => Err(self.t("tl.roll_drag_error").into()),
                         },
                         DragMode::Slip => slip_clip_by(
                             &drag.baseline,
@@ -1636,12 +1760,36 @@ impl KadrixApp {
                         let mut linked_candidate: Option<(u64, f64, f64, f64, usize)> = None;
                         let mut linked_error: Option<String> = None;
                         if let Some((partner_id, partner_orig)) = drag.linked {
-                            match linked_drag_candidate(drag.mode, drag_orig, (candidate_start, candidate_source_in, candidate_duration), partner_orig, delta) {
-                                Some((partner_start, partner_source_in, partner_duration, partner_track)) => {
-                                    if partner_track == 0 && v1_clip_conflicts(&self.clips, partner_id, partner_start, partner_duration) {
+                            match linked_drag_candidate(
+                                drag.mode,
+                                drag_orig,
+                                (candidate_start, candidate_source_in, candidate_duration),
+                                partner_orig,
+                                delta,
+                            ) {
+                                Some((
+                                    partner_start,
+                                    partner_source_in,
+                                    partner_duration,
+                                    partner_track,
+                                )) => {
+                                    if partner_track == 0
+                                        && v1_clip_conflicts(
+                                            &self.clips,
+                                            partner_id,
+                                            partner_start,
+                                            partner_duration,
+                                        )
+                                    {
                                         linked_error = Some(self.t("tl.linked_v1_error").into());
                                     } else {
-                                        linked_candidate = Some((partner_id, partner_start, partner_source_in, partner_duration, partner_track));
+                                        linked_candidate = Some((
+                                            partner_id,
+                                            partner_start,
+                                            partner_source_in,
+                                            partner_duration,
+                                            partner_track,
+                                        ));
                                     }
                                 }
                                 None => linked_error = Some(self.t("tl.linked_sync_error").into()),
@@ -1722,7 +1870,11 @@ impl KadrixApp {
                 layer.text(
                     ghost.left_center() + Vec2::new(10.0, 12.0),
                     Align2::LEFT_CENTER,
-                    format!("{} {}", format_duration(asset.duration), self.t("tl.seconds_suffix")),
+                    format!(
+                        "{} {}",
+                        format_duration(asset.duration),
+                        self.t("tl.seconds_suffix")
+                    ),
                     FontId::proportional(9.0),
                     Color32::from_gray(190),
                 );
