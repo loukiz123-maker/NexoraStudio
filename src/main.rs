@@ -3944,9 +3944,9 @@ impl KadrixApp {
                         .color(theme::ACCENT),
                 );
                 ui.vertical(|ui| {
-                    ui.heading(format!("{} Мои проекты", icons::HOUSE));
+                    ui.heading(format!("{} {}", icons::HOUSE, self.t("proj.my_projects")));
                     ui.label(
-                        egui::RichText::new("Рабочее пространство NexoraStudio")
+                        egui::RichText::new(self.t("proj.workspace_subtitle"))
                             .color(Color32::from_gray(155)),
                     );
                 });
@@ -3957,7 +3957,7 @@ impl KadrixApp {
                     .add_sized(
                         [300.0, 58.0],
                         egui::Button::new(
-                            egui::RichText::new(format!("{} Создать новый проект", icons::PLUS))
+                            egui::RichText::new(format!("{} {}", icons::PLUS, self.t("proj.create_new")))
                                 .size(18.0)
                                 .strong(),
                         )
@@ -3965,7 +3965,7 @@ impl KadrixApp {
                     )
                     .clicked()
                 {
-                    self.create_project_name = "Новый проект".into();
+                    self.create_project_name = self.t("proj.default_name").into();
                     self.create_project_open = true;
                 }
                 if ui
@@ -3973,8 +3973,9 @@ impl KadrixApp {
                         [310.0, 58.0],
                         egui::Button::new(
                             egui::RichText::new(format!(
-                                "{} Открыть проект с диска…",
-                                icons::FOLDER_OPEN
+                                "{} {}",
+                                icons::FOLDER_OPEN,
+                                self.t("proj.open_from_disk")
                             ))
                             .size(16.0),
                         ),
@@ -3989,9 +3990,9 @@ impl KadrixApp {
                             .size(11.0)
                             .color(Color32::from_gray(140)),
                     )
-                    .on_hover_text("По умолчанию проекты хранятся в ~/KadrixProjects");
+                    .on_hover_text(self.t("proj.default_dir_hover"));
                     if ui
-                        .small_button(format!("{} Открыть папку", icons::FOLDER))
+                        .small_button(format!("{} {}", icons::FOLDER, self.t("proj.open_folder")))
                         .clicked()
                     {
                         let folder = projects_directory();
@@ -4002,28 +4003,23 @@ impl KadrixApp {
             });
             ui.add_space(26.0);
             ui.horizontal(|ui| {
-                ui.heading("Недавние проекты");
+                ui.heading(self.t("proj.recent"));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let (date_label, name_label) =
+                        (self.t("proj.sort_date"), self.t("proj.sort_name"));
                     egui::ComboBox::from_id_salt("project-sort")
                         .selected_text(match self.project_sort {
-                            ProjectSort::Date => "По дате",
-                            ProjectSort::Name => "По имени",
+                            ProjectSort::Date => date_label,
+                            ProjectSort::Name => name_label,
                         })
                         .show_ui(ui, |ui| {
-                            ui.selectable_value(
-                                &mut self.project_sort,
-                                ProjectSort::Date,
-                                "По дате",
-                            );
-                            ui.selectable_value(
-                                &mut self.project_sort,
-                                ProjectSort::Name,
-                                "По имени",
-                            );
+                            ui.selectable_value(&mut self.project_sort, ProjectSort::Date, date_label);
+                            ui.selectable_value(&mut self.project_sort, ProjectSort::Name, name_label);
                         });
+                    let search_hint = self.t("proj.search_hint");
                     ui.add(
                         egui::TextEdit::singleline(&mut self.project_search)
-                            .hint_text("Поиск проектов…")
+                            .hint_text(search_hint)
                             .desired_width(220.0),
                     );
                 });
@@ -4055,14 +4051,14 @@ impl KadrixApp {
                 ui.vertical_centered(|ui| {
                     ui.label(
                         egui::RichText::new(if query.is_empty() {
-                            "Здесь появятся ваши проекты"
+                            self.t("proj.empty_all")
                         } else {
-                            "Проекты не найдены"
+                            self.t("proj.empty_search")
                         })
                         .size(20.0)
                         .color(Color32::from_gray(175)),
                     );
-                    ui.label("Создайте проект или откройте файл проекта с диска.");
+                    ui.label(self.t("proj.empty_hint"));
                 });
             } else {
                 egui::ScrollArea::vertical()
@@ -4123,7 +4119,7 @@ impl KadrixApp {
                                                 ui.painter().text(
                                                     cover.center() + Vec2::new(0.0, 25.0),
                                                     Align2::CENTER_CENTER,
-                                                    "Миниатюра отсутствует",
+                                                    self.t("proj.no_thumbnail"),
                                                     FontId::proportional(10.0),
                                                     Color32::from_gray(155),
                                                 );
@@ -4146,7 +4142,7 @@ impl KadrixApp {
                                             }
                                             if let Some(problem) = &card.problem {
                                                 let display_problem = if !card.path.exists() {
-                                                    "Файл проекта не найден по сохранённому пути."
+                                                    self.t("proj.file_missing")
                                                 } else {
                                                     problem
                                                 };
@@ -4175,9 +4171,16 @@ impl KadrixApp {
                                                 );
                                                 let modified_row = ui.add(
                                                     egui::Label::new(format!(
-                                                        "{} {} · изменён {}",
+                                                        "{} {} · {} {}",
                                                         card.clips,
-                                                        clips_word(card.clips as u64),
+                                                        i18n::plural(
+                                                            self.lang(),
+                                                            card.clips as u64,
+                                                            ("клип", "клипа", "клипов"),
+                                                            "clip",
+                                                            "clips"
+                                                        ),
+                                                        self.t("proj.modified_label"),
                                                         card.modified
                                                     ))
                                                     .sense(Sense::click()),
@@ -4189,13 +4192,13 @@ impl KadrixApp {
                                             ui.add_space(5.0);
                                             ui.horizontal(|ui| {
                                                 if ui
-                                                    .button(format!("{} Открыть", icons::PLAY))
+                                                    .button(format!("{} {}", icons::PLAY, self.t("proj.open")))
                                                     .clicked()
                                                 {
                                                     self.open_project_path(card.path.clone());
                                                 }
                                                 if ui
-                                                    .button(format!("{} Дублировать", icons::COPY))
+                                                    .button(format!("{} {}", icons::COPY, self.t("tl.duplicate")))
                                                     .clicked()
                                                     && card.problem.is_none()
                                                 {
@@ -4205,8 +4208,9 @@ impl KadrixApp {
                                             ui.horizontal(|ui| {
                                                 if ui
                                                     .button(format!(
-                                                        "{} Переименовать",
-                                                        icons::PENCIL_SIMPLE
+                                                        "{} {}",
+                                                        icons::PENCIL_SIMPLE,
+                                                        self.t("proj.rename_short")
                                                     ))
                                                     .clicked()
                                                     && card.problem.is_none()
@@ -4215,7 +4219,7 @@ impl KadrixApp {
                                                     self.rename_project = Some(card.path.clone());
                                                 }
                                                 if ui
-                                                    .button(format!("{} Удалить", icons::TRASH))
+                                                    .button(format!("{} {}", icons::TRASH, self.t("tl.delete")))
                                                     .clicked()
                                                     && card.problem.is_none()
                                                 {
@@ -4234,35 +4238,40 @@ impl KadrixApp {
         });
 
         if self.create_project_open {
-            egui::Window::new("Создать новый проект")
+            egui::Window::new(self.t("proj.create_new"))
                 .collapsible(false)
                 .resizable(false)
                 .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
                 .show(ctx, |ui| {
                     ui.set_min_width(430.0);
-                    ui.label("Название проекта");
+                    ui.label(self.t("dlg.name_label"));
                     ui.add(
                         egui::TextEdit::singleline(&mut self.create_project_name)
                             .desired_width(f32::INFINITY),
                     );
                     ui.add_space(8.0);
-                    egui::ComboBox::from_label("Соотношение сторон и разрешение")
+                    let lang = self.lang();
+                    egui::ComboBox::from_label(self.t("dlg.resolution_label"))
                         .selected_text(create_resolution_label(
                             self.create_width,
                             self.create_height,
+                            lang,
                         ))
                         .show_ui(ui, |ui| {
-                            for (index, (label, dims)) in [
-                                ("16:9 YouTube · 1920×1080", (1920, 1080)),
-                                ("16:9 4K UHD · 3840×2160", (3840, 2160)),
-                                ("9:16 Shorts / Reels / TikTok · 1080×1920", (1080, 1920)),
-                                ("1:1 Квадрат · 1080×1080", (1080, 1080)),
+                            for (index, dims) in [
+                                (1920, 1080),
+                                (3840, 2160),
+                                (1080, 1920),
+                                (1080, 1080),
                             ]
                             .iter()
                             .enumerate()
                             {
                                 if ui
-                                    .selectable_label(self.create_preset == index, *label)
+                                    .selectable_label(
+                                        self.create_preset == index,
+                                        project_preset_label(index, lang),
+                                    )
                                     .clicked()
                                 {
                                     self.create_preset = index;
@@ -4272,20 +4281,20 @@ impl KadrixApp {
                             }
                         });
                     ui.horizontal(|ui| {
-                        ui.label("Ширина:");
+                        ui.label(self.t("dlg.width_label"));
                         ui.add(
                             egui::DragValue::new(&mut self.create_width)
                                 .range(16..=7680)
                                 .speed(1.0),
                         );
-                        ui.label("Высота:");
+                        ui.label(self.t("dlg.height_label"));
                         ui.add(
                             egui::DragValue::new(&mut self.create_height)
                                 .range(16..=7680)
                                 .speed(1.0),
                         );
                     });
-                    egui::ComboBox::from_label("Частота кадров")
+                    egui::ComboBox::from_label(self.t("dlg.fps_label"))
                         .selected_text(format!("{} FPS", format_fps_rate(self.create_fps)))
                         .show_ui(ui, |ui| {
                             for (label, fps) in [
@@ -4307,54 +4316,54 @@ impl KadrixApp {
                         });
                     ui.add_space(12.0);
                     ui.horizontal(|ui| {
-                        if ui.button("Создать проект").clicked() {
+                        if ui.button(self.t("dlg.create_button")).clicked() {
                             self.create_configured_project();
                         }
-                        if ui.button("Отмена").clicked() {
+                        if ui.button(self.t("media.cancel")).clicked() {
                             self.create_project_open = false;
                         }
                     });
                 });
         }
         if let Some(path) = self.rename_project.clone() {
-            egui::Window::new("Переименовать проект")
+            egui::Window::new(self.t("dlg.rename_title"))
                 .collapsible(false)
                 .resizable(false)
                 .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
                 .show(ctx, |ui| {
-                    ui.label("Новое название");
+                    ui.label(self.t("dlg.new_name_label"));
                     ui.text_edit_singleline(&mut self.rename_value);
                     ui.horizontal(|ui| {
-                        if ui.button("Сохранить название").clicked() {
+                        if ui.button(self.t("dlg.save_name")).clicked() {
                             self.rename_project_file(&path, &self.rename_value.clone());
                             self.rename_project = None;
                         }
-                        if ui.button("Отмена").clicked() {
+                        if ui.button(self.t("media.cancel")).clicked() {
                             self.rename_project = None;
                         }
                     });
                 });
         }
         if let Some(path) = self.delete_project.clone() {
-            egui::Window::new("Удалить проект?")
+            egui::Window::new(self.t("dlg.delete_title"))
                 .collapsible(false)
                 .resizable(false)
                 .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
                 .show(ctx, |ui| {
-                    ui.label("Файл проекта и его обложка будут удалены с диска.");
+                    ui.label(self.t("dlg.delete_text"));
                     ui.horizontal(|ui| {
-                        if ui.button("Удалить безвозвратно").clicked() {
+                        if ui.button(self.t("dlg.delete_forever")).clicked() {
                             self.remove_project_file(&path);
                             self.delete_project = None;
                         }
-                        if ui.button("Отмена").clicked() {
+                        if ui.button(self.t("media.cancel")).clicked() {
                             self.delete_project = None;
                         }
                     });
                 });
         }
         if let Some(message) = self.project_load_error.clone() {
-            egui::Window::new("Не удалось открыть проект")
+            egui::Window::new(self.t("dlg.load_error_title"))
                 .collapsible(false)
                 .resizable(false)
                 .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
@@ -4363,11 +4372,11 @@ impl KadrixApp {
                     ui.label(message);
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
-                        if ui.button("Выбрать файл проекта…").clicked() {
+                        if ui.button(self.t("dlg.choose_project_file")).clicked() {
                             self.project_load_error = None;
                             self.open_project();
                         }
-                        if ui.button("Закрыть").clicked() {
+                        if ui.button(self.t("dlg.close")).clicked() {
                             self.project_load_error = None;
                         }
                     });
@@ -4382,17 +4391,17 @@ impl KadrixApp {
         match self.background_tasks.try_send(BackgroundTask::ScanProjects) {
             Ok(()) => self.project_scan_in_flight = true,
             Err(_) => {
-                self.status = "Список проектов пока занят. Повторите обновление чуть позже.".into()
+                self.status = self.t("proj.status_busy").into()
             }
         }
     }
 
     fn duplicate_project(&mut self, path: &Path) {
         let Ok(mut document) = read_project_document(path) else {
-            self.status = "Не удалось прочитать проект для копирования.".into();
+            self.status = self.t("proj.status_copy_read_failed").into();
             return;
         };
-        let new_name = format!("{} — копия", document.name);
+        let new_name = format!("{} {}", document.name, self.t("proj.copy_suffix"));
         document.name = new_name.clone();
         let destination = unique_project_path(&new_name);
         let thumbnail = project_thumbnail_path(path)
@@ -4411,23 +4420,23 @@ impl KadrixApp {
                 record_recent_project(&destination);
                 self.projects_loaded = false;
             }
-            Err(error) => self.status = format!("Не удалось дублировать проект: {error}"),
+            Err(error) => self.status = format!("{} {error}", self.t("proj.status_duplicate_failed_label")),
         }
     }
 
     fn rename_project_file(&mut self, old: &Path, new_name: &str) {
         let name = new_name.trim();
         if name.is_empty() {
-            self.status = "Введите название проекта.".into();
+            self.status = self.t("proj.status_enter_name").into();
             return;
         }
         let Ok(mut document) = read_project_document(old) else {
-            self.status = "Не удалось прочитать проект.".into();
+            self.status = self.t("proj.status_read_failed").into();
             return;
         };
         let destination = unique_project_path(name);
         if destination == old {
-            self.status = "Такое название уже занято.".into();
+            self.status = self.t("proj.status_name_taken").into();
             return;
         }
         document.name = name.to_owned();
@@ -4451,7 +4460,7 @@ impl KadrixApp {
                 replace_recent_project(old, &destination);
                 self.projects_loaded = false;
             }
-            Err(error) => self.status = format!("Не удалось переименовать проект: {error}"),
+            Err(error) => self.status = format!("{} {error}", self.t("proj.status_rename_failed_label")),
         }
     }
 
@@ -4871,7 +4880,7 @@ impl KadrixApp {
                     if ui.button("Удалить").clicked() {
                         remove = true;
                     }
-                    if ui.button("Отмена").clicked() {
+                    if ui.button(self.t("media.cancel")).clicked() {
                         cancel = true;
                     }
                 });
@@ -6698,7 +6707,7 @@ impl KadrixApp {
         self.last_coalesced_edit = None;
         self.last_autosave = Instant::now();
         self.project_dirty = false;
-        self.status = "Новый проект готов к монтажу.".into();
+        self.status = self.t("proj.status_created").into();
         self.save_project();
     }
 
@@ -6707,7 +6716,7 @@ impl KadrixApp {
         let (width, height) = sanitize_resolution(self.create_width, self.create_height);
         let name = self.create_project_name.trim();
         self.project_name = if name.is_empty() {
-            "Новый проект".into()
+            self.t("proj.default_name").into()
         } else {
             name.to_owned()
         };
@@ -6854,7 +6863,7 @@ impl KadrixApp {
                     if ui.button("Заменить после экспорта").clicked() {
                         action = Some(true);
                     }
-                    if ui.button("Отмена").clicked() {
+                    if ui.button(self.t("media.cancel")).clicked() {
                         action = Some(false);
                     }
                 });
@@ -9692,25 +9701,28 @@ fn sanitize_resolution(width: u32, height: u32) -> (u32, u32) {
 
 /// Подпись разрешения в диалоге создания: пресет при совпадении,
 /// иначе «Своё разрешение · W×H».
-fn create_resolution_label(width: u32, height: u32) -> String {
+fn create_resolution_label(width: u32, height: u32, lang: i18n::Lang) -> String {
     let presets = [(1920, 1080), (3840, 2160), (1080, 1920), (1080, 1080)];
     if let Some(position) = presets.iter().position(|preset| *preset == (width, height)) {
-        project_preset_label(position).to_owned()
+        project_preset_label(position, lang).to_owned()
     } else {
-        format!("Своё разрешение · {width}×{height}")
+        format!(
+            "{} · {width}×{height}",
+            i18n::tr(lang, "proj.custom_resolution_label")
+        )
     }
 }
 
-fn project_preset_label(index: usize) -> &'static str {
-    [
-        "16:9 YouTube · 1920×1080",
-        "16:9 4K UHD · 3840×2160",
-        "9:16 Shorts / Reels / TikTok · 1080×1920",
-        "1:1 Квадрат · 1080×1080",
-    ]
-    .get(index)
-    .copied()
-    .unwrap_or("16:9 YouTube · 1920×1080")
+fn project_preset_label(index: usize, lang: i18n::Lang) -> &'static str {
+    i18n::tr(
+        lang,
+        match index {
+            1 => "proj.preset_4k",
+            2 => "proj.preset_916",
+            3 => "proj.preset_square",
+            _ => "proj.preset_169",
+        },
+    )
 }
 
 /// Разрешение стандартной пользовательской папки через XDG user-dirs.dirs
@@ -10504,16 +10516,24 @@ mod project_tests {
         assert_eq!(sanitize_resolution(8000, 9000), (7680, 7680));
         assert_eq!(sanitize_resolution(17, 15), (16, 16));
         assert_eq!(
-            create_resolution_label(1920, 1080),
+            create_resolution_label(1920, 1080, crate::i18n::Lang::Ru),
             "16:9 YouTube · 1920×1080"
         );
         assert_eq!(
-            create_resolution_label(1080, 1080),
+            create_resolution_label(1080, 1080, crate::i18n::Lang::Ru),
             "1:1 Квадрат · 1080×1080"
         );
         assert_eq!(
-            create_resolution_label(1440, 720),
+            create_resolution_label(1440, 720, crate::i18n::Lang::Ru),
             "Своё разрешение · 1440×720"
+        );
+        assert_eq!(
+            create_resolution_label(1080, 1080, crate::i18n::Lang::En),
+            "1:1 Square · 1080×1080"
+        );
+        assert_eq!(
+            create_resolution_label(1440, 720, crate::i18n::Lang::En),
+            "Custom resolution · 1440×720"
         );
     }
 
